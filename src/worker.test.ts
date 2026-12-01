@@ -1,0 +1,121 @@
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { parseBundle, summarize } from './derive'
+import { makeProject, version } from './fixtures'
+import * as main from './worker'
+
+function hostFor(root: string, extra: { hostId?: string; noContext?: boolean } = {}) {
+  return mockHost({
+    results: {
+      'workspace.readContext': extra.noContext ? null : { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [
+          { id: 'other', kind: 'folder', name: 'other', path: '/nowhere', branch: null, hostId: 'local' },
+          { id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: extra.hostId ?? 'local' }
+        ],
+        truncated: false
+      },
+      'statusBar.update': { ok: true },
+      'editor.open': { opened: true }
+    }
+  })
+}
+
+test('resolves the focused workspace by name and branch when ids differ', async () => {
+  const root = await makeProject()
+  const worker = await mountWorker(main, { host: hostFor(root) })
+  const state = await worker.request('project.state')
+  assert.equal(state.kind, 'ok')
+  if (state.kind === 'ok') {
+    assert.equal(state.root, root)
+    assert.equal(state.workspaceId, 'list-1')
+    assert.equal(state.initialized, true)
+    assert.deepEqual(state.versions.map((v) => v.id), ['v001', 'v002'])
+  }
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('reports no workspace plainly', async () => {
+  const root = await makeProject()
+  const worker = await mountWorker(main, { host: hostFor(root, { noContext: true }) })
+  assert.deepEqual(await worker.request('project.state'), { kind: 'no-workspace' })
+  await worker.deactivate()
+})
+
+test('a remote workspace lists what the dashboard reported and opens the bundle there', async () => {
+  const root = await makeProject()
+  const host = hostFor(root, { hostId: 'runtime:gpu-server' })
+  const worker = await mountWorker(main, { host })
+  let state = await worker.request('project.state')
+  assert.deepEqual(state, { kind: 'remote', name: 'demo', workspaceId: 'list-1', versions: null, reportedAt: null })
+  // the worker never touches a remote disk
+  await assert.rejects(worker.request('project.setup', { agentFiles: true }))
+  const versions = summarize([version(1), version(2)], [])
+  await worker.request('bundle.report', { versions })
+  state = await worker.request('project.state')
+  assert.deepEqual(state.kind === 'remote' && state.versions?.map((v) => v.id), ['v001', 'v002'])
+  assert.deepEqual(await worker.request('dashboard.open', { id: 'v002' }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.dlvt/dashboard.dlvt' })
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('setup creates .dlvt and the status bar shows the newest version', async () => {
+  const root = await makeProject({ setup: false })
+  const host = hostFor(root)
+  const worker = await mountWorker(main, { host })
+  const before = await worker.request('project.state')
+  assert.equal(before.kind === 'ok' && before.initialized, false)
+  const after = await worker.request('project.setup', { agentFiles: false })
+  assert.equal(after.kind === 'ok' && after.initialized, true)
+  await fs.access(join(root, '.dlvt/dlvt.py'))
+  await assert.rejects(fs.access(join(root, 'CLAUDE.md')))
+  const updates = host.callsOf('statusBar.update')
+  assert.deepEqual(updates[updates.length - 1], {
+    id: 'dlvt',
+    visible: true,
+    text: 'DL 기록 0',
+    tone: 'neutral',
+    tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기'
+  })
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('dashboard.open opens the dashboard file and remembers the version', async () => {
+  const root = await makeProject()
+  const host = hostFor(root)
+  const worker = await mountWorker(main, { host })
+  assert.deepEqual(await worker.request('dashboard.open', { id: 'v001' }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.dlvt/dashboard.dlvt' })
+  assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'dashboard.select', payload: { id: 'v001' } })
+  assert.deepEqual(await worker.request('dashboard.selected'), { id: 'v001' })
+  // opening refreshes the bundle the editor reads
+  const bundle = parseBundle(await fs.readFile(join(root, '.dlvt/dashboard.dlvt'), 'utf8'))
+  assert.deepEqual(bundle?.versions.map((v) => v.id), ['v001', 'v002'])
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('version.update writes status from the panel', async () => {
+  const root = await makeProject()
+  const worker = await mountWorker(main, { host: hostFor(root) })
+  const state = await worker.request('version.update', { id: 'v002', status: 'failed', result: '나빠짐' })
+  assert.equal(state.kind === 'ok' && state.versions[1].status, 'failed')
+  const detail = await worker.request('version.detail', { id: 'v002' })
+  assert.equal(detail?.version.result, '나빠짐')
+  await worker.deactivate()
+})
+
+test('a write under .dlvt is posted to open panels', async () => {
+  const root = await makeProject()
+  const worker = await mountWorker(main, { host: hostFor(root) })
+  await worker.request('project.state') // starts the watch
+  const before = worker.posts.length
+  await fs.writeFile(join(root, '.dlvt/versions/v003.json'), '{}')
+  for (let i = 0; i < 40 && worker.posts.length === before; i++) await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'history.changed', payload: { root } })
+  await worker.deactivate()
+})

@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 2,
+  "id": "dl-version-tracker",
+  "name": "DL Version Tracker",
+  "version": "0.1.0",
+  "description": "딥러닝 실험의 아이디어·수정·결과를 버전별로 기록하고 신경망 구조, 데이터 흐름, 하이퍼파라미터, 변경 내용을 시각화합니다. Claude·Codex가 작업하며 남긴 기록이 바로 반영됩니다.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "timeline",
+        "title": "DL 실험 기록",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "dashboard",
+        "title": "DL 실험 대시보드",
+        "extensions": [".dlvt"],
+        "entry": "editor/main.ts",
+        "frame": "isolated"
+      }
+    ],
+    "commands": [
+      { "id": "dlvt.openDashboard", "title": "DL 실험: 대시보드 열기", "when": "workspace" },
+      { "id": "dlvt.setup", "title": "DL 실험: 이 프로젝트에서 기록 시작", "when": "workspace" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "dlvt",
+        "text": "DL 기록",
+        "icon": "layers",
+        "tooltip": "DL Version Tracker: 눌러서 대시보드 열기",
+        "command": "dlvt.openDashboard"
+      }
+    ],
+    "events": [{ "on": "workspace.changed" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
+  ]
+}

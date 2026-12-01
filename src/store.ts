@@ -1,0 +1,202 @@
+// Reads and writes <project>/.dlvt/ on disk. Pure Node: no Orca calls, so tests run it on a
+// temporary folder. The worker (src/worker.ts) decides which project root to use.
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
+import { agentGuide, agentRules, dlvtPy } from './generated/assets'
+import {
+  detailOf,
+  effectiveArchitecture,
+  effectiveDataflow,
+  effectiveHparams,
+  hparamChanges,
+  hparamTableOf,
+  makeBundle,
+  sortVersions,
+  STATUSES,
+  summarize,
+  summarizeRun,
+  thin
+} from './derive'
+import type { RunRecord, VersionDetail, VersionRecord, VersionStatus } from './model'
+
+// re-exported for callers that used them from here
+export { effectiveArchitecture, effectiveDataflow, effectiveHparams, hparamChanges, summarize, summarizeRun, thin }
+
+export const DIR = '.dlvt'
+export const DASHBOARD_FILE = 'dashboard.dlvt'
+const VERSION_FILE = /^v(\d+)\.json$/
+const RULES_START = '<!-- dlvt:start'
+const RULES_END = '<!-- dlvt:end -->'
+
+export const paths = (root: string) => ({
+  base: join(root, DIR),
+  versions: join(root, DIR, 'versions'),
+  runs: join(root, DIR, 'runs'),
+  helper: join(root, DIR, 'dlvt.py'),
+  guide: join(root, DIR, 'AGENT_GUIDE.md'),
+  dashboard: join(root, DIR, DASHBOARD_FILE)
+})
+
+// ------------------------------------------------------------------ reading, with an mtime cache
+
+type Cached<T> = { mtimeMs: number; size: number; value: T }
+const cache = new Map<string, Cached<unknown>>()
+
+async function readJsonCached<T>(file: string): Promise<T | null> {
+  let stat
+  try {
+    stat = await fs.stat(file)
+  } catch {
+    cache.delete(file)
+    return null
+  }
+  const hit = cache.get(file)
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.value as T
+  try {
+    const value = JSON.parse(await fs.readFile(file, 'utf8')) as T
+    cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, value })
+    return value
+  } catch {
+    return null // half-written (the helper writes atomically, but a hand edit may not) or broken
+  }
+}
+
+async function listDir(dir: string): Promise<string[]> {
+  try {
+    return await fs.readdir(dir)
+  } catch {
+    return []
+  }
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.access(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function isInitialized(root: string): Promise<boolean> {
+  return exists(paths(root).base)
+}
+
+export async function readVersions(root: string): Promise<VersionRecord[]> {
+  const dir = paths(root).versions
+  const names = (await listDir(dir)).filter((n) => VERSION_FILE.test(n))
+  const records = await Promise.all(names.map((n) => readJsonCached<VersionRecord>(join(dir, n))))
+  return sortVersions(records.filter((r): r is VersionRecord => !!r))
+}
+
+export async function readRuns(root: string): Promise<RunRecord[]> {
+  const dir = paths(root).runs
+  const names = (await listDir(dir)).filter((n) => n.endsWith('.json')).sort()
+  const records = await Promise.all(names.map((n) => readJsonCached<RunRecord>(join(dir, n))))
+  return records.filter((r): r is RunRecord => !!r && typeof r.id === 'string')
+}
+
+export async function versionDetail(root: string, id?: string | null): Promise<VersionDetail | null> {
+  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
+  return detailOf(versions, runs, id)
+}
+
+export async function hparamTable(root: string) {
+  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
+  return hparamTableOf(versions, runs)
+}
+
+// ------------------------------------------------------------------ writing
+
+async function writeAtomic(file: string, text: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.tmp`
+  await fs.writeFile(tmp, text, 'utf8')
+  await fs.rename(tmp, file)
+}
+
+/** Replaces (or appends) the marked rules block in CLAUDE.md / AGENTS.md. */
+export function withRules(existing: string | null): string {
+  const block = agentRules.trimEnd()
+  if (existing === null || existing.trim() === '') return `${block}\n`
+  const start = existing.indexOf(RULES_START)
+  const end = existing.indexOf(RULES_END)
+  if (start !== -1 && end > start) {
+    return existing.slice(0, start) + block + existing.slice(end + RULES_END.length)
+  }
+  return `${existing.trimEnd()}\n\n${block}\n`
+}
+
+export async function hasRules(file: string): Promise<boolean> {
+  try {
+    return (await fs.readFile(file, 'utf8')).includes(RULES_START)
+  } catch {
+    return false
+  }
+}
+
+export async function helperOutdated(root: string): Promise<boolean> {
+  try {
+    return (await fs.readFile(paths(root).helper, 'utf8')) !== dlvtPy
+  } catch {
+    return false
+  }
+}
+
+/** Rewrites .dlvt/dashboard.dlvt: every record in one JSON bundle the dashboard editor reads. */
+export async function writeBundle(root: string): Promise<void> {
+  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
+  await writeAtomic(paths(root).dashboard, JSON.stringify(makeBundle(versions, runs, nowIso())))
+}
+
+/** The bundle is derived (rebuilt from versions/ and runs/), so git can ignore it. */
+const GITIGNORE = 'dashboard.dlvt\n*.tmp\n'
+
+/** Creates .dlvt/ and refreshes the helper, guide and dashboard file; never touches records. */
+export async function setup(root: string, opts: { agentFiles: boolean }): Promise<void> {
+  const p = paths(root)
+  await fs.mkdir(p.versions, { recursive: true })
+  await fs.mkdir(p.runs, { recursive: true })
+  await writeAtomic(p.helper, dlvtPy)
+  await writeAtomic(p.guide, agentGuide)
+  if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
+  await writeBundle(root)
+  if (opts.agentFiles) {
+    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+      const file = join(root, name)
+      let current: string | null = null
+      try {
+        current = await fs.readFile(file, 'utf8')
+      } catch {
+        current = null
+      }
+      const next = withRules(current)
+      if (next !== current) await writeAtomic(file, next)
+    }
+  }
+}
+
+function nowIso(): string {
+  const d = new Date()
+  const off = -d.getTimezoneOffset()
+  const sign = off >= 0 ? '+' : '-'
+  const pad = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, '0')
+  const local = new Date(d.getTime() + off * 60000).toISOString().slice(0, 19)
+  return `${local}${sign}${pad(off / 60)}:${pad(off % 60)}`
+}
+
+export async function updateVersion(
+  root: string,
+  id: string,
+  patch: { status?: VersionStatus; result?: string }
+): Promise<void> {
+  if (!VERSION_FILE.test(`${id}.json`)) throw new Error(`bad version id ${id}`)
+  const file = join(paths(root).versions, `${id}.json`)
+  const record = JSON.parse(await fs.readFile(file, 'utf8')) as VersionRecord
+  if (patch.status !== undefined) {
+    if (!STATUSES.includes(patch.status)) throw new Error(`bad status ${patch.status}`)
+    record.status = patch.status
+  }
+  if (patch.result !== undefined) record.result = patch.result
+  record.updatedAt = nowIso()
+  await writeAtomic(file, `${JSON.stringify(record, null, 2)}\n`)
+}

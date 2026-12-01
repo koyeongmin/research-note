@@ -1,0 +1,164 @@
+// Shapes of the records python/dlvt.py writes under <project>/.dlvt/, and the summaries the
+// worker derives from them. Shared by the worker, the sidebar panel and the dashboard editor.
+// `type` aliases (not interfaces) so they stay assignable to JSON in plugin requests.
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+export type VersionStatus = 'draft' | 'running' | 'success' | 'failed' | 'abandoned'
+
+export type ArchNode = {
+  id: string
+  kind: 'input' | 'output' | 'module' | 'op'
+  type: string
+  label: string
+  params: number
+  detail: string
+  inShape?: Json
+  outShape?: Json
+  group: string
+  scope?: string
+  notCalled?: boolean
+}
+
+export type Architecture = {
+  source: 'torch' | 'agent' | string
+  modelClass?: string
+  totalParams?: number
+  trainableParams?: number
+  inputShape?: Json
+  nodes: ArchNode[]
+  edges: [string, string][]
+  approximate?: boolean
+  traceError?: string
+  truncated?: number
+  modules?: { path: string; type: string; params: number; outShape?: Json }[]
+  repr?: string
+}
+
+export type FlowStep = { label: string; detail: string; kind?: string; shape?: Json }
+
+export type Change = { file: string; what: string }
+
+export type GitInfo = {
+  commit?: string | null
+  branch?: string | null
+  dirty?: boolean
+  base?: string | null
+  diffStat?: string
+  changedFiles?: string[]
+  untrackedFiles?: string[]
+}
+
+export type VersionRecord = {
+  schema: string
+  id: string
+  number: number
+  parent: string | null
+  title: string
+  createdAt: string
+  updatedAt?: string
+  author: string
+  status: VersionStatus
+  idea: string
+  summary: string
+  changes: Change[]
+  hparams: Record<string, Json>
+  dataflow: FlowStep[]
+  architecture: Architecture | null
+  metrics: Record<string, Json>
+  result: string
+  tags: string[]
+  git: GitInfo | null
+}
+
+export type MetricPoint = { t?: number; step?: number } & Record<string, Json>
+
+export type RunRecord = {
+  schema: string
+  id: string
+  version: string
+  name: string
+  status: 'running' | 'finished' | 'failed' | 'interrupted' | 'unknown' | string
+  startedAt: string
+  endedAt?: string
+  updatedAt?: string
+  command?: string
+  hparams: Record<string, Json>
+  architecture: Architecture | null
+  dataflow: FlowStep[] | null
+  metrics: MetricPoint[]
+  final: Record<string, Json>
+  notes?: string
+  error?: string
+  git?: GitInfo | null
+}
+
+/** A run without its architecture and metric series (small enough to list them all). */
+export type RunSummary = {
+  id: string
+  version: string
+  name: string
+  status: string
+  startedAt: string
+  endedAt: string | null
+  updatedAt: string | null
+  final: Record<string, Json>
+  last: Record<string, Json>
+  metricKeys: string[]
+  points: number
+  error: string | null
+  hasArchitecture: boolean
+}
+
+/** `from`/`to` are left out (never undefined: answers must be JSON) when the key is absent. */
+export type HparamChange = { key: string; from?: Json; to?: Json }
+
+export type VersionSummary = {
+  id: string
+  number: number
+  title: string
+  status: VersionStatus
+  author: string
+  createdAt: string
+  parent: string | null
+  summary: string
+  /** The version's own metrics, else the newest finished run's final metrics. */
+  metrics: Record<string, Json>
+  hparamChanges: HparamChange[]
+  changeCount: number
+  runCount: number
+  running: boolean
+}
+
+export type ProjectState =
+  | { kind: 'no-workspace' }
+  | { kind: 'unsupported'; name: string; reason: string }
+  /** A workspace on another machine (SSH or a paired Orca server): the worker cannot read its
+   *  disk, so versions are what the dashboard last read from the bundle file, if it was open. */
+  | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null }
+  | {
+      kind: 'ok'
+      name: string
+      root: string
+      workspaceId: string
+      initialized: boolean
+      helperOutdated: boolean
+      agentFiles: { claude: boolean; agents: boolean }
+      versions: VersionSummary[]
+      error: string | null
+    }
+
+/** Everything the dashboard needs to draw one version. */
+export type VersionDetail = {
+  version: VersionRecord
+  parent: VersionRecord | null
+  runs: (RunSummary & { series: MetricPoint[] })[]
+  parentRuns: (RunSummary & { series: MetricPoint[] })[]
+  hparams: Record<string, Json>
+  parentHparams: Record<string, Json> | null
+  architecture: Architecture | null
+  architectureSource: 'run' | 'version' | null
+  parentArchitecture: Architecture | null
+  dataflow: FlowStep[]
+  parentDataflow: FlowStep[] | null
+}

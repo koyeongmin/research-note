@@ -1,0 +1,290 @@
+// The plugin's worker. For a project on this machine it reads and writes .dlvt/ (src/store.ts),
+// watches it, and keeps .dlvt/dashboard.dlvt (the bundle the dashboard editor draws) current.
+// For a project on another machine (SSH, or a paired Orca server viewed from this PC) it cannot
+// touch the disk: python/dlvt.py on that machine keeps the bundle current, Orca hands the file to
+// the dashboard editor, and the editor reports what it read back here for the panel.
+// A status bar item keeps this worker running while the plugin is enabled.
+import { watch, type FSWatcher } from 'node:fs'
+import { join } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { STATUS_LABEL } from './format'
+import type { ProjectState, VersionSummary } from './model'
+import './protocol'
+import * as store from './store'
+
+type Project =
+  | { kind: 'no-workspace' }
+  | { kind: 'unsupported'; name: string; reason: string }
+  | { kind: 'remote'; name: string; workspaceId: string }
+  | { kind: 'ok'; name: string; root: string; workspaceId: string }
+
+type Report = { versions: VersionSummary[]; at: number }
+
+const STATUS_ITEM = 'dlvt'
+const SELECTED_KEY = 'selected'
+const REPORT_KEY = (workspaceId: string) => `report:${workspaceId}`
+const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
+
+const isWslPath = (p: string) => /^(\\\\wsl\.localhost\\|\\\\wsl\$\\|\/\/wsl\.localhost\/)/i.test(p)
+
+export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
+  const ctx = await orca.host.call('workspace.readContext')
+  if (!ctx) return { kind: 'no-workspace' }
+  const { workspaces } = await orca.host.call('workspace.list')
+  const sameName = workspaces.filter((w) => w.name === ctx.displayName)
+  const row =
+    workspaces.find((w) => w.id === ctx.workspaceId) ??
+    sameName.find((w) => (w.branch ?? '') === (ctx.branch ?? '')) ??
+    (sameName.length === 1 ? sameName[0] : undefined)
+  if (!row) return { kind: 'unsupported', name: ctx.displayName, reason: '이 워크스페이스의 폴더를 찾지 못했어요.' }
+  if ((row.hostId && row.hostId !== 'local') || isWslPath(row.path)) {
+    return { kind: 'remote', name: row.name, workspaceId: row.id }
+  }
+  return { kind: 'ok', name: row.name, root: row.path, workspaceId: row.id }
+}
+
+export async function projectState(project: Project, report?: Report | null): Promise<ProjectState> {
+  if (project.kind === 'remote') {
+    return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null }
+  }
+  if (project.kind !== 'ok') return project
+  const { root } = project
+  const initialized = await store.isInitialized(root)
+  let versions: VersionSummary[] = []
+  let error: string | null = null
+  if (initialized) {
+    try {
+      const [v, r] = await Promise.all([store.readVersions(root), store.readRuns(root)])
+      versions = store.summarize(v, r)
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
+    }
+  }
+  return {
+    kind: 'ok',
+    name: project.name,
+    root,
+    workspaceId: project.workspaceId,
+    initialized,
+    helperOutdated: initialized && (await store.helperOutdated(root)),
+    agentFiles: {
+      claude: await store.hasRules(join(root, 'CLAUDE.md')),
+      agents: await store.hasRules(join(root, 'AGENTS.md'))
+    },
+    versions,
+    error
+  }
+}
+
+type StatusShown = { text: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'; tooltip: string }
+
+function statusText(state: ProjectState): StatusShown | null {
+  const versions = state.kind === 'ok' && state.initialized ? state.versions : state.kind === 'remote' ? state.versions : null
+  if (!versions) return null
+  const latest = versions[versions.length - 1]
+  if (!latest) return { text: 'DL 기록 0', tone: 'neutral', tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기' }
+  const status = latest.running ? 'running' : latest.status
+  const tone = status === 'running' ? 'accent' : status === 'success' ? 'success' : status === 'failed' ? 'danger' : 'neutral'
+  return {
+    text: `${latest.id} · ${STATUS_LABEL[status]}`,
+    tone,
+    tooltip: `${latest.id} ${latest.title}\n버전 ${versions.length}개 · 눌러서 대시보드 열기`
+  }
+}
+
+/** Files whose change means the records changed (not the bundle we write, not temp files). */
+function isRecordFile(file: string): boolean {
+  const name = file.replace(/\\/g, '/')
+  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.')
+}
+
+// module scope so deactivate() can stop them (a worker save or disable must not leak watches)
+let watched: { root: string; watcher: FSWatcher; recursive: boolean } | null = null
+let debounce: ReturnType<typeof setTimeout> | null = null
+
+export default function activate(orca: OrcaWorkerApi): void {
+  let selected: string | null = null
+  let lastProject: Project = { kind: 'no-workspace' }
+  const reports = new Map<string, Report>()
+
+  const log = (msg: string) => orca.log(msg)
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+  async function reportFor(project: Project): Promise<Report | null> {
+    if (project.kind !== 'remote') return null
+    const hit = reports.get(project.workspaceId)
+    if (hit) return hit
+    const stored = (await orca.storage.get(REPORT_KEY(project.workspaceId))) as Report | null
+    if (stored && Array.isArray(stored.versions)) reports.set(project.workspaceId, stored)
+    return stored && Array.isArray(stored.versions) ? stored : null
+  }
+
+  async function stateOf(project: Project): Promise<ProjectState> {
+    return projectState(project, await reportFor(project))
+  }
+
+  async function refreshStatusBar(project: Project): Promise<void> {
+    try {
+      const shown = statusText(await stateOf(project))
+      await orca.host.call('statusBar.update', shown ? { id: STATUS_ITEM, visible: true, ...shown } : { id: STATUS_ITEM, visible: false })
+    } catch (e) {
+      log(`statusBar.update failed: ${message(e)}`)
+    }
+  }
+
+  function onFsChange(root: string): void {
+    if (debounce) clearTimeout(debounce)
+    debounce = setTimeout(() => {
+      debounce = null
+      void (async () => {
+        // .dlvt/ appearing switches the shallow root watch to a deep one
+        if (watched && watched.root === root && !watched.recursive && (await store.isInitialized(root))) startWatch(root, true)
+        if (await store.isInitialized(root)) {
+          try {
+            await store.writeBundle(root)
+          } catch (e) {
+            log(`bundle: ${message(e)}`)
+          }
+        }
+        orca.panels.post('history.changed', { root })
+        if (lastProject.kind === 'ok' && lastProject.root === root) await refreshStatusBar(lastProject)
+      })()
+    }, 250)
+  }
+
+  function startWatch(root: string, initialized: boolean): void {
+    if (watched?.root === root && watched.recursive === initialized) return
+    watched?.watcher.close()
+    watched = null
+    try {
+      const target = initialized ? join(root, store.DIR) : root
+      const watcher = watch(target, { recursive: initialized }, (_event, file) => {
+        const name = String(file ?? '')
+        if (initialized ? isRecordFile(name) : name === store.DIR) onFsChange(root)
+      })
+      watcher.on('error', (e) => log(`watch error: ${e.message}`))
+      watched = { root, watcher, recursive: initialized }
+    } catch (e) {
+      log(`cannot watch ${root}: ${message(e)}`)
+    }
+  }
+
+  /** Resolves the focused project and keeps the watch on it. */
+  async function current(): Promise<Project> {
+    const project = await resolveProject(orca)
+    lastProject = project
+    if (project.kind === 'ok') startWatch(project.root, await store.isInitialized(project.root))
+    return project
+  }
+
+  const notLocal = (project: Exclude<Project, { kind: 'ok' }>) =>
+    project.kind === 'no-workspace'
+      ? '열린 워크스페이스가 없어요.'
+      : project.kind === 'remote'
+        ? '다른 컴퓨터(서버)의 프로젝트라 여기서는 바꿀 수 없어요. 서버의 dlvt.py로 해 주세요.'
+        : project.reason
+
+  async function requireLocal(): Promise<Extract<Project, { kind: 'ok' }>> {
+    const project = await current()
+    if (project.kind !== 'ok') throw Object.assign(new Error(notLocal(project)), { code: 'action_failed' })
+    return project
+  }
+
+  async function openDashboard(id?: string | null): Promise<{ opened: boolean; reason?: string }> {
+    const project = await current()
+    if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
+    if (project.kind === 'ok') {
+      if (!(await store.isInitialized(project.root))) return { opened: false, reason: '먼저 "기록 시작하기"를 눌러 주세요.' }
+      await store.writeBundle(project.root)
+    }
+    if (id !== undefined) {
+      selected = id
+      await orca.storage.set(SELECTED_KEY, id)
+    }
+    try {
+      // editor.open takes a path relative to the workspace, on whichever machine holds it
+      await orca.host.call('editor.open', { workspaceId: project.workspaceId, path: DASHBOARD_PATH })
+    } catch (e) {
+      log(`editor.open: ${message(e)}`)
+      return {
+        opened: false,
+        reason:
+          project.kind === 'remote'
+            ? `${DASHBOARD_PATH}를 열지 못했어요. 서버에서 이 프로젝트에 dlvt.py install을 먼저 실행해 주세요. (${message(e)})`
+            : message(e)
+      }
+    }
+    orca.panels.post('dashboard.select', { id: selected })
+    return { opened: true }
+  }
+
+  orca.panels.handle('project.state', async () => stateOf(await current()))
+
+  orca.panels.handle('project.setup', async ({ agentFiles }) => {
+    const project = await requireLocal()
+    await store.setup(project.root, { agentFiles })
+    startWatch(project.root, true)
+    await refreshStatusBar(project)
+    return stateOf(project)
+  })
+
+  orca.panels.handle('version.detail', async ({ id }) => {
+    const project = await requireLocal()
+    return store.versionDetail(project.root, id ?? null)
+  })
+
+  orca.panels.handle('version.update', async ({ id, status, result }) => {
+    const project = await requireLocal()
+    await store.updateVersion(project.root, id, { status, result })
+    return stateOf(project)
+  })
+
+  orca.panels.handle('dashboard.open', async ({ id }) => openDashboard(id))
+
+  orca.panels.handle('dashboard.selected', async () => {
+    if (selected === null) {
+      const stored = await orca.storage.get(SELECTED_KEY)
+      selected = typeof stored === 'string' ? stored : null
+    }
+    return { id: selected }
+  })
+
+  orca.panels.handle('bundle.report', async ({ versions }) => {
+    const project = await current()
+    if (project.kind !== 'remote') return { ok: true } // local projects are read from disk
+    const report = { versions, at: Date.now() }
+    reports.set(project.workspaceId, report)
+    await orca.storage.set(REPORT_KEY(project.workspaceId), report)
+    orca.panels.post('history.changed', { root: project.workspaceId })
+    await refreshStatusBar(project)
+    return { ok: true }
+  })
+
+  orca.commands.register('dlvt.openDashboard', async () => {
+    const r = await openDashboard()
+    return r.opened ? '대시보드를 열었어요.' : r.reason ?? '열 수 없어요.'
+  })
+
+  orca.commands.register('dlvt.setup', async () => {
+    const project = await requireLocal()
+    await store.setup(project.root, { agentFiles: true })
+    startWatch(project.root, true)
+    await refreshStatusBar(project)
+    return `${project.name}에서 실험 기록을 시작했어요 (.dlvt/, CLAUDE.md, AGENTS.md).`
+  })
+
+  orca.events.on('workspace.changed', async () => {
+    try {
+      await refreshStatusBar(await current())
+    } catch (e) {
+      log(`workspace.changed: ${message(e)}`)
+    }
+  })
+}
+
+export function deactivate(): void {
+  if (debounce) clearTimeout(debounce)
+  debounce = null
+  watched?.watcher.close()
+  watched = null
+}

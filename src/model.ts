@@ -132,7 +132,7 @@ export type VersionSummary = {
 
 export type ProjectState =
   | { kind: 'no-workspace' }
-  | { kind: 'unsupported'; name: string; reason: string }
+  | { kind: 'unsupported'; name: string; reason: string; detail?: string }
   /** A workspace on another machine (SSH or a paired Orca server): the worker cannot read its
    *  disk, so versions are what the dashboard last read from the bundle file, if it was open. */
   | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null }

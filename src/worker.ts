@@ -14,8 +14,9 @@ import * as store from './store'
 
 type Project =
   | { kind: 'no-workspace' }
-  | { kind: 'unsupported'; name: string; reason: string }
-  | { kind: 'remote'; name: string; workspaceId: string }
+  | { kind: 'unsupported'; name: string; reason: string; detail?: string }
+  /** `contextId` is the id the focused workspace reports, kept to retry calls when it differs from the list's. */
+  | { kind: 'remote'; name: string; workspaceId: string; contextId?: string; guessed?: boolean }
   | { kind: 'ok'; name: string; root: string; workspaceId: string }
 
 type Report = { versions: VersionSummary[]; at: number }
@@ -27,18 +28,54 @@ const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
 
 const isWslPath = (p: string) => /^(\\\\wsl\.localhost\\|\\\\wsl\$\\|\/\/wsl\.localhost\/)/i.test(p)
 
+const basename = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? p
+
+type ListRow = { id: string; name: string; path: string; branch: string | null; hostId: string | null }
+
+/**
+ * Finds the workspace.list row of the focused workspace. The ids `workspace.readContext` and
+ * `workspace.list` give can differ (notably for a paired server viewed from another computer), so
+ * fall back to a contained id, then name (+ branch), then the folder name.
+ */
+export function matchWorkspace(
+  ctx: { workspaceId?: string; displayName: string; branch: string },
+  rows: ListRow[]
+): ListRow | undefined {
+  const id = ctx.workspaceId
+  const unique = (xs: ListRow[]) => (xs.length === 1 ? xs[0] : undefined)
+  const sameName = rows.filter((w) => w.name === ctx.displayName)
+  const sameFolder = rows.filter((w) => basename(w.path) === ctx.displayName)
+  return (
+    (id ? rows.find((w) => w.id === id) : undefined) ??
+    (id ? unique(rows.filter((w) => w.id.includes(id) || id.includes(w.id))) : undefined) ??
+    sameName.find((w) => (w.branch ?? '') === (ctx.branch ?? '')) ??
+    unique(sameName) ??
+    sameFolder.find((w) => (w.branch ?? '') === (ctx.branch ?? '')) ??
+    unique(sameFolder)
+  )
+}
+
 export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
   const ctx = await orca.host.call('workspace.readContext')
   if (!ctx) return { kind: 'no-workspace' }
   const { workspaces } = await orca.host.call('workspace.list')
-  const sameName = workspaces.filter((w) => w.name === ctx.displayName)
-  const row =
-    workspaces.find((w) => w.id === ctx.workspaceId) ??
-    sameName.find((w) => (w.branch ?? '') === (ctx.branch ?? '')) ??
-    (sameName.length === 1 ? sameName[0] : undefined)
-  if (!row) return { kind: 'unsupported', name: ctx.displayName, reason: '이 워크스페이스의 폴더를 찾지 못했어요.' }
+  const row = matchWorkspace(ctx, workspaces)
+  if (!row) {
+    // Not in the list: a workspace this computer's disk can't hold is remote; its context id is
+    // enough to open the dashboard file there.
+    if (ctx.workspaceId) return { kind: 'remote', name: ctx.displayName, workspaceId: ctx.workspaceId, contextId: ctx.workspaceId, guessed: true }
+    return {
+      kind: 'unsupported',
+      name: ctx.displayName,
+      reason: '이 워크스페이스의 폴더를 찾지 못했어요.',
+      detail: JSON.stringify({
+        context: ctx,
+        list: workspaces.slice(0, 20).map((w) => ({ id: w.id, name: w.name, branch: w.branch, hostId: w.hostId }))
+      }, null, 1)
+    }
+  }
   if ((row.hostId && row.hostId !== 'local') || isWslPath(row.path)) {
-    return { kind: 'remote', name: row.name, workspaceId: row.id }
+    return { kind: 'remote', name: row.name, workspaceId: row.id, contextId: ctx.workspaceId }
   }
   return { kind: 'ok', name: row.name, root: row.path, workspaceId: row.id }
 }
@@ -46,6 +83,9 @@ export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
 export async function projectState(project: Project, report?: Report | null): Promise<ProjectState> {
   if (project.kind === 'remote') {
     return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null }
+  }
+  if (project.kind === 'unsupported') {
+    return project.detail ? { kind: 'unsupported', name: project.name, reason: project.reason, detail: project.detail } : { kind: 'unsupported', name: project.name, reason: project.reason }
   }
   if (project.kind !== 'ok') return project
   const { root } = project
@@ -203,7 +243,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     try {
       // editor.open takes a path relative to the workspace, on whichever machine holds it
-      await orca.host.call('editor.open', { workspaceId: project.workspaceId, path: DASHBOARD_PATH })
+      try {
+        await orca.host.call('editor.open', { workspaceId: project.workspaceId, path: DASHBOARD_PATH })
+      } catch (first) {
+        const other = project.kind === 'remote' ? project.contextId : undefined
+        if (!other || other === project.workspaceId) throw first
+        log(`editor.open with list id failed (${message(first)}); retrying with the context id`)
+        await orca.host.call('editor.open', { workspaceId: other, path: DASHBOARD_PATH })
+      }
     } catch (e) {
       log(`editor.open: ${message(e)}`)
       return {

@@ -4,6 +4,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { parseBundle, summarize } from './derive'
 import { makeProject, version } from './fixtures'
 import * as main from './worker'
+import { matchWorkspace } from './worker'
 
 function hostFor(root: string, extra: { hostId?: string; noContext?: boolean } = {}) {
   return mockHost({
@@ -117,5 +118,32 @@ test('a write under .dlvt is posted to open panels', async () => {
   await fs.writeFile(join(root, '.dlvt/versions/v003.json'), '{}')
   for (let i = 0; i < 40 && worker.posts.length === before; i++) await new Promise((r) => setTimeout(r, 50))
   assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'history.changed', payload: { root } })
+  await worker.deactivate()
+})
+
+test('matchWorkspace tolerates ids and names that differ between context and list', () => {
+  const rows = [
+    { id: 'runtime:abc::/srv/proj-a', name: 'proj-a', path: '/srv/proj-a', branch: 'main', hostId: 'runtime:abc' },
+    { id: 'runtime:abc::/srv/data/proj-b', name: 'Project B', path: '/srv/data/proj-b', branch: null, hostId: 'runtime:abc' }
+  ]
+  assert.equal(matchWorkspace({ workspaceId: '/srv/proj-a', displayName: 'x', branch: '' }, rows)?.name, 'proj-a') // contained id
+  assert.equal(matchWorkspace({ workspaceId: 'zzz', displayName: 'proj-b', branch: '' }, rows)?.name, 'Project B') // folder name
+  assert.equal(matchWorkspace({ workspaceId: 'zzz', displayName: 'nothing', branch: '' }, rows), undefined)
+})
+
+test('an unlisted workspace is treated as remote and opened by its context id', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-remote', branch: 'main', displayName: 'far-away', terminals: [] },
+      'workspace.list': { workspaces: [], truncated: false },
+      'statusBar.update': { ok: true },
+      'editor.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const state = await worker.request('project.state')
+  assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null })
+  assert.deepEqual(await worker.request('dashboard.open', { id: null }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.dlvt/dashboard.dlvt' })
   await worker.deactivate()
 })

@@ -363,9 +363,16 @@ export default function Panel() {
         <EmptyState icon="folder" title="워크스페이스를 열어 주세요" description="열린 프로젝트의 실험 기록을 보여줘요." />
       ) : null}
       {s?.kind === 'unsupported' ? (
-        <Callout tone="warning" title={s.name}>
-          <Text size="sm">{s.reason}</Text>
-        </Callout>
+        <Stack gap="sm">
+          <Callout tone="warning" title={s.name}>
+            <Text size="sm">{s.reason}</Text>
+          </Callout>
+          {s.detail ? (
+            <Collapsible title="진단 정보" description="문제를 알릴 때 이 내용을 함께 보내 주세요">
+              <CodeView language="json" code={s.detail} />
+            </Collapsible>
+          ) : null}
+        </Stack>
       ) : null}
       {s?.kind === 'remote' ? <Remote s={s} /> : null}
       {s?.kind === 'ok' ? (

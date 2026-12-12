@@ -163,6 +163,27 @@ def git_info(root: str, since_commit: Optional[str] = None) -> Optional[Dict[str
     return info
 
 
+# ---------------------------------------------------------------------------- language
+
+LANGS = ("ko", "en")
+
+
+def default_lang() -> str:
+    """$RNOTE_LANG, else Korean when the system locale is Korean, else English."""
+    explicit = os.environ.get("RNOTE_LANG", "").lower()
+    if explicit in LANGS:
+        return explicit
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(var, "")
+        if value:
+            return "ko" if value.lower().startswith("ko") else "en"
+    return "en"
+
+
+def _say(ko: str, en: str, lang: Optional[str] = None) -> str:
+    return ko if (lang if lang in LANGS else default_lang()) == "ko" else en
+
+
 # ---------------------------------------------------------------------------- dashboard bundle
 
 BUNDLE_SCHEMA = "rnote.bundle/1"
@@ -807,7 +828,7 @@ def log(
         vid = normalize_id(vid)
     else:
         latest = latest_version(root)
-        vid = latest["id"] if latest else new_version("초기 버전", summary="첫 학습 실행에서 자동 생성", root=root)["id"]
+        vid = latest["id"] if latest else new_version(_say("초기 버전", "Initial version"), summary=_say("첫 학습 실행에서 자동 생성", "Created by the first training run"), root=root)["id"]
 
     hp: Dict[str, Any] = {}
     try:
@@ -1065,7 +1086,7 @@ def with_rules(existing: Optional[str], block: str) -> str:
     return existing.rstrip() + "\n\n" + block + "\n"
 
 
-def install(root: str, agent_files: bool = True) -> List[str]:
+def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> List[str]:
     """Sets a project up: .rnote/ with this helper, the agent guide, the dashboard bundle and,
     optionally, the rules block in CLAUDE.md and AGENTS.md. Never touches existing records."""
     root = os.path.abspath(root)
@@ -1087,7 +1108,8 @@ def install(root: str, agent_files: bool = True) -> List[str]:
         with open(target, "w", encoding="utf-8") as f:
             f.write(code)
         done.append(".rnote/rnote.py")
-    templates = os.path.join(os.path.dirname(here), "..", "templates")
+    lang = lang if lang in LANGS else default_lang()
+    templates = os.path.join(os.path.dirname(here), "..", "templates", lang)
     guide = os.path.join(templates, "AGENT_GUIDE.md")
     rules = os.path.join(templates, "agent-rules.md")
     if os.path.exists(guide):
@@ -1120,11 +1142,12 @@ def install(root: str, agent_files: bool = True) -> List[str]:
 
 
 def cmd_install(args: argparse.Namespace) -> None:
-    done = install(args.project, agent_files=not args.no_agent_files)
+    done = install(args.project, agent_files=not args.no_agent_files, lang=args.lang)
     print(f"Research Note set up in {os.path.abspath(args.project)}:")
     for item in done:
         print(f"  - {item}")
-    print("Open .rnote/dashboard.rnote in Orca (or press 대시보드 열기 in the panel).")
+    print(_say("Orca에서 .rnote/dashboard.rnote를 열거나, 패널의 \"대시보드 열기\"를 누르세요.",
+               "Open .rnote/dashboard.rnote in Orca, or press \"Open dashboard\" in the panel.", args.lang))
 
 
 def cmd_bundle(args: argparse.Namespace) -> None:
@@ -1184,6 +1207,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, dashboard)")
     sp.add_argument("project", nargs="?", default=".")
     sp.add_argument("--no-agent-files", action="store_true", help="leave CLAUDE.md / AGENTS.md alone")
+    sp.add_argument("--lang", choices=LANGS, help="language of the agent guide and rules (default: from the locale)")
     sp.set_defaults(func=cmd_install)
 
     sp = sub.add_parser("bundle", help="rewrite .rnote/dashboard.rnote from the records")

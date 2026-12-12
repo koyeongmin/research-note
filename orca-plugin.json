@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "research-note",
-  "name": "연구노트",
-  "version": "0.2.0",
-  "description": "딥러닝 실험의 아이디어·수정·결과를 버전별로 기록하고 신경망 구조, 데이터 흐름, 하이퍼파라미터, 변경 내용을 시각화합니다. Claude·Codex가 작업하며 남긴 기록이 바로 반영됩니다.",
+  "name": "연구노트 · Research Note",
+  "version": "0.3.0",
+  "description": "Records each research iteration (idea → change → experiment) as a version and visualizes the architecture, data flow, hyperparameters and changes; Claude and Codex record their work as they go. Korean/English UI. / 연구의 아이디어·수정·실험을 버전별로 기록하고 신경망 구조, 데이터 흐름, 하이퍼파라미터, 변경 내용을 시각화합니다. 한국어/영어 지원.",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -14,7 +14,7 @@
     "panels": [
       {
         "id": "timeline",
-        "title": "연구노트",
+        "title": "연구노트 · Research Note",
         "icon": "layers",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -23,30 +23,51 @@
     "customEditors": [
       {
         "id": "dashboard",
-        "title": "연구노트 대시보드",
-        "extensions": [".rnote"],
+        "title": "연구노트 대시보드 · Dashboard",
+        "extensions": [
+          ".rnote"
+        ],
         "entry": "editor/main.ts",
         "frame": "isolated"
       }
     ],
     "commands": [
-      { "id": "rnote.openDashboard", "title": "연구노트: 대시보드 열기", "when": "workspace" },
-      { "id": "rnote.setup", "title": "연구노트: 이 프로젝트에서 기록 시작", "when": "workspace" }
+      {
+        "id": "rnote.openDashboard",
+        "title": "연구노트: 대시보드 열기 · Research Note: Open dashboard",
+        "when": "workspace"
+      },
+      {
+        "id": "rnote.setup",
+        "title": "연구노트: 이 프로젝트에서 기록 시작 · Research Note: Start recording in this project",
+        "when": "workspace"
+      }
     ],
     "statusBarItems": [
       {
         "id": "rnote",
         "text": "연구노트",
         "icon": "layers",
-        "tooltip": "연구노트: 눌러서 대시보드 열기",
+        "tooltip": "연구노트 · Research Note",
         "command": "rnote.openDashboard"
       }
     ],
-    "events": [{ "on": "workspace.changed" }]
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" }
-  ]
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ],
+  "repository": "https://github.com/koyeongmin/research-note"
 }

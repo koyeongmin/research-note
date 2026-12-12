@@ -64,5 +64,19 @@ export default defineCheck({
   tracked: {
     requests: { 'project.state': () => tracked, 'version.detail': () => detail },
     persisted: { workspace: { selected: 'v002' } }
+  },
+  trackedKorean: {
+    requests: { 'project.state': () => tracked, 'version.detail': () => detail },
+    storage: { lang: 'ko' },
+    persisted: { workspace: { selected: 'v002' } }
+  },
+  trackedEnglish: {
+    requests: { 'project.state': () => tracked, 'version.detail': () => detail },
+    storage: { lang: 'en' },
+    persisted: { workspace: { selected: 'v002' } }
+  },
+  notStartedEnglish: {
+    requests: { 'project.state': () => ({ ...base, initialized: false, versions: [] }) },
+    storage: { lang: 'en' }
   }
 })

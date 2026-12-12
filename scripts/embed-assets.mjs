@@ -11,8 +11,10 @@ const read = (p) => readFileSync(join(root, p), 'utf8')
 export function render() {
   const assets = {
     rnotePy: read('python/rnote.py'),
-    agentGuide: read('templates/AGENT_GUIDE.md'),
-    agentRules: read('templates/agent-rules.md')
+    agentGuideKo: read('templates/ko/AGENT_GUIDE.md'),
+    agentRulesKo: read('templates/ko/agent-rules.md'),
+    agentGuideEn: read('templates/en/AGENT_GUIDE.md'),
+    agentRulesEn: read('templates/en/agent-rules.md')
   }
   const body = Object.entries(assets)
     .map(([k, v]) => `export const ${k} = ${JSON.stringify(v)}\n`)

@@ -6,8 +6,9 @@ import { makeProject, version } from './fixtures'
 import * as main from './worker'
 import { matchWorkspace } from './worker'
 
-function hostFor(root: string, extra: { hostId?: string; noContext?: boolean } = {}) {
+function hostFor(root: string, extra: { hostId?: string; noContext?: boolean; lang?: 'ko' | 'en' } = {}) {
   return mockHost({
+    storage: { lang: extra.lang ?? 'ko' },
     results: {
       'workspace.readContext': extra.noContext ? null : { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
       'workspace.list': {
@@ -145,5 +146,17 @@ test('an unlisted workspace is treated as remote and opened by its context id', 
   assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null })
   assert.deepEqual(await worker.request('dashboard.open', { id: null }), { opened: true })
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.rnote/dashboard.rnote' })
+  await worker.deactivate()
+})
+
+test('the worker writes the status bar and agent rules in the chosen language', async () => {
+  const root = await makeProject({ setup: false })
+  const host = hostFor(root, { lang: 'en' })
+  const worker = await mountWorker(main, { host })
+  await worker.request('project.setup', { agentFiles: true })
+  const updates = host.callsOf('statusBar.update') as { text?: string }[]
+  assert.equal(updates[updates.length - 1].text, 'Research Note · 0 versions')
+  assert.ok((await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')).includes('## Experiment version records (Research Note)'))
+  assert.ok((await fs.readFile(join(root, '.rnote/AGENT_GUIDE.md'), 'utf8')).startsWith('# Experiment version rules'))
   await worker.deactivate()
 })

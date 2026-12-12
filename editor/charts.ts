@@ -1,6 +1,7 @@
 // Line charts of run metrics: one chart per metric (never two y-scales), one line per run in
 // fixed categorical slot order, the parent version's newest run as a dashed grey reference.
 // Hover: a crosshair snaps to the nearest x and the tooltip lists every series there.
+import { t } from '../src/i18n'
 import type { MetricPoint } from '../src/model'
 import { fmtNumber } from '../src/format'
 import { h, s } from './dom'
@@ -51,7 +52,7 @@ export function lineChart(metric: string, series: Series[], xLabel: string): HTM
   const all = series.flatMap((se) => se.points)
   const wrap = h('div', { class: 'card chart' }, h('h3', null, metric))
   if (!all.length) {
-    wrap.appendChild(h('div', { class: 'muted' }, '값 없음'))
+    wrap.appendChild(h('div', { class: 'muted' }, t('c.noValues')))
     return wrap
   }
   let [x0, x1] = [Math.min(...all.map((p) => p[0])), Math.max(...all.map((p) => p[0]))]
@@ -61,7 +62,7 @@ export function lineChart(metric: string, series: Series[], xLabel: string): HTM
   const sx = (v: number) => PAD.l + ((v - x0) / (x1 - x0)) * (W - PAD.l - PAD.r)
   const sy = (v: number) => H - PAD.b - ((v - y0) / (y1 - y0 || 1)) * (H - PAD.t - PAD.b)
 
-  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${metric} 학습 곡선` })
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': t('c.aria', { metric }) })
   const grid = s('g', { class: 'grid' })
   const axis = s('g', { class: 'axis' })
   for (const t of yt) {
@@ -159,7 +160,7 @@ export function lineChart(metric: string, series: Series[], xLabel: string): HTM
     h(
       'details',
       null,
-      h('summary', null, '표로 보기'),
+      h('summary', null, t('c.table')),
       h(
         'div',
         { class: 'tablewrap', style: 'max-height: 240px' },

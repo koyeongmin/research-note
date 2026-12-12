@@ -1,5 +1,6 @@
 // Sidebar panel: the version timeline of the focused project, one version's details, and the
 // buttons that set a project up and open the dashboard. No build step: Orca compiles this TSX.
+// Every string comes from src/i18n.ts; the KO/EN toggle at the top right writes the shared choice.
 import {
   atom,
   Badge,
@@ -11,6 +12,7 @@ import {
   CodeView,
   Collapsible,
   EmptyState,
+  env,
   Heading,
   IconButton,
   KeyValue,
@@ -26,12 +28,14 @@ import {
   set,
   Skeleton,
   Stack,
+  storage,
   Text,
   Textarea,
   type IconName,
   type PanelContext
 } from 'orca'
-import { fmtMetrics, fmtValue, parseTime, STATUS_LABEL, STATUS_TONE } from './format'
+import { fmtMetrics, fmtValue, parseTime, STATUS_TONE, STATUSES, statusLabel } from './format'
+import { LANG_KEY, resolveLang, setLang, t, type Lang } from './i18n'
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
 import './protocol'
 
@@ -42,6 +46,8 @@ const busy = atom(false)
 const selected = atom<string | null>('selected', null, { persist: 'workspace' })
 const addAgentRules = atom('addAgentRules', true, { persist: 'plugin' })
 const resultDraft = atom<string | null>(null)
+/** null: follow Orca's UI language. Stored in plugin storage, shared with the dashboard and worker. */
+const langChoice = atom<Lang | null>(LANG_KEY, null, { persist: 'storage' })
 
 const STATUS_ICON: Record<VersionStatus, IconName> = {
   draft: 'edit',
@@ -60,6 +66,18 @@ for epoch in range(epochs):
     ...
     run.log(epoch=epoch, train_loss=tl, val_acc=acc)
 run.finish(best_val_acc=best)`
+
+const REPO = 'https://github.com/koyeongmin/research-note'
+
+function installCommand(lang: Lang): string {
+  return `${t('p.remote.setup.cmdComment')}
+git clone ${REPO} ~/research-note   # once
+python3 ~/research-note/python/rnote.py install . --lang ${lang}`
+}
+
+function currentLang(): Lang {
+  return resolveLang(read(langChoice), env.locale)
+}
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -111,8 +129,13 @@ const startTracking = () =>
 const openDashboard = (id?: string | null) =>
   runBusy(async () => {
     const r = await plugin.request('dashboard.open', { id: id ?? read(selected) })
-    if (!r.opened) set(error, r.reason ?? '대시보드를 열 수 없어요.')
+    if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
   })
+
+/** Flips KO <-> EN; the worker and an open dashboard hear the storage change and follow. */
+function toggleLang(): void {
+  set(langChoice, currentLang() === 'ko' ? 'en' : 'ko')
+}
 
 async function choose(id: string): Promise<void> {
   set(selected, id)
@@ -138,11 +161,13 @@ const saveResult = (id: string) =>
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('history.changed', () => void reload()))
   ctx.subscriptions.push(on('workspace.changed', () => void reload()))
+  // messages the worker wrote (reasons, errors) are in the old language: ask again
+  ctx.subscriptions.push(storage.onDidChange(({ key }) => (key === LANG_KEY ? void reload() : undefined)))
   void reload()
 }
 
 function describe(v: VersionSummary): string {
-  const parts: string[] = [v.running ? '학습 중' : STATUS_LABEL[v.status]]
+  const parts: string[] = [v.running ? t('status.running') : statusLabel(v.status)]
   const metrics = fmtMetrics(v.metrics, 2)
   if (metrics) parts.push(metrics)
   const hp = v.hparamChanges
@@ -156,19 +181,15 @@ function describe(v: VersionSummary): string {
 function Setup({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
   return (
     <Stack gap="md">
-      <EmptyState
-        icon="layers"
-        title="아직 실험 기록이 없어요"
-        description={`${s.name}에 .rnote/ 폴더를 만들고, 학습 코드와 에이전트가 버전을 기록할 수 있게 준비합니다.`}
-      />
+      <EmptyState icon="layers" title={t('p.setup.title')} description={t('p.setup.desc', { name: s.name })} />
       <Checkbox
-        label="CLAUDE.md · AGENTS.md에 기록 규칙 추가"
-        description="Claude와 Codex가 코드를 바꿀 때마다 무엇을, 왜 바꿨는지 스스로 기록하도록 안내합니다. 표시된 구역만 추가되고 기존 내용은 그대로 둡니다."
+        label={t('p.setup.rules')}
+        description={t('p.setup.rulesDesc')}
         checked={read(addAgentRules)}
         onChange={(v) => set(addAgentRules, v)}
       />
       <Button icon="play" onPress={startTracking} disabled={read(busy)}>
-        기록 시작하기
+        {t('p.setup.start')}
       </Button>
     </Stack>
   )
@@ -179,8 +200,8 @@ function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] 
   const summary = versions.find((x) => x.id === v.id)
   const created = parseTime(v.createdAt)
   const sections: string[] = []
-  if (v.idea) sections.push(`**아이디어** ${v.idea}`)
-  if (v.summary) sections.push(`**변경 요약** ${v.summary}`)
+  if (v.idea) sections.push(`**${t('p.idea')}** ${v.idea}`)
+  if (v.summary) sections.push(`**${t('p.summary')}** ${v.summary}`)
   if (v.changes.length) {
     sections.push(v.changes.map((c) => `- ${c.file ? `\`${c.file}\` ` : ''}${c.what}`).join('\n'))
   }
@@ -190,8 +211,8 @@ function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] 
     <Card title={`${v.id} · ${v.title}`}>
       <Stack gap="sm">
         <Row gap="xs" wrap>
-          <Badge tone={STATUS_TONE[v.status]}>{STATUS_LABEL[v.status]}</Badge>
-          {summary?.running ? <Badge tone="accent">학습 중</Badge> : null}
+          <Badge tone={STATUS_TONE[v.status]}>{statusLabel(v.status)}</Badge>
+          {summary?.running ? <Badge tone="accent">{t('status.running')}</Badge> : null}
           <Text muted size="xs">
             {v.author}
             {created !== null ? ' · ' : ''}
@@ -201,7 +222,7 @@ function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] 
         {sections.length ? <Markdown content={sections.join('\n\n')} /> : null}
         {Object.keys(metrics).length ? (
           <KeyValue
-            label="지표"
+            label={t('p.metrics')}
             items={Object.entries(metrics)
               .slice(0, 6)
               .map(([k, val]) => ({ label: k, value: fmtValue(val), code: true }))}
@@ -209,7 +230,7 @@ function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] 
         ) : null}
         {summary?.hparamChanges.length ? (
           <KeyValue
-            label={`하이퍼파라미터 변화 (${v.parent} 대비)`}
+            label={t('p.hpChanges', { parent: v.parent ?? '' })}
             items={summary.hparamChanges.slice(0, 8).map((c) => ({
               label: c.key,
               value: `${fmtValue(c.from)} → ${fmtValue(c.to)}`,
@@ -219,27 +240,27 @@ function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] 
           />
         ) : null}
         <Select
-          label="상태"
+          label={t('p.status')}
           value={v.status}
-          options={(Object.keys(STATUS_LABEL) as VersionStatus[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
+          options={STATUSES.map((s) => ({ value: s, label: statusLabel(s) }))}
           onChange={(s) => changeStatus(v.id, s)}
           disabled={read(busy)}
         />
         <Textarea
-          label="결과 / 다음에 해볼 것"
+          label={t('p.result')}
           rows={3}
           value={draft ?? v.result}
-          placeholder="실험 결과와 해석, 다음 시도를 적어 두세요."
-          onChange={(t) => set(resultDraft, t)}
+          placeholder={t('p.resultPlaceholder')}
+          onChange={(text) => set(resultDraft, text)}
         />
         <Row gap="xs">
           {draft !== null && draft !== v.result ? (
             <Button size="sm" icon="check" onPress={() => saveResult(v.id)} disabled={read(busy)}>
-              결과 저장
+              {t('p.saveResult')}
             </Button>
           ) : null}
           <Button size="sm" variant="outline" icon="bar-chart-3" onPress={() => openDashboard(v.id)} disabled={read(busy)}>
-            대시보드에서 보기
+            {t('p.viewInDashboard')}
           </Button>
         </Row>
       </Stack>
@@ -254,19 +275,15 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
   if (!versions.length) {
     return (
       <Stack gap="md">
-        <EmptyState
-          icon="lightbulb"
-          title="첫 버전을 기다리는 중"
-          description="에이전트에게 작업을 맡기거나, 학습 코드에 rnote.log(...)를 넣고 실행하면 여기에 나타나요."
-        />
-        <CodeView label="학습 코드에 추가" language="python" code={SNIPPET} />
+        <EmptyState icon="lightbulb" title={t('p.waiting.title')} description={t('p.waiting.desc')} />
+        <CodeView label={t('p.addToTraining')} language="python" code={SNIPPET} />
       </Stack>
     )
   }
   return (
     <Stack gap="md">
       {d ? <Detail d={d} versions={versions} /> : <Skeleton lines={4} />}
-      <List label={`버전 ${versions.length}개`}>
+      <List label={t('p.versions', { count: versions.length })}>
         {[...versions].reverse().map((v) => (
           <ListItem
             key={v.id}
@@ -278,11 +295,13 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
           />
         ))}
       </List>
-      <Collapsible title="학습 코드 연결 방법" description="구조·하이퍼파라미터·지표 자동 기록">
+      <Collapsible title={t('p.howTo.title')} description={t('p.howTo.desc')}>
         <Stack gap="sm">
           <CodeView language="python" code={SNIPPET} />
           <Text muted size="xs">
-            에이전트에게는 <Code>python .rnote/rnote.py list</Code>로 이력을 확인하라고 하면 돼요.
+            {t('p.howTo.agentBefore')}
+            <Code>python .rnote/rnote.py list</Code>
+            {t('p.howTo.agentAfter')}
           </Text>
         </Stack>
       </Collapsible>
@@ -290,25 +309,20 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
   )
 }
 
-const INSTALL_CMD = `# 서버에서, 이 플러그인 폴더의 rnote.py로 (프로젝트 폴더에서 실행)
-python3 <플러그인 폴더>/python/rnote.py install .`
-
 function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
   const versions = s.versions
   return (
     <Stack gap="md">
-      <Callout tone="neutral" icon="cloud" title="다른 컴퓨터(서버)의 프로젝트">
-        <Text size="sm">
-          기록은 서버의 .rnote/에 있어요. 대시보드가 그 파일을 열어 보여주고, 열려 있는 동안 받은 목록이 여기에 나와요.
-        </Text>
+      <Callout tone="neutral" icon="cloud" title={t('p.remote.title')}>
+        <Text size="sm">{t('p.remote.desc')}</Text>
       </Callout>
       <Button icon="bar-chart-3" onPress={() => openDashboard()} disabled={read(busy)}>
-        대시보드 열기
+        {t('p.openDashboard')}
       </Button>
       {versions === null ? (
-        <EmptyState icon="cloud" title="아직 받은 목록이 없어요" description="대시보드를 한 번 열면 버전 목록이 여기에 나타나요." />
+        <EmptyState icon="cloud" title={t('p.remote.none.title')} description={t('p.remote.none.desc')} />
       ) : versions.length ? (
-        <List label={`버전 ${versions.length}개`}>
+        <List label={t('p.versions', { count: versions.length })}>
           {[...versions].reverse().map((v) => (
             <ListItem
               key={v.id}
@@ -320,18 +334,19 @@ function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
           ))}
         </List>
       ) : (
-        <EmptyState icon="lightbulb" title="첫 버전을 기다리는 중" description="에이전트나 학습 코드가 기록하면 나타나요." />
+        <EmptyState icon="lightbulb" title={t('p.waiting.title')} description={t('p.remote.waiting')} />
       )}
       {s.reportedAt !== null ? (
         <Text muted size="xs">
-          목록 갱신: <RelativeTime at={s.reportedAt} />
+          {t('p.remote.updated')}
+          <RelativeTime at={s.reportedAt} />
         </Text>
       ) : null}
-      <Collapsible title="이 프로젝트에서 기록 시작하기" description="서버 터미널에서 한 번 실행">
+      <Collapsible title={t('p.remote.setup.title')} description={t('p.remote.setup.desc')}>
         <Stack gap="sm">
-          <CodeView language="bash" code={INSTALL_CMD} />
+          <CodeView language="bash" code={installCommand(currentLang())} />
           <Text muted size="xs">
-            .rnote/ 폴더, 에이전트 안내문, CLAUDE.md·AGENTS.md 규칙, 대시보드 파일을 만들어요. 에이전트에게 실행을 맡겨도 돼요.
+            {t('p.remote.setup.note')}
           </Text>
         </Stack>
       </Collapsible>
@@ -340,27 +355,32 @@ function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
 }
 
 export default function Panel() {
+  // reading the atom here re-renders the whole panel when the language changes
+  setLang(currentLang())
   const s = read(state)
   const err = read(error)
   return (
     <Stack gap="md">
       <Row justify="between">
-        <Heading level={2}>연구노트</Heading>
+        <Heading level={2}>{t('app.name')}</Heading>
         <Row gap="xs">
-          <IconButton icon="refresh" label="새로고침" variant="ghost" size="sm" onPress={reload} />
+          <IconButton icon="refresh" label={t('p.refresh')} variant="ghost" size="sm" onPress={reload} />
           {s?.kind === 'ok' && s.initialized ? (
-            <IconButton icon="bar-chart-3" label="대시보드 열기" variant="ghost" size="sm" onPress={() => openDashboard()} />
+            <IconButton icon="bar-chart-3" label={t('p.openDashboard')} variant="ghost" size="sm" onPress={() => openDashboard()} />
           ) : null}
+          <Button variant="ghost" size="sm" icon="globe" tooltip={t('lang.toggleHint')} onPress={toggleLang}>
+            {t('lang.toggle')}
+          </Button>
         </Row>
       </Row>
       {err ? (
-        <Callout tone="danger" title="문제가 생겼어요" icon="error">
+        <Callout tone="danger" title={t('p.error')} icon="error">
           <Text size="sm">{err}</Text>
         </Callout>
       ) : null}
-      {s === null ? <Skeleton lines={5} label="불러오는 중" /> : null}
+      {s === null ? <Skeleton lines={5} label={t('p.loading')} /> : null}
       {s?.kind === 'no-workspace' ? (
-        <EmptyState icon="folder" title="워크스페이스를 열어 주세요" description="열린 프로젝트의 실험 기록을 보여줘요." />
+        <EmptyState icon="folder" title={t('p.noWorkspace.title')} description={t('p.noWorkspace.desc')} />
       ) : null}
       {s?.kind === 'unsupported' ? (
         <Stack gap="sm">
@@ -368,7 +388,7 @@ export default function Panel() {
             <Text size="sm">{s.reason}</Text>
           </Callout>
           {s.detail ? (
-            <Collapsible title="진단 정보" description="문제를 알릴 때 이 내용을 함께 보내 주세요">
+            <Collapsible title={t('p.diag.title')} description={t('p.diag.desc')}>
               <CodeView language="json" code={s.detail} />
             </Collapsible>
           ) : null}
@@ -381,16 +401,16 @@ export default function Panel() {
             {s.name} · {s.root}
           </Text>
           {s.error ? (
-            <Callout tone="warning" title="기록을 읽지 못했어요">
+            <Callout tone="warning" title={t('p.readError')}>
               <Text size="sm">{s.error}</Text>
             </Callout>
           ) : null}
           {s.initialized && s.helperOutdated ? (
-            <Callout tone="neutral" icon="info" title="새 rnote.py가 있어요">
+            <Callout tone="neutral" icon="info" title={t('p.helper.title')}>
               <Row justify="between">
-                <Text size="sm">이 프로젝트의 .rnote/rnote.py가 플러그인 버전과 달라요.</Text>
+                <Text size="sm">{t('p.helper.desc')}</Text>
                 <Button size="sm" variant="outline" onPress={startTracking}>
-                  업데이트
+                  {t('p.helper.update')}
                 </Button>
               </Row>
             </Callout>

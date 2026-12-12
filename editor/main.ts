@@ -2,7 +2,8 @@
 // everything comes from the plugin's worker, which reads the project's .rnote/ records and
 // posts `history.changed` when an agent, the CLI or a training run writes.
 import '../src/protocol'
-import { fmtDate, fmtMetrics, fmtNumber, fmtParams, fmtShape, fmtValue, RUN_STATUS_LABEL, STATUS_LABEL } from '../src/format'
+import { fmtDate, fmtMetrics, fmtNumber, fmtParams, fmtShape, fmtValue, runStatusLabel, statusLabel } from '../src/format'
+import { LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
 import type { FlowStep, Json, VersionDetail, VersionStatus, VersionSummary } from '../src/model'
 import { lineChart, seriesOf, xKey, type Series } from './charts'
@@ -11,12 +12,12 @@ import { buildView, collapsibleGroups, diffArchitectures, layout, renderGraph, t
 import { css } from './style'
 
 type Tab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
-const TABS: [Tab, string][] = [
-  ['overview', '개요'],
-  ['arch', '신경망 구조'],
-  ['flow', '데이터 흐름'],
-  ['hparams', '하이퍼파라미터'],
-  ['metrics', '학습 지표']
+const TABS: [Tab, MessageKey][] = [
+  ['overview', 'e.tab.overview'],
+  ['arch', 'e.tab.arch'],
+  ['flow', 'e.tab.flow'],
+  ['hparams', 'e.tab.hparams'],
+  ['metrics', 'e.tab.metrics']
 ]
 const SERIES_VARS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8']
 const AUTO_COLLAPSE_OVER = 40
@@ -83,7 +84,7 @@ function select(id: string | null): void {
 
 function statusChip(status: VersionStatus, running = false): HTMLElement {
   const st = running ? 'running' : status
-  return h('span', { class: `status ${st}` }, STATUS_LABEL[st])
+  return h('span', { class: `status ${st}` }, statusLabel(st))
 }
 
 function card(title: string, ...body: Child[]): HTMLElement {
@@ -98,7 +99,7 @@ function delta(cur: number | undefined, prev: number | undefined, fmt: (n: numbe
   if (cur === undefined || prev === undefined || cur === prev) return null
   const d = cur - prev
   const cls = higherIsBetter === undefined ? '' : (d > 0) === higherIsBetter ? 'up' : 'down'
-  return h('div', { class: `d ${cls}` }, `${d > 0 ? '+' : '−'}${fmt(Math.abs(d))} vs 이전`)
+  return h('div', { class: `d ${cls}` }, t('e.vsPrev', { delta: `${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}` }))
 }
 
 /** Lower is better for losses and errors, higher for everything else. */
@@ -121,7 +122,7 @@ function overview(d: VersionDetail): HTMLElement {
   const stats = h('div', { class: 'stats' })
   if (d.architecture?.totalParams !== undefined) {
     stats.appendChild(
-      stat('파라미터', fmtParams(d.architecture.totalParams), delta(d.architecture.totalParams, d.parentArchitecture?.totalParams, fmtParams))
+      stat(t('e.params'), fmtParams(d.architecture.totalParams), delta(d.architecture.totalParams, d.parentArchitecture?.totalParams, fmtParams))
     )
   }
   for (const [k, val] of Object.entries(summary?.metrics ?? {}).slice(0, 4)) {
@@ -129,20 +130,20 @@ function overview(d: VersionDetail): HTMLElement {
     const prev = parentSummary?.metrics[k]
     stats.appendChild(stat(k, fmtNumber(val), delta(val, typeof prev === 'number' ? prev : undefined, fmtNumber, higherIsBetter(k))))
   }
-  stats.appendChild(stat('바뀐 하이퍼파라미터', String(summary?.hparamChanges.length ?? 0)))
-  stats.appendChild(stat('학습 실행', String(d.runs.length)))
+  stats.appendChild(stat(t('e.hpChangedCount'), String(summary?.hparamChanges.length ?? 0)))
+  stats.appendChild(stat(t('e.runs'), String(d.runs.length)))
   out.appendChild(stats)
 
   const notes = h('div', { class: 'grid', style: 'margin-top: 12px' })
-  if (v.idea) notes.appendChild(card('아이디어 · 가설', h('p', null, v.idea)))
-  if (v.summary) notes.appendChild(card('변경 요약', h('p', null, v.summary)))
-  notes.appendChild(card('결과 · 다음 단계', v.result ? h('p', null, v.result) : h('p', { class: 'muted' }, '아직 적힌 결과가 없어요.')))
+  if (v.idea) notes.appendChild(card(t('e.idea'), h('p', null, v.idea)))
+  if (v.summary) notes.appendChild(card(t('e.summary'), h('p', null, v.summary)))
+  notes.appendChild(card(t('e.result'), v.result ? h('p', null, v.result) : h('p', { class: 'muted' }, t('e.noResult'))))
   out.appendChild(notes)
 
   if (v.changes.length) {
     out.appendChild(
       section(
-        `변경 내용 (${v.changes.length})`,
+        t('e.changes', { count: v.changes.length }),
         h('div', { class: 'card' }, h('ul', { class: 'changes' }, v.changes.map((c) => h('li', null, c.file ? h('span', { class: 'file' }, c.file) : null, c.what))))
       )
     )
@@ -151,14 +152,14 @@ function overview(d: VersionDetail): HTMLElement {
   if (summary?.hparamChanges.length) {
     out.appendChild(
       section(
-        `하이퍼파라미터 변화 (${v.parent} → ${v.id})`,
+        t('e.hpChanges', { from: v.parent ?? '', to: v.id }),
         h(
           'div',
           { class: 'tablewrap' },
           h(
             'table',
             { class: 't' },
-            h('thead', null, h('tr', null, h('th', null, '항목'), h('th', null, '이전'), h('th', null, '지금'))),
+            h('thead', null, h('tr', null, h('th', null, t('e.col.item')), h('th', null, t('e.col.before')), h('th', null, t('e.col.now')))),
             h(
               'tbody',
               null,
@@ -175,14 +176,14 @@ function overview(d: VersionDetail): HTMLElement {
   if (d.runs.length) {
     out.appendChild(
       section(
-        '학습 실행',
+        t('e.runs'),
         h(
           'div',
           { class: 'tablewrap' },
           h(
             'table',
             { class: 't' },
-            h('thead', null, h('tr', null, h('th', null, '실행'), h('th', null, '상태'), h('th', null, '시작'), h('th', null, '결과'))),
+            h('thead', null, h('tr', null, h('th', null, t('e.col.run')), h('th', null, t('e.col.status')), h('th', null, t('e.col.started')), h('th', null, t('e.col.result')))),
             h(
               'tbody',
               null,
@@ -191,7 +192,7 @@ function overview(d: VersionDetail): HTMLElement {
                   'tr',
                   null,
                   h('td', { class: 'mono' }, r.name, h('div', { class: 'muted', style: 'font-size: 11px' }, r.id)),
-                  h('td', null, h('span', { class: `status ${r.status === 'finished' ? 'success' : r.status === 'failed' ? 'failed' : r.status === 'running' ? 'running' : ''}` }, RUN_STATUS_LABEL[r.status] ?? r.status)),
+                  h('td', null, h('span', { class: `status ${r.status === 'finished' ? 'success' : r.status === 'failed' ? 'failed' : r.status === 'running' ? 'running' : ''}` }, runStatusLabel(r.status))),
                   h('td', null, fmtDate(r.startedAt)),
                   h('td', null, r.error ? h('span', { class: 'down' }, r.error) : fmtMetrics(Object.keys(r.final).length ? r.final : r.last, 4))
                 )
@@ -207,7 +208,7 @@ function overview(d: VersionDetail): HTMLElement {
   if (git && (git.commit || git.changedFiles?.length)) {
     out.appendChild(
       section(
-        '코드 변경 (git)',
+        t('e.git'),
         h(
           'div',
           { class: 'card' },
@@ -216,10 +217,10 @@ function overview(d: VersionDetail): HTMLElement {
             { class: 'muted', style: 'margin-bottom: 6px' },
             git.branch ? `${git.branch} · ` : '',
             git.commit ? `commit ${git.commit.slice(0, 8)}` : '',
-            git.dirty ? ' · 커밋 안 된 변경 있음' : ''
+            git.dirty ? t('e.git.dirty') : ''
           ),
-          git.diffStat ? h('pre', null, git.diffStat) : h('div', { class: 'muted' }, '이전 버전과 코드 차이가 없어요.'),
-          git.untrackedFiles?.length ? h('div', { class: 'muted', style: 'margin-top: 6px' }, `새 파일: ${git.untrackedFiles.join(', ')}`) : null
+          git.diffStat ? h('pre', null, git.diffStat) : h('div', { class: 'muted' }, t('e.git.noDiff')),
+          git.untrackedFiles?.length ? h('div', { class: 'muted', style: 'margin-top: 6px' }, t('e.git.newFiles', { files: git.untrackedFiles.join(', ') })) : null
         )
       )
     )
@@ -235,9 +236,9 @@ function architecture(d: VersionDetail): HTMLElement {
       h(
         'div',
         { class: 'empty' },
-        '이 버전에는 신경망 구조가 기록되지 않았어요.',
+        t('e.arch.none1'),
         h('br'),
-        '학습 코드에서 rnote.log(model, example_input=x, ...)를 부르면 실제 구조가 자동으로 기록돼요.'
+        t('e.arch.none2')
       )
     )
     return out
@@ -254,46 +255,46 @@ function architecture(d: VersionDetail): HTMLElement {
   const lay = layout(view)
 
   const stats = h('div', { class: 'stats', style: 'margin-bottom: 12px' })
-  stats.appendChild(stat('모델', arch.modelClass ?? '—'))
-  stats.appendChild(stat('전체 파라미터', fmtParams(arch.totalParams), delta(arch.totalParams, d.parentArchitecture?.totalParams, fmtParams)))
-  if (arch.trainableParams !== undefined && arch.trainableParams !== arch.totalParams) stats.appendChild(stat('학습 파라미터', fmtParams(arch.trainableParams)))
-  stats.appendChild(stat('입력', fmtShape(arch.inputShape) || '—'))
+  stats.appendChild(stat(t('e.arch.model'), arch.modelClass ?? '—'))
+  stats.appendChild(stat(t('e.arch.total'), fmtParams(arch.totalParams), delta(arch.totalParams, d.parentArchitecture?.totalParams, fmtParams)))
+  if (arch.trainableParams !== undefined && arch.trainableParams !== arch.totalParams) stats.appendChild(stat(t('e.arch.trainable'), fmtParams(arch.trainableParams)))
+  stats.appendChild(stat(t('e.arch.input'), fmtShape(arch.inputShape) || '—'))
   if (prev) {
     const counts = { added: 0, changed: 0 }
     for (const st of diff.status.values()) if (st !== 'same') counts[st]++
-    stats.appendChild(stat(`${d.version.parent} 대비`, `+${counts.added} ~${counts.changed} −${diff.removed.length}`))
+    stats.appendChild(stat(t('e.arch.vs', { parent: d.version.parent ?? '' }), `+${counts.added} ~${counts.changed} −${diff.removed.length}`))
   }
   out.appendChild(stats)
 
-  if (d.architectureSource === 'version') out.appendChild(h('div', { class: 'note' }, '에이전트가 적은 구조예요. 학습 코드의 rnote.log()로 기록하면 실제 모델에서 추출한 구조로 바뀌어요.'))
+  if (d.architectureSource === 'version') out.appendChild(h('div', { class: 'note' }, t('e.arch.agentWritten')))
   if (arch.approximate) {
     out.appendChild(
-      h('div', { class: 'note warn' }, '이 모델은 torch.fx로 추적되지 않아 층을 실행 순서대로 이었어요. 분기·잔차 연결은 표시되지 않을 수 있어요.', arch.traceError ? h('div', { class: 'muted mono' }, arch.traceError) : null)
+      h('div', { class: 'note warn' }, t('e.arch.approx'), arch.traceError ? h('div', { class: 'muted mono' }, arch.traceError) : null)
     )
   }
-  if (arch.truncated) out.appendChild(h('div', { class: 'note warn' }, `노드가 ${arch.truncated}개라 앞의 ${arch.nodes.length}개만 저장됐어요.`))
+  if (arch.truncated) out.appendChild(h('div', { class: 'note warn' }, t('e.arch.truncated', { total: arch.truncated, kept: arch.nodes.length })))
 
   const toolbar = h('div', { class: 'toolbar' })
   if (groups.length) {
     toolbar.append(
-      h('button', { class: `btn ${collapsed.size === groups.length ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(groups); render() } }, '블록 단위'),
-      h('button', { class: `btn ${collapsed.size === 0 ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(); render() } }, '전체 층')
+      h('button', { class: `btn ${collapsed.size === groups.length ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(groups); render() } }, t('e.arch.blocks')),
+      h('button', { class: `btn ${collapsed.size === 0 ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(); render() } }, t('e.arch.all'))
     )
   }
   if (d.parentArchitecture) {
-    toolbar.appendChild(h('button', { class: `btn ${ui.showDiff ? 'on' : ''}`, onclick: () => { ui.showDiff = !ui.showDiff; render() } }, `${d.version.parent}와 비교`))
+    toolbar.appendChild(h('button', { class: `btn ${ui.showDiff ? 'on' : ''}`, onclick: () => { ui.showDiff = !ui.showDiff; render() } }, t('e.arch.compare', { parent: d.version.parent ?? '' })))
   }
   if (prev) {
     toolbar.appendChild(
-      h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw add' }), '추가'), h('span', null, h('span', { class: 'sw chg' }), '변경'), h('span', null, h('span', { class: 'sw del' }), '제거'))
+      h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw add' }), t('e.legend.add')), h('span', null, h('span', { class: 'sw chg' }), t('e.legend.chg')), h('span', null, h('span', { class: 'sw del' }), t('e.legend.del')))
     )
   }
-  if (groups.length) toolbar.appendChild(h('span', { class: 'muted', style: 'font-size: 12px' }, '▸ 블록을 누르면 펼쳐져요'))
+  if (groups.length) toolbar.appendChild(h('span', { class: 'muted', style: 'font-size: 12px' }, t('e.arch.expandHint')))
   out.appendChild(toolbar)
 
   if (diff.removed.length) {
     out.appendChild(
-      h('div', { class: 'note', style: 'border: 1px dashed var(--del); background: var(--del-bg)' }, `제거된 층 (${diff.removed.length}): `, diff.removed.slice(0, 30).map((n) => h('span', { class: 'file' }, n.kind === 'op' ? `${n.scope || n.group || '최상위'} 안의 ${n.type}` : `${n.label} (${n.type})`)))
+      h('div', { class: 'note', style: 'border: 1px dashed var(--del); background: var(--del-bg)' }, t('e.arch.removed', { count: diff.removed.length }), diff.removed.slice(0, 30).map((n) => h('span', { class: 'file' }, n.kind === 'op' ? t('e.arch.opIn', { scope: n.scope || n.group || t('e.arch.top'), op: n.type }) : `${n.label} (${n.type})`)))
     )
   }
 
@@ -311,8 +312,8 @@ function architecture(d: VersionDetail): HTMLElement {
   out.appendChild(h('div', { class: 'archwrap' }, graph, nodePanel(d, diff, collapsed)))
 
   const notCalled = arch.nodes.filter((n) => n.notCalled)
-  if (notCalled.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 10px' }, `정의됐지만 예시 입력에서 실행되지 않은 층: ${notCalled.map((n) => n.label).join(', ')}`))
-  if (arch.repr) out.appendChild(h('details', null, h('summary', null, 'PyTorch print(model) 보기'), h('div', { class: 'card' }, h('pre', null, arch.repr))))
+  if (notCalled.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 10px' }, t('e.arch.notCalled', { layers: notCalled.map((n) => n.label).join(', ') })))
+  if (arch.repr) out.appendChild(h('details', null, h('summary', null, t('e.arch.repr')), h('div', { class: 'card' }, h('pre', null, arch.repr))))
   return out
 }
 
@@ -320,7 +321,7 @@ function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>,
   const arch = d.architecture!
   const n = ui.node ? arch.nodes.find((x) => x.id === ui.node) : undefined
   if (!n) {
-    return h('div', { class: 'side card' }, h('h3', null, '층 정보'), h('div', { class: 'muted' }, '구조도에서 층을 누르면 자세한 정보가 여기에 나와요.'))
+    return h('div', { class: 'side card' }, h('h3', null, t('e.node.title')), h('div', { class: 'muted' }, t('e.node.hint')))
   }
   const st = diff.status.get(n.id) ?? 'same'
   const prev = diff.previous.get(n.id)
@@ -329,19 +330,19 @@ function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>,
   return h(
     'div',
     { class: 'side card' },
-    h('h3', null, st === 'added' ? '층 정보 · 새로 추가' : st === 'changed' ? '층 정보 · 변경됨' : '층 정보'),
+    h('h3', null, st === 'added' ? t('e.node.added') : st === 'changed' ? t('e.node.changed') : t('e.node.title')),
     h(
       'dl',
       null,
-      row('경로', n.label),
-      row('종류', n.type, prev?.type),
-      n.kind === 'module' ? row('파라미터', n.params.toLocaleString('en-US'), prev ? prev.params.toLocaleString('en-US') : undefined) : null,
-      row('입력 모양', fmtShape(n.inShape), prev ? fmtShape(prev.inShape) : undefined),
-      row('출력 모양', fmtShape(n.outShape), prev ? fmtShape(prev.outShape) : undefined),
-      n.detail ? row('설정', n.detail, prev?.detail) : null
+      row(t('e.node.path'), n.label),
+      row(t('e.node.type'), n.type, prev?.type),
+      n.kind === 'module' ? row(t('e.node.params'), n.params.toLocaleString('en-US'), prev ? prev.params.toLocaleString('en-US') : undefined) : null,
+      row(t('e.node.in'), fmtShape(n.inShape), prev ? fmtShape(prev.inShape) : undefined),
+      row(t('e.node.out'), fmtShape(n.outShape), prev ? fmtShape(prev.outShape) : undefined),
+      n.detail ? row(t('e.node.config'), n.detail, prev?.detail) : null
     ),
     n.group && !collapsed.has(n.group) && collapsibleGroups(arch).includes(n.group)
-      ? h('button', { class: 'btn', style: 'margin-top: 10px', onclick: () => { collapsed.add(n.group); ui.node = null; render() } }, `${n.group} 블록 접기`)
+      ? h('button', { class: 'btn', style: 'margin-top: 10px', onclick: () => { collapsed.add(n.group); ui.node = null; render() } }, t('e.node.collapse', { group: n.group }))
       : null
   )
 }
@@ -349,7 +350,7 @@ function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>,
 function flow(d: VersionDetail): HTMLElement {
   const steps = d.dataflow
   if (!steps.length) {
-    return h('div', { class: 'empty' }, '데이터 흐름이 기록되지 않았어요.', h('br'), '에이전트가 rnote.py new --flow "단계: 설명"으로 적거나, rnote.log(dataloader=...)에서 자동으로 채워져요.')
+    return h('div', { class: 'empty' }, t('e.flow.none1'), h('br'), t('e.flow.none2'))
   }
   const prev = d.parentDataflow ?? []
   const key = (st: FlowStep) => st.label.trim().toLowerCase()
@@ -369,7 +370,7 @@ function flow(d: VersionDetail): HTMLElement {
         h(
           'div',
           null,
-          h('div', { class: 'lbl' }, st.label, st.kind ? h('span', { class: 'kind' }, st.kind) : null, status === 'added' ? h('span', { class: 'kind' }, '· 새 단계') : status === 'changed' ? h('span', { class: 'kind' }, '· 바뀜') : null),
+          h('div', { class: 'lbl' }, st.label, st.kind ? h('span', { class: 'kind' }, st.kind) : null, status === 'added' ? h('span', { class: 'kind' }, t('e.flow.new')) : status === 'changed' ? h('span', { class: 'kind' }, t('e.flow.changed')) : null),
           st.detail ? h('div', { class: 'det' }, st.detail) : null,
           status === 'changed' && p?.detail ? h('div', { class: 'was' }, p.detail) : null,
           st.shape !== undefined ? h('div', { class: 'det mono' }, fmtShape(st.shape as Json) || fmtValue(st.shape as Json)) : null
@@ -378,30 +379,30 @@ function flow(d: VersionDetail): HTMLElement {
     )
   })
   const out = h('div', null, box)
-  if (removed.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 12px; max-width: 640px' }, `${d.version.parent}에서 빠진 단계: ${removed.map((r) => r.label).join(', ')}`))
+  if (removed.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 12px; max-width: 640px' }, t('e.flow.removed', { parent: d.version.parent ?? '', steps: removed.map((r) => r.label).join(', ') })))
   return out
 }
 
 function hparams(): HTMLElement {
   const table = ui.data?.table ?? []
-  if (!table.length) return h('div', { class: 'empty' }, '버전이 없어요.')
-  const keys = [...new Set(table.flatMap((t) => Object.keys(t.hparams)))].sort()
-  const varies = (k: string) => new Set(table.map((t) => JSON.stringify(t.hparams[k] ?? null))).size > 1
+  if (!table.length) return h('div', { class: 'empty' }, t('e.hp.none'))
+  const keys = [...new Set(table.flatMap((row) => Object.keys(row.hparams)))].sort()
+  const varies = (k: string) => new Set(table.map((row) => JSON.stringify(row.hparams[k] ?? null))).size > 1
   const shown = ui.hpChangedOnly ? keys.filter(varies) : keys
   const toolbar = h(
     'div',
     { class: 'toolbar' },
-    h('button', { class: `btn ${ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = true; render() } }, `바뀐 항목만 (${keys.filter(varies).length})`),
-    h('button', { class: `btn ${!ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = false; render() } }, `전체 (${keys.length})`),
-    h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw chg' }), '바로 앞 버전과 다른 값'))
+    h('button', { class: `btn ${ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = true; render() } }, t('e.hp.changedOnly', { count: keys.filter(varies).length })),
+    h('button', { class: `btn ${!ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = false; render() } }, t('e.hp.all', { count: keys.length })),
+    h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw chg' }), t('e.hp.legend')))
   )
-  if (!shown.length) return h('div', null, toolbar, h('div', { class: 'empty' }, '버전 사이에 바뀐 하이퍼파라미터가 없어요.'))
+  if (!shown.length) return h('div', null, toolbar, h('div', { class: 'empty' }, t('e.hp.noChanges')))
   const head = h(
     'tr',
     null,
-    h('th', null, '항목'),
-    table.map((t) =>
-      h('th', { class: t.id === ui.selected ? 'selcol' : '' }, h('button', { onclick: () => select(t.id), title: t.title }, t.id, h('div', { style: 'font-weight: 400' }, STATUS_LABEL[t.status])))
+    h('th', null, t('e.col.item')),
+    table.map((row) =>
+      h('th', { class: row.id === ui.selected ? 'selcol' : '' }, h('button', { onclick: () => select(row.id), title: row.title }, row.id, h('div', { style: 'font-weight: 400' }, statusLabel(row.status))))
     )
   )
   const body = shown.map((k) =>
@@ -409,10 +410,10 @@ function hparams(): HTMLElement {
       'tr',
       null,
       h('td', null, k),
-      table.map((t, i) => {
-        const has = k in t.hparams
-        const changed = i > 0 && JSON.stringify(t.hparams[k] ?? null) !== JSON.stringify(table[i - 1].hparams[k] ?? null)
-        return h('td', { class: [changed ? 'diff' : '', t.id === ui.selected ? 'selcol' : '', has ? '' : 'unset'].join(' ') }, has ? fmtValue(t.hparams[k]) : '—')
+      table.map((row, i) => {
+        const has = k in row.hparams
+        const changed = i > 0 && JSON.stringify(row.hparams[k] ?? null) !== JSON.stringify(table[i - 1].hparams[k] ?? null)
+        return h('td', { class: [changed ? 'diff' : '', row.id === ui.selected ? 'selcol' : '', has ? '' : 'unset'].join(' ') }, has ? fmtValue(row.hparams[k]) : '—')
       })
     )
   )
@@ -422,21 +423,21 @@ function hparams(): HTMLElement {
 function metrics(d: VersionDetail): HTMLElement {
   const runs = d.runs.filter((r) => r.series.length)
   if (!runs.length) {
-    return h('div', { class: 'empty' }, '이 버전에는 기록된 학습 지표가 없어요.', h('br'), '학습 루프에서 run.log(epoch=..., loss=..., val_acc=...)를 부르면 곡선이 그려져요.')
+    return h('div', { class: 'empty' }, t('e.metrics.none1'), h('br'), t('e.metrics.none2'))
   }
   const ref = [...d.parentRuns].reverse().find((r) => r.series.length)
   const keys = [...new Set(runs.flatMap((r) => r.metricKeys))].filter((k) => k !== 'step' && k !== 'epoch')
   const xk = xKey(runs[0].series)
-  const xLabel = xk === 'step' ? 'step' : xk === 'epoch' ? 'epoch' : '기록 순서'
+  const xLabel = xk === 'step' ? 'step' : xk === 'epoch' ? 'epoch' : t('e.metrics.order')
   const charts = h('div', { class: 'charts' })
   for (const k of keys) {
     const series: Series[] = runs.map((r, i) => ({ name: runs.length > 1 ? r.name + ' ' + r.id.slice(-6) : r.name, colorVar: SERIES_VARS[i % SERIES_VARS.length], points: seriesOf(r.series, k) }))
     if (runs.length > SERIES_VARS.length) series.splice(SERIES_VARS.length)
-    if (ref && ref.metricKeys.includes(k)) series.push({ name: `${d.version.parent} (이전 버전)`, colorVar: '--ref', dashed: true, points: seriesOf(ref.series, k) })
+    if (ref && ref.metricKeys.includes(k)) series.push({ name: t('e.metrics.prev', { parent: d.version.parent ?? '' }), colorVar: '--ref', dashed: true, points: seriesOf(ref.series, k) })
     charts.appendChild(lineChart(k, series, xLabel))
   }
   const out = h('div')
-  if (runs.length > SERIES_VARS.length) out.appendChild(h('div', { class: 'note' }, `실행이 ${runs.length}개라 처음 ${SERIES_VARS.length}개만 그렸어요.`))
+  if (runs.length > SERIES_VARS.length) out.appendChild(h('div', { class: 'note' }, t('e.metrics.capped', { count: runs.length, max: SERIES_VARS.length })))
   out.appendChild(charts)
   return out
 }
@@ -448,13 +449,13 @@ function sidebar(): HTMLElement {
   return h(
     'aside',
     { class: 'versions', dataset: { keep: 'versions' } },
-    h('h2', null, `버전 ${vs.length}`),
+    h('h2', null, t('e.sidebar.versions', { count: vs.length })),
     vs.map((v) =>
       h(
         'button',
         { class: `vitem ${v.id === ui.selected ? 'sel' : ''}`, onclick: () => select(v.id) },
         h('div', { class: 't' }, h('span', { class: 'id' }, v.id), h('span', { class: 'title' }, v.title)),
-        h('div', { class: 'm' }, `${v.running ? '학습 중' : STATUS_LABEL[v.status]}${fmtMetrics(v.metrics, 2) ? ' · ' + fmtMetrics(v.metrics, 2) : ''}`)
+        h('div', { class: 'm' }, `${v.running ? t('status.running') : statusLabel(v.status)}${fmtMetrics(v.metrics, 2) ? ' · ' + fmtMetrics(v.metrics, 2) : ''}`)
       )
     )
   )
@@ -465,16 +466,16 @@ function emptyPage(title: string, body: string): HTMLElement {
 }
 
 function page(): HTMLElement {
-  if (ui.doc === 'loading') return emptyPage('불러오는 중…', '')
+  if (ui.doc === 'loading') return emptyPage(t('e.loading'), '')
   if (ui.doc === 'empty' || !ui.data) {
     return emptyPage(
-      '이 파일에 아직 기록 묶음이 없어요',
-      '프로젝트 폴더에서 python .rnote/rnote.py bundle 을 실행하거나, 사이드바 "연구노트" 패널에서 기록을 시작해 주세요.'
+      t('e.noBundle.title'),
+      t('e.noBundle.desc')
     )
   }
   const st = { versions: ui.data.summaries }
   if (!st.versions.length || !ui.detail) {
-    return emptyPage('첫 버전을 기다리는 중', '에이전트가 python .rnote/rnote.py new ...로 기록하거나 학습 코드에서 rnote.log(...)를 부르면 여기에 나타나요.')
+    return emptyPage(t('e.waiting.title'), t('e.waiting.desc'))
   }
   const d = ui.detail
   const v = d.version
@@ -484,7 +485,7 @@ function page(): HTMLElement {
     { class: 'head' },
     h(
       'select',
-      { class: 'vselect', 'aria-label': '버전', onchange: (e: Event) => select((e.target as HTMLSelectElement).value) },
+      { class: 'vselect', 'aria-label': t('e.version'), onchange: (e: Event) => select((e.target as HTMLSelectElement).value) },
       [...st.versions].reverse().map((x) => h('option', { value: x.id, selected: x.id === ui.selected }, `${x.id} · ${x.title}`))
     ),
     h('div', { class: 'row1' }, h('h1', null, `${v.id} · ${v.title}`), statusChip(v.status, summary?.running)),
@@ -492,7 +493,7 @@ function page(): HTMLElement {
       'div',
       { class: 'sub' },
       `${v.author} · ${fmtDate(v.createdAt)}`,
-      v.parent ? [' · 이전 버전 ', h('button', { onclick: () => select(v.parent) }, v.parent)] : ' · 첫 버전',
+      v.parent ? [t('e.parent'), h('button', { onclick: () => select(v.parent) }, v.parent)] : t('e.first'),
       v.tags.length ? ` · ${v.tags.join(', ')}` : ''
     ),
     ui.error ? h('div', { class: 'note warn', style: 'margin-top: 8px' }, ui.error) : null
@@ -500,11 +501,31 @@ function page(): HTMLElement {
   const tabs = h(
     'nav',
     { class: 'tabs', role: 'tablist' },
-    TABS.map(([id, label]) => h('button', { class: ui.tab === id ? 'on' : '', role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => { ui.tab = id; render() } }, label))
+    TABS.map(([id, label]) => h('button', { class: ui.tab === id ? 'on' : '', role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => { ui.tab = id; render() } }, t(label)))
   )
   const body =
     ui.tab === 'overview' ? overview(d) : ui.tab === 'arch' ? architecture(d) : ui.tab === 'flow' ? flow(d) : ui.tab === 'hparams' ? hparams() : metrics(d)
   return h('main', { dataset: { keep: 'main' } }, head, tabs, h('div', { class: 'content' }, body))
+}
+
+let langChoice: Lang | null = null
+
+function applyLang(stored: unknown): void {
+  langChoice = stored === 'ko' || stored === 'en' ? stored : null
+  setLang(resolveLang(langChoice, orca.locale))
+  document.title = t('e.title')
+}
+
+/** Flips KO <-> EN for the panel, the worker and this dashboard (they share plugin storage). */
+function toggleLang(): void {
+  const next: Lang = resolveLang(langChoice, orca.locale) === 'ko' ? 'en' : 'ko'
+  applyLang(next)
+  render()
+  orca.storage.set(LANG_KEY, next).catch(() => {})
+}
+
+function langButton(): HTMLElement {
+  return h('button', { class: 'langbtn', title: t('lang.toggleHint'), 'aria-label': t('lang.toggleHint'), onclick: toggleLang }, t('lang.toggle'))
 }
 
 function render(): void {
@@ -513,7 +534,7 @@ function render(): void {
   app.querySelectorAll<HTMLElement>('[data-keep]').forEach((el) => scroll.set(el.dataset.keep!, [el.scrollLeft, el.scrollTop]))
   const showSidebar = ui.doc === 'ok' && versions().length > 0
   app.className = showSidebar ? 'app' : ''
-  app.replaceChildren(...(showSidebar ? [sidebar(), page()] : [page()]))
+  app.replaceChildren(...(showSidebar ? [sidebar(), page()] : [page()]), langButton())
   app.querySelectorAll<HTMLElement>('[data-keep]').forEach((el) => {
     const at = scroll.get(el.dataset.keep!)
     if (at) [el.scrollLeft, el.scrollTop] = at
@@ -522,9 +543,20 @@ function render(): void {
 
 async function boot(): Promise<void> {
   document.head.appendChild(h('style', null, css))
-  document.title = '연구노트 대시보드'
   document.body.appendChild(app)
+  try {
+    applyLang(await orca.storage.get(LANG_KEY))
+  } catch {
+    applyLang(null)
+  }
   render()
+  orca.storage.onDidChange(({ key }) => {
+    if (key !== LANG_KEY) return
+    orca.storage.get(LANG_KEY).then((v) => {
+      applyLang(v)
+      render()
+    }).catch(() => {})
+  })
   try {
     ui.selected = (await orca.plugin.request('dashboard.selected')).id
   } catch {
@@ -532,7 +564,7 @@ async function boot(): Promise<void> {
   }
   orca.plugin.on('dashboard.select', ({ id }) => select(id))
   if (!orca.document) {
-    ui.error = '이 화면은 Orca 에디터 안에서만 열 수 있어요.'
+    ui.error = t('e.notInOrca')
     ui.doc = 'empty'
     render()
     return

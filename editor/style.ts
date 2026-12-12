@@ -57,7 +57,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .vitem .m { font-size: 11px; color: var(--muted-fg); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 main { overflow-y: auto; min-width: 0; }
-.head { padding: 16px 24px 0; }
+.head { padding: 16px 96px 0 24px; }
+.langbtn { position: fixed; top: 10px; right: 14px; z-index: 10; border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.langbtn:hover { background: var(--muted); }
 .head .row1 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .head h1 { font-size: 18px; margin: 0; font-weight: 600; }
 .head .sub { color: var(--muted-fg); font-size: 12px; margin-top: 2px; }
@@ -178,5 +180,6 @@ details summary { cursor: pointer; color: var(--muted-fg); font-size: 12px; marg
   .vselect { display: block; }
   .archwrap { grid-template-columns: 1fr; }
   .head, .content { padding-left: 16px; padding-right: 16px; }
+  .head { padding-right: 88px; }
 }
 `

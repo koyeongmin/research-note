@@ -1,5 +1,6 @@
 // Architecture graph: diff against the parent version, block (group) collapsing, a layered
 // top-to-bottom layout, and SVG rendering. `buildView` and `layout` are pure (tested in Node).
+import { t } from '../src/i18n'
 import type { ArchNode, Architecture } from '../src/model'
 import { fmtParams, fmtShape } from '../src/format'
 import { s, truncate } from './dom'
@@ -116,7 +117,7 @@ export function buildView(arch: Architecture, diff: Diff, collapsed: Set<string>
         : n.kind === 'input' || n.kind === 'output'
           ? shape
           : ''
-    const title = n.kind === 'op' ? n.type : n.kind === 'input' ? `입력 ${n.label.replace(/^input:?/, '')}`.trim() : n.kind === 'output' ? '출력' : n.label
+    const title = n.kind === 'op' ? n.type : n.kind === 'input' ? t('g.input', { name: n.label.replace(/^input:?/, '') }).trim() : n.kind === 'output' ? t('g.output') : n.label
     nodes.push({ id: n.id, kind: n.kind, title, sub, status: st, node: n, group: n.group, w, h })
   }
   for (const g of groupNodes.values()) {
@@ -125,7 +126,7 @@ export function buildView(arch: Architecture, diff: Diff, collapsed: Set<string>
     const mod = modulesByPath.get(g.group!)
     const params = mod?.params ?? g.members!.reduce((a, m) => a + (m.params || 0), 0)
     const shape = fmtShape(mod?.outShape ?? g.members![g.members!.length - 1].outShape)
-    g.sub = [mod?.type ?? 'block', `${g.members!.length}개 층`, shape, params ? fmtParams(params) : ''].filter(Boolean).join(' · ')
+    g.sub = [mod?.type ?? 'block', t('g.layers', { count: g.members!.length }), shape, params ? fmtParams(params) : ''].filter(Boolean).join(' · ')
   }
   const edges: [string, string][] = []
   const seen = new Set<string>()
@@ -234,7 +235,7 @@ export function renderGraph(
     height: lay.height,
     viewBox: `0 0 ${lay.width} ${lay.height}`,
     role: 'img',
-    'aria-label': '신경망 구조도'
+    'aria-label': t('g.aria')
   })
   svg.appendChild(
     s(

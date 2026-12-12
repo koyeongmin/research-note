@@ -7,7 +7,8 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { STATUS_LABEL } from './format'
+import { statusLabel } from './format'
+import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
 import type { ProjectState, VersionSummary } from './model'
 import './protocol'
 import * as store from './store'
@@ -67,7 +68,7 @@ export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
     return {
       kind: 'unsupported',
       name: ctx.displayName,
-      reason: '이 워크스페이스의 폴더를 찾지 못했어요.',
+      reason: t('w.noFolder'),
       detail: JSON.stringify({
         context: ctx,
         list: workspaces.slice(0, 20).map((w) => ({ id: w.id, name: w.name, branch: w.branch, hostId: w.hostId }))
@@ -122,13 +123,13 @@ function statusText(state: ProjectState): StatusShown | null {
   const versions = state.kind === 'ok' && state.initialized ? state.versions : state.kind === 'remote' ? state.versions : null
   if (!versions) return null
   const latest = versions[versions.length - 1]
-  if (!latest) return { text: '연구노트 · 버전 0', tone: 'neutral', tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기' }
+  if (!latest) return { text: t('w.status.empty'), tone: 'neutral', tooltip: t('w.status.emptyTip') }
   const status = latest.running ? 'running' : latest.status
   const tone = status === 'running' ? 'accent' : status === 'success' ? 'success' : status === 'failed' ? 'danger' : 'neutral'
   return {
-    text: `${latest.id} · ${STATUS_LABEL[status]}`,
+    text: `${latest.id} · ${statusLabel(status)}`,
     tone,
-    tooltip: `${latest.id} ${latest.title}\n버전 ${versions.length}개 · 눌러서 대시보드 열기`
+    tooltip: t('w.status.tip', { id: latest.id, title: latest.title, count: versions.length })
   }
 }
 
@@ -150,6 +151,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   const log = (msg: string) => orca.log(msg)
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+  /** The worker has no UI locale of its own: the stored choice, else this machine's locale. */
+  async function applyLang(): Promise<void> {
+    setLang(resolveLang(await orca.storage.get(LANG_KEY), Intl.DateTimeFormat().resolvedOptions().locale))
+  }
+
   async function reportFor(project: Project): Promise<Report | null> {
     if (project.kind !== 'remote') return null
     const hit = reports.get(project.workspaceId)
@@ -165,6 +171,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function refreshStatusBar(project: Project): Promise<void> {
     try {
+      await applyLang()
       const shown = statusText(await stateOf(project))
       await orca.host.call('statusBar.update', shown ? { id: STATUS_ITEM, visible: true, ...shown } : { id: STATUS_ITEM, visible: false })
     } catch (e) {
@@ -211,6 +218,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Resolves the focused project and keeps the watch on it. */
   async function current(): Promise<Project> {
+    await applyLang()
     const project = await resolveProject(orca)
     lastProject = project
     if (project.kind === 'ok') startWatch(project.root, await store.isInitialized(project.root))
@@ -219,9 +227,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const notLocal = (project: Exclude<Project, { kind: 'ok' }>) =>
     project.kind === 'no-workspace'
-      ? '열린 워크스페이스가 없어요.'
+      ? t('w.noWorkspace')
       : project.kind === 'remote'
-        ? '다른 컴퓨터(서버)의 프로젝트라 여기서는 바꿀 수 없어요. 서버의 rnote.py로 해 주세요.'
+        ? t('w.remoteReadonly')
         : project.reason
 
   async function requireLocal(): Promise<Extract<Project, { kind: 'ok' }>> {
@@ -234,7 +242,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
     if (project.kind === 'ok') {
-      if (!(await store.isInitialized(project.root))) return { opened: false, reason: '먼저 "기록 시작하기"를 눌러 주세요.' }
+      if (!(await store.isInitialized(project.root))) return { opened: false, reason: t('w.startFirst') }
       await store.writeBundle(project.root)
     }
     if (id !== undefined) {
@@ -257,7 +265,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         opened: false,
         reason:
           project.kind === 'remote'
-            ? `${DASHBOARD_PATH}를 열지 못했어요. 서버에서 이 프로젝트에 rnote.py install을 먼저 실행해 주세요. (${message(e)})`
+            ? t('w.openFailedRemote', { path: DASHBOARD_PATH, error: message(e) })
             : message(e)
       }
     }
@@ -269,7 +277,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('project.setup', async ({ agentFiles }) => {
     const project = await requireLocal()
-    await store.setup(project.root, { agentFiles })
+    await store.setup(project.root, { agentFiles, lang: getLang() })
     startWatch(project.root, true)
     await refreshStatusBar(project)
     return stateOf(project)
@@ -309,15 +317,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.commands.register('rnote.openDashboard', async () => {
     const r = await openDashboard()
-    return r.opened ? '대시보드를 열었어요.' : r.reason ?? '열 수 없어요.'
+    return r.opened ? t('w.opened') : r.reason ?? t('w.cannotOpen')
   })
 
   orca.commands.register('rnote.setup', async () => {
     const project = await requireLocal()
-    await store.setup(project.root, { agentFiles: true })
+    await store.setup(project.root, { agentFiles: true, lang: getLang() })
     startWatch(project.root, true)
     await refreshStatusBar(project)
-    return `${project.name}에서 실험 기록을 시작했어요 (.rnote/, CLAUDE.md, AGENTS.md).`
+    return t('w.setupDone', { name: project.name })
+  })
+
+  orca.storage.onDidChange(({ key }) => {
+    if (key === LANG_KEY) void refreshStatusBar(lastProject)
   })
 
   orca.events.on('workspace.changed', async () => {

@@ -2,7 +2,8 @@
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { agentGuide, agentRules, rnotePy } from './generated/assets'
+import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
+import type { Lang } from './i18n'
 import {
   detailOf,
   effectiveArchitecture,
@@ -118,8 +119,13 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 }
 
 /** Replaces (or appends) the marked rules block in CLAUDE.md / AGENTS.md. */
-export function withRules(existing: string | null): string {
-  const block = agentRules.trimEnd()
+const TEMPLATES: Record<Lang, { guide: string; rules: string }> = {
+  ko: { guide: agentGuideKo, rules: agentRulesKo },
+  en: { guide: agentGuideEn, rules: agentRulesEn }
+}
+
+export function withRules(existing: string | null, lang: Lang = 'ko'): string {
+  const block = TEMPLATES[lang].rules.trimEnd()
   if (existing === null || existing.trim() === '') return `${block}\n`
   for (const [startMark, endMark] of [[RULES_START, RULES_END], LEGACY_RULES]) {
     const start = existing.indexOf(startMark)
@@ -164,13 +170,14 @@ export async function migrateLegacy(root: string): Promise<boolean> {
   return true
 }
 
-export async function setup(root: string, opts: { agentFiles: boolean }): Promise<void> {
+export async function setup(root: string, opts: { agentFiles: boolean; lang?: Lang }): Promise<void> {
+  const lang = opts.lang ?? 'ko'
   await migrateLegacy(root)
   const p = paths(root)
   await fs.mkdir(p.versions, { recursive: true })
   await fs.mkdir(p.runs, { recursive: true })
   await writeAtomic(p.helper, rnotePy)
-  await writeAtomic(p.guide, agentGuide)
+  await writeAtomic(p.guide, TEMPLATES[lang].guide)
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)
   if (opts.agentFiles) {
@@ -182,7 +189,7 @@ export async function setup(root: string, opts: { agentFiles: boolean }): Promis
       } catch {
         current = null
       }
-      const next = withRules(current)
+      const next = withRules(current, lang)
       if (next !== current) await writeAtomic(file, next)
     }
   }

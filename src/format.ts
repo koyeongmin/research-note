@@ -1,12 +1,12 @@
 // Small display helpers shared by the sidebar panel and the dashboard editor.
+import { t, type MessageKey } from './i18n'
 import type { Json, VersionStatus } from './model'
 
-export const STATUS_LABEL: Record<VersionStatus, string> = {
-  draft: '코드 수정',
-  running: '학습 중',
-  success: '성공',
-  failed: '실패',
-  abandoned: '중단'
+export const STATUSES: VersionStatus[] = ['draft', 'running', 'success', 'failed', 'abandoned']
+
+/** A version status in the current language. */
+export function statusLabel(status: VersionStatus): string {
+  return t(`status.${status}` as MessageKey)
 }
 
 export const STATUS_TONE: Record<VersionStatus, 'neutral' | 'accent' | 'success' | 'warning' | 'danger'> = {
@@ -17,12 +17,11 @@ export const STATUS_TONE: Record<VersionStatus, 'neutral' | 'accent' | 'success'
   abandoned: 'warning'
 }
 
-export const RUN_STATUS_LABEL: Record<string, string> = {
-  running: '학습 중',
-  finished: '완료',
-  failed: '실패',
-  interrupted: '중단됨',
-  unknown: '알 수 없음'
+const RUN_STATUSES = ['running', 'finished', 'failed', 'interrupted', 'unknown']
+
+/** A training run's status in the current language (an unknown one as written). */
+export function runStatusLabel(status: string): string {
+  return RUN_STATUSES.includes(status) ? t(`run.${status}` as MessageKey) : status
 }
 
 export function fmtNumber(n: number): string {

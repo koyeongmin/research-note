@@ -1,4 +1,4 @@
-// Shapes of the records python/dlvt.py writes under <project>/.dlvt/, and the summaries the
+// Shapes of the records python/rnote.py writes under <project>/.rnote/, and the summaries the
 // worker derives from them. Shared by the worker, the sidebar panel and the dashboard editor.
 // `type` aliases (not interfaces) so they stay assignable to JSON in plugin requests.
 

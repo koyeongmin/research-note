@@ -51,9 +51,9 @@ const STATUS_ICON: Record<VersionStatus, IconName> = {
   abandoned: 'stop'
 }
 
-const SNIPPET = `import sys; sys.path.insert(0, ".dlvt"); import dlvt
+const SNIPPET = `import sys; sys.path.insert(0, ".rnote"); import rnote
 
-run = dlvt.log(model, hparams=config, example_input=x_batch,
+run = rnote.log(model, hparams=config, example_input=x_batch,
                optimizer=optimizer, dataloader=train_loader,
                loss_fn=criterion)
 for epoch in range(epochs):
@@ -159,7 +159,7 @@ function Setup({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
       <EmptyState
         icon="layers"
         title="아직 실험 기록이 없어요"
-        description={`${s.name}에 .dlvt/ 폴더를 만들고, 학습 코드와 에이전트가 버전을 기록할 수 있게 준비합니다.`}
+        description={`${s.name}에 .rnote/ 폴더를 만들고, 학습 코드와 에이전트가 버전을 기록할 수 있게 준비합니다.`}
       />
       <Checkbox
         label="CLAUDE.md · AGENTS.md에 기록 규칙 추가"
@@ -257,7 +257,7 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
         <EmptyState
           icon="lightbulb"
           title="첫 버전을 기다리는 중"
-          description="에이전트에게 작업을 맡기거나, 학습 코드에 dlvt.log(...)를 넣고 실행하면 여기에 나타나요."
+          description="에이전트에게 작업을 맡기거나, 학습 코드에 rnote.log(...)를 넣고 실행하면 여기에 나타나요."
         />
         <CodeView label="학습 코드에 추가" language="python" code={SNIPPET} />
       </Stack>
@@ -282,7 +282,7 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
         <Stack gap="sm">
           <CodeView language="python" code={SNIPPET} />
           <Text muted size="xs">
-            에이전트에게는 <Code>python .dlvt/dlvt.py list</Code>로 이력을 확인하라고 하면 돼요.
+            에이전트에게는 <Code>python .rnote/rnote.py list</Code>로 이력을 확인하라고 하면 돼요.
           </Text>
         </Stack>
       </Collapsible>
@@ -290,8 +290,8 @@ function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
   )
 }
 
-const INSTALL_CMD = `# 서버에서, 이 플러그인 폴더의 dlvt.py로 (프로젝트 폴더에서 실행)
-python3 <플러그인 폴더>/python/dlvt.py install .`
+const INSTALL_CMD = `# 서버에서, 이 플러그인 폴더의 rnote.py로 (프로젝트 폴더에서 실행)
+python3 <플러그인 폴더>/python/rnote.py install .`
 
 function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
   const versions = s.versions
@@ -299,7 +299,7 @@ function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
     <Stack gap="md">
       <Callout tone="neutral" icon="cloud" title="다른 컴퓨터(서버)의 프로젝트">
         <Text size="sm">
-          기록은 서버의 .dlvt/에 있어요. 대시보드가 그 파일을 열어 보여주고, 열려 있는 동안 받은 목록이 여기에 나와요.
+          기록은 서버의 .rnote/에 있어요. 대시보드가 그 파일을 열어 보여주고, 열려 있는 동안 받은 목록이 여기에 나와요.
         </Text>
       </Callout>
       <Button icon="bar-chart-3" onPress={() => openDashboard()} disabled={read(busy)}>
@@ -331,7 +331,7 @@ function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
         <Stack gap="sm">
           <CodeView language="bash" code={INSTALL_CMD} />
           <Text muted size="xs">
-            .dlvt/ 폴더, 에이전트 안내문, CLAUDE.md·AGENTS.md 규칙, 대시보드 파일을 만들어요. 에이전트에게 실행을 맡겨도 돼요.
+            .rnote/ 폴더, 에이전트 안내문, CLAUDE.md·AGENTS.md 규칙, 대시보드 파일을 만들어요. 에이전트에게 실행을 맡겨도 돼요.
           </Text>
         </Stack>
       </Collapsible>
@@ -345,7 +345,7 @@ export default function Panel() {
   return (
     <Stack gap="md">
       <Row justify="between">
-        <Heading level={2}>DL 실험 기록</Heading>
+        <Heading level={2}>연구노트</Heading>
         <Row gap="xs">
           <IconButton icon="refresh" label="새로고침" variant="ghost" size="sm" onPress={reload} />
           {s?.kind === 'ok' && s.initialized ? (
@@ -386,9 +386,9 @@ export default function Panel() {
             </Callout>
           ) : null}
           {s.initialized && s.helperOutdated ? (
-            <Callout tone="neutral" icon="info" title="새 dlvt.py가 있어요">
+            <Callout tone="neutral" icon="info" title="새 rnote.py가 있어요">
               <Row justify="between">
-                <Text size="sm">이 프로젝트의 .dlvt/dlvt.py가 플러그인 버전과 달라요.</Text>
+                <Text size="sm">이 프로젝트의 .rnote/rnote.py가 플러그인 버전과 달라요.</Text>
                 <Button size="sm" variant="outline" onPress={startTracking}>
                   업데이트
                 </Button>

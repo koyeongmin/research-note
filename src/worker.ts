@@ -1,7 +1,7 @@
-// The plugin's worker. For a project on this machine it reads and writes .dlvt/ (src/store.ts),
-// watches it, and keeps .dlvt/dashboard.dlvt (the bundle the dashboard editor draws) current.
+// The plugin's worker. For a project on this machine it reads and writes .rnote/ (src/store.ts),
+// watches it, and keeps .rnote/dashboard.rnote (the bundle the dashboard editor draws) current.
 // For a project on another machine (SSH, or a paired Orca server viewed from this PC) it cannot
-// touch the disk: python/dlvt.py on that machine keeps the bundle current, Orca hands the file to
+// touch the disk: python/rnote.py on that machine keeps the bundle current, Orca hands the file to
 // the dashboard editor, and the editor reports what it read back here for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
 import { watch, type FSWatcher } from 'node:fs'
@@ -21,7 +21,7 @@ type Project =
 
 type Report = { versions: VersionSummary[]; at: number }
 
-const STATUS_ITEM = 'dlvt'
+const STATUS_ITEM = 'rnote'
 const SELECTED_KEY = 'selected'
 const REPORT_KEY = (workspaceId: string) => `report:${workspaceId}`
 const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
@@ -122,7 +122,7 @@ function statusText(state: ProjectState): StatusShown | null {
   const versions = state.kind === 'ok' && state.initialized ? state.versions : state.kind === 'remote' ? state.versions : null
   if (!versions) return null
   const latest = versions[versions.length - 1]
-  if (!latest) return { text: 'DL 기록 0', tone: 'neutral', tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기' }
+  if (!latest) return { text: '연구노트 · 버전 0', tone: 'neutral', tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기' }
   const status = latest.running ? 'running' : latest.status
   const tone = status === 'running' ? 'accent' : status === 'success' ? 'success' : status === 'failed' ? 'danger' : 'neutral'
   return {
@@ -177,7 +177,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     debounce = setTimeout(() => {
       debounce = null
       void (async () => {
-        // .dlvt/ appearing switches the shallow root watch to a deep one
+        // .rnote/ appearing switches the shallow root watch to a deep one
         if (watched && watched.root === root && !watched.recursive && (await store.isInitialized(root))) startWatch(root, true)
         if (await store.isInitialized(root)) {
           try {
@@ -221,7 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     project.kind === 'no-workspace'
       ? '열린 워크스페이스가 없어요.'
       : project.kind === 'remote'
-        ? '다른 컴퓨터(서버)의 프로젝트라 여기서는 바꿀 수 없어요. 서버의 dlvt.py로 해 주세요.'
+        ? '다른 컴퓨터(서버)의 프로젝트라 여기서는 바꿀 수 없어요. 서버의 rnote.py로 해 주세요.'
         : project.reason
 
   async function requireLocal(): Promise<Extract<Project, { kind: 'ok' }>> {
@@ -257,7 +257,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         opened: false,
         reason:
           project.kind === 'remote'
-            ? `${DASHBOARD_PATH}를 열지 못했어요. 서버에서 이 프로젝트에 dlvt.py install을 먼저 실행해 주세요. (${message(e)})`
+            ? `${DASHBOARD_PATH}를 열지 못했어요. 서버에서 이 프로젝트에 rnote.py install을 먼저 실행해 주세요. (${message(e)})`
             : message(e)
       }
     }
@@ -307,17 +307,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true }
   })
 
-  orca.commands.register('dlvt.openDashboard', async () => {
+  orca.commands.register('rnote.openDashboard', async () => {
     const r = await openDashboard()
     return r.opened ? '대시보드를 열었어요.' : r.reason ?? '열 수 없어요.'
   })
 
-  orca.commands.register('dlvt.setup', async () => {
+  orca.commands.register('rnote.setup', async () => {
     const project = await requireLocal()
     await store.setup(project.root, { agentFiles: true })
     startWatch(project.root, true)
     await refreshStatusBar(project)
-    return `${project.name}에서 실험 기록을 시작했어요 (.dlvt/, CLAUDE.md, AGENTS.md).`
+    return `${project.name}에서 실험 기록을 시작했어요 (.rnote/, CLAUDE.md, AGENTS.md).`
   })
 
   orca.events.on('workspace.changed', async () => {

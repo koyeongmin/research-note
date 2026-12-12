@@ -1,4 +1,4 @@
-// The dashboard bundle: TS (worker) and Python (dlvt.py on a remote server) must write the same shape.
+// The dashboard bundle: TS (worker) and Python (rnote.py on a remote server) must write the same shape.
 import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -16,16 +16,16 @@ test('makeBundle thins series and keeps one architecture per version', () => {
   assert.ok(b.runs[1].architecture)
   const back = parseBundle(JSON.stringify(b))!
   assert.equal(detailOf(back.versions, back.runs, 'v001')?.architectureSource, 'run')
-  assert.equal(parseBundle('DL Version Tracker dashboard.'), null)
+  assert.equal(parseBundle('Research Note dashboard.'), null)
   assert.equal(parseBundle('{"schema":"other"}'), null)
 })
 
 test('setup writes a bundle the dashboard can read', async () => {
   const root = await makeProject()
   await store.setup(root, { agentFiles: false })
-  const b = parseBundle(await fs.readFile(join(root, '.dlvt/dashboard.dlvt'), 'utf8'))!
+  const b = parseBundle(await fs.readFile(join(root, '.rnote/dashboard.rnote'), 'utf8'))!
   assert.deepEqual(summarize(b.versions, b.runs).map((v) => v.id), ['v001', 'v002'])
-  assert.equal(await fs.readFile(join(root, '.dlvt/.gitignore'), 'utf8'), 'dashboard.dlvt\n*.tmp\n')
+  assert.equal(await fs.readFile(join(root, '.rnote/.gitignore'), 'utf8'), 'dashboard.rnote\n*.tmp\n')
 })
 
 function python(): string | null {
@@ -40,18 +40,18 @@ function python(): string | null {
   return null
 }
 
-test('dlvt.py install and new write a bundle the dashboard parses', async () => {
+test('rnote.py install and new write a bundle the dashboard parses', async () => {
   const py = python()
   if (!py) return // no python on this machine
   const root = await makeProject({ setup: false })
   await fs.writeFile(join(root, 'CLAUDE.md'), '# mine\n')
-  const helper = new URL('../python/dlvt.py', import.meta.url).pathname
+  const helper = new URL('../python/rnote.py', import.meta.url).pathname
   const out = execFileSync(py, [helper, 'install', root], { encoding: 'utf8' })
   assert.ok(out.includes('CLAUDE.md'))
-  assert.ok((await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')).startsWith('# mine\n\n<!-- dlvt:start'))
-  await fs.access(join(root, '.dlvt/AGENT_GUIDE.md'))
-  execFileSync(py, [join(root, '.dlvt/dlvt.py'), '--root', root, 'new', '--title', 'SE 추가', '--hparam', 'lr=0.0003', '--author', 'codex'])
-  const b = parseBundle(await fs.readFile(join(root, '.dlvt/dashboard.dlvt'), 'utf8'))
+  assert.ok((await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')).startsWith('# mine\n\n<!-- rnote:start'))
+  await fs.access(join(root, '.rnote/AGENT_GUIDE.md'))
+  execFileSync(py, [join(root, '.rnote/rnote.py'), '--root', root, 'new', '--title', 'SE 추가', '--hparam', 'lr=0.0003', '--author', 'codex'])
+  const b = parseBundle(await fs.readFile(join(root, '.rnote/dashboard.rnote'), 'utf8'))
   assert.ok(b, 'python wrote a bundle')
   const s = summarize(b!.versions, b!.runs)
   assert.deepEqual(s.map((v) => [v.id, v.title, v.author]), [['v001', 'SE 추가', 'codex']])

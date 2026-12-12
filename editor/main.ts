@@ -1,5 +1,5 @@
-// The dashboard: Orca opens .dlvt/dashboard.dlvt in this editor. The file's text is not used;
-// everything comes from the plugin's worker, which reads the project's .dlvt/ records and
+// The dashboard: Orca opens .rnote/dashboard.rnote in this editor. The file's text is not used;
+// everything comes from the plugin's worker, which reads the project's .rnote/ records and
 // posts `history.changed` when an agent, the CLI or a training run writes.
 import '../src/protocol'
 import { fmtDate, fmtMetrics, fmtNumber, fmtParams, fmtShape, fmtValue, RUN_STATUS_LABEL, STATUS_LABEL } from '../src/format'
@@ -48,7 +48,7 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** The file Orca opened is the bundle python/dlvt.py (or the worker) keeps current. */
+/** The file Orca opened is the bundle python/rnote.py (or the worker) keeps current. */
 function applyDocument(text: string): void {
   const bundle = parseBundle(text)
   if (!bundle) {
@@ -237,7 +237,7 @@ function architecture(d: VersionDetail): HTMLElement {
         { class: 'empty' },
         '이 버전에는 신경망 구조가 기록되지 않았어요.',
         h('br'),
-        '학습 코드에서 dlvt.log(model, example_input=x, ...)를 부르면 실제 구조가 자동으로 기록돼요.'
+        '학습 코드에서 rnote.log(model, example_input=x, ...)를 부르면 실제 구조가 자동으로 기록돼요.'
       )
     )
     return out
@@ -265,7 +265,7 @@ function architecture(d: VersionDetail): HTMLElement {
   }
   out.appendChild(stats)
 
-  if (d.architectureSource === 'version') out.appendChild(h('div', { class: 'note' }, '에이전트가 적은 구조예요. 학습 코드의 dlvt.log()로 기록하면 실제 모델에서 추출한 구조로 바뀌어요.'))
+  if (d.architectureSource === 'version') out.appendChild(h('div', { class: 'note' }, '에이전트가 적은 구조예요. 학습 코드의 rnote.log()로 기록하면 실제 모델에서 추출한 구조로 바뀌어요.'))
   if (arch.approximate) {
     out.appendChild(
       h('div', { class: 'note warn' }, '이 모델은 torch.fx로 추적되지 않아 층을 실행 순서대로 이었어요. 분기·잔차 연결은 표시되지 않을 수 있어요.', arch.traceError ? h('div', { class: 'muted mono' }, arch.traceError) : null)
@@ -349,7 +349,7 @@ function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>,
 function flow(d: VersionDetail): HTMLElement {
   const steps = d.dataflow
   if (!steps.length) {
-    return h('div', { class: 'empty' }, '데이터 흐름이 기록되지 않았어요.', h('br'), '에이전트가 dlvt.py new --flow "단계: 설명"으로 적거나, dlvt.log(dataloader=...)에서 자동으로 채워져요.')
+    return h('div', { class: 'empty' }, '데이터 흐름이 기록되지 않았어요.', h('br'), '에이전트가 rnote.py new --flow "단계: 설명"으로 적거나, rnote.log(dataloader=...)에서 자동으로 채워져요.')
   }
   const prev = d.parentDataflow ?? []
   const key = (st: FlowStep) => st.label.trim().toLowerCase()
@@ -469,12 +469,12 @@ function page(): HTMLElement {
   if (ui.doc === 'empty' || !ui.data) {
     return emptyPage(
       '이 파일에 아직 기록 묶음이 없어요',
-      '프로젝트 폴더에서 python .dlvt/dlvt.py bundle 을 실행하거나, 사이드바 "DL 실험 기록" 패널에서 기록을 시작해 주세요.'
+      '프로젝트 폴더에서 python .rnote/rnote.py bundle 을 실행하거나, 사이드바 "연구노트" 패널에서 기록을 시작해 주세요.'
     )
   }
   const st = { versions: ui.data.summaries }
   if (!st.versions.length || !ui.detail) {
-    return emptyPage('첫 버전을 기다리는 중', '에이전트가 python .dlvt/dlvt.py new ...로 기록하거나 학습 코드에서 dlvt.log(...)를 부르면 여기에 나타나요.')
+    return emptyPage('첫 버전을 기다리는 중', '에이전트가 python .rnote/rnote.py new ...로 기록하거나 학습 코드에서 rnote.log(...)를 부르면 여기에 나타나요.')
   }
   const d = ui.detail
   const v = d.version
@@ -522,7 +522,7 @@ function render(): void {
 
 async function boot(): Promise<void> {
   document.head.appendChild(h('style', null, css))
-  document.title = 'DL 실험 대시보드'
+  document.title = '연구노트 대시보드'
   document.body.appendChild(app)
   render()
   try {

@@ -8,7 +8,7 @@ declare module 'orca' {
   interface PluginRequests {
     /** The focused workspace's project and its version summaries. */
     'project.state': { output: ProjectState }
-    /** Creates .dlvt/ (helper, agent guide, dashboard bundle) and optionally the CLAUDE.md / AGENTS.md rules. Local workspaces only. */
+    /** Creates .rnote/ (helper, agent guide, dashboard bundle) and optionally the CLAUDE.md / AGENTS.md rules. Local workspaces only. */
     'project.setup': { input: { agentFiles: boolean }; output: ProjectState }
     /** Full detail of one version (default: the newest). Local workspaces only. */
     'version.detail': { input: { id?: string | null }; output: VersionDetail | null }
@@ -17,7 +17,7 @@ declare module 'orca' {
       input: { id: string; status?: VersionStatus; result?: string }
       output: ProjectState
     }
-    /** Opens .dlvt/dashboard.dlvt in the dashboard editor, showing `id`. */
+    /** Opens .rnote/dashboard.rnote in the dashboard editor, showing `id`. */
     'dashboard.open': { input: { id?: string | null }; output: { opened: boolean; reason?: string } }
     /** The version the dashboard should show first. */
     'dashboard.selected': { output: { id: string | null } }
@@ -25,7 +25,7 @@ declare module 'orca' {
     'bundle.report': { input: { versions: VersionSummary[] }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
-    /** Records changed (files under .dlvt/ locally, or a dashboard report for a remote project). */
+    /** Records changed (files under .rnote/ locally, or a dashboard report for a remote project). */
     'history.changed': { root: string }
     /** Someone asked the dashboard to show this version. */
     'dashboard.select': { id: string | null }

@@ -55,7 +55,7 @@ export const archV2: Architecture = {
 export function version(n: number, extra: Partial<VersionRecord> = {}): VersionRecord {
   const id = `v${String(n).padStart(3, '0')}`
   return {
-    schema: 'dlvt.version/1',
+    schema: 'rnote.version/1',
     id,
     number: n,
     parent: n > 1 ? `v${String(n - 1).padStart(3, '0')}` : null,
@@ -79,7 +79,7 @@ export function version(n: number, extra: Partial<VersionRecord> = {}): VersionR
 
 export function run(id: string, versionId: string, extra: Partial<RunRecord> = {}): RunRecord {
   return {
-    schema: 'dlvt.run/1',
+    schema: 'rnote.run/1',
     id,
     version: versionId,
     name: 'train.py',
@@ -98,9 +98,9 @@ export function run(id: string, versionId: string, extra: Partial<RunRecord> = {
 }
 
 export async function makeProject(opts: { setup?: boolean } = {}): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), 'dlvt-test-'))
+  const root = mkdtempSync(join(tmpdir(), 'rnote-test-'))
   if (opts.setup === false) return root
-  const base = join(root, '.dlvt')
+  const base = join(root, '.rnote')
   await fs.mkdir(join(base, 'versions'), { recursive: true })
   await fs.mkdir(join(base, 'runs'), { recursive: true })
   const write = (p: string, v: unknown) => fs.writeFile(join(base, p), JSON.stringify(v, null, 2))

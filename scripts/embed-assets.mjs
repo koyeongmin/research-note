@@ -1,4 +1,4 @@
-// Copies python/dlvt.py and templates/*.md into src/generated/assets.ts, so the worker can
+// Copies python/rnote.py and templates/*.md into src/generated/assets.ts, so the worker can
 // write them into a project without depending on where Orca keeps the plugin's files.
 // Run after editing either: `node scripts/embed-assets.mjs`. src/assets.test.ts fails when stale.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -10,7 +10,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8')
 
 export function render() {
   const assets = {
-    dlvtPy: read('python/dlvt.py'),
+    rnotePy: read('python/rnote.py'),
     agentGuide: read('templates/AGENT_GUIDE.md'),
     agentRules: read('templates/agent-rules.md')
   }

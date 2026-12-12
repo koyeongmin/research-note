@@ -36,7 +36,7 @@ const tracked: ProjectState = {
 
 const detail: VersionDetail = {
   version: {
-    schema: 'dlvt.version/1', id: 'v002', number: 2, parent: 'v001', title: 'SE 블록 추가', createdAt: '2026-11-30T12:00:00+09:00',
+    schema: 'rnote.version/1', id: 'v002', number: 2, parent: 'v001', title: 'SE 블록 추가', createdAt: '2026-11-30T12:00:00+09:00',
     author: 'codex', status: 'failed', idea: '채널 주의(attention)로 중요한 특징을 강조하면 정확도가 오를 것',
     summary: 'layer1 뒤에 SE 블록 추가, lr 1e-3 → 3e-4', changes: [{ file: 'model.py', what: 'SEBlock 추가' }],
     hparams: { lr: 0.0003 }, dataflow: [], architecture: null, metrics: { val_acc: 0.81 },

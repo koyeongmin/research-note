@@ -1,8 +1,8 @@
-// Reads and writes <project>/.dlvt/ on disk. Pure Node: no Orca calls, so tests run it on a
+// Reads and writes <project>/.rnote/ on disk. Pure Node: no Orca calls, so tests run it on a
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { agentGuide, agentRules, dlvtPy } from './generated/assets'
+import { agentGuide, agentRules, rnotePy } from './generated/assets'
 import {
   detailOf,
   effectiveArchitecture,
@@ -22,17 +22,20 @@ import type { RunRecord, VersionDetail, VersionRecord, VersionStatus } from './m
 // re-exported for callers that used them from here
 export { effectiveArchitecture, effectiveDataflow, effectiveHparams, hparamChanges, summarize, summarizeRun, thin }
 
-export const DIR = '.dlvt'
-export const DASHBOARD_FILE = 'dashboard.dlvt'
+export const DIR = '.rnote'
+export const DASHBOARD_FILE = 'dashboard.rnote'
 const VERSION_FILE = /^v(\d+)\.json$/
-const RULES_START = '<!-- dlvt:start'
-const RULES_END = '<!-- dlvt:end -->'
+const RULES_START = '<!-- rnote:start'
+const RULES_END = '<!-- rnote:end -->'
+/** The plugin was called DL Version Tracker; its folder and rules block are migrated on setup. */
+const LEGACY_NAME = 'dlvt'
+const LEGACY_RULES: [string, string] = [`<!-- ${LEGACY_NAME}:start`, `<!-- ${LEGACY_NAME}:end -->`]
 
 export const paths = (root: string) => ({
   base: join(root, DIR),
   versions: join(root, DIR, 'versions'),
   runs: join(root, DIR, 'runs'),
-  helper: join(root, DIR, 'dlvt.py'),
+  helper: join(root, DIR, 'rnote.py'),
   guide: join(root, DIR, 'AGENT_GUIDE.md'),
   dashboard: join(root, DIR, DASHBOARD_FILE)
 })
@@ -118,10 +121,10 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 export function withRules(existing: string | null): string {
   const block = agentRules.trimEnd()
   if (existing === null || existing.trim() === '') return `${block}\n`
-  const start = existing.indexOf(RULES_START)
-  const end = existing.indexOf(RULES_END)
-  if (start !== -1 && end > start) {
-    return existing.slice(0, start) + block + existing.slice(end + RULES_END.length)
+  for (const [startMark, endMark] of [[RULES_START, RULES_END], LEGACY_RULES]) {
+    const start = existing.indexOf(startMark)
+    const end = existing.indexOf(endMark)
+    if (start !== -1 && end > start) return existing.slice(0, start) + block + existing.slice(end + endMark.length)
   }
   return `${existing.trimEnd()}\n\n${block}\n`
 }
@@ -136,27 +139,37 @@ export async function hasRules(file: string): Promise<boolean> {
 
 export async function helperOutdated(root: string): Promise<boolean> {
   try {
-    return (await fs.readFile(paths(root).helper, 'utf8')) !== dlvtPy
+    return (await fs.readFile(paths(root).helper, 'utf8')) !== rnotePy
   } catch {
     return false
   }
 }
 
-/** Rewrites .dlvt/dashboard.dlvt: every record in one JSON bundle the dashboard editor reads. */
+/** Rewrites .rnote/dashboard.rnote: every record in one JSON bundle the dashboard editor reads. */
 export async function writeBundle(root: string): Promise<void> {
   const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
   await writeAtomic(paths(root).dashboard, JSON.stringify(makeBundle(versions, runs, nowIso())))
 }
 
 /** The bundle is derived (rebuilt from versions/ and runs/), so git can ignore it. */
-const GITIGNORE = 'dashboard.dlvt\n*.tmp\n'
+const GITIGNORE = 'dashboard.rnote\n*.tmp\n'
 
-/** Creates .dlvt/ and refreshes the helper, guide and dashboard file; never touches records. */
+/** Creates .rnote/ and refreshes the helper, guide and dashboard file; never touches records. */
+/** Moves a DL Version Tracker folder (.dlvt/) to .rnote/, keeping its records. */
+export async function migrateLegacy(root: string): Promise<boolean> {
+  const legacy = join(root, `.${LEGACY_NAME}`)
+  if (!(await exists(legacy)) || (await exists(paths(root).base))) return false
+  await fs.rename(legacy, paths(root).base)
+  for (const stale of [`${LEGACY_NAME}.py`, `dashboard.${LEGACY_NAME}`]) await fs.rm(join(paths(root).base, stale), { force: true })
+  return true
+}
+
 export async function setup(root: string, opts: { agentFiles: boolean }): Promise<void> {
+  await migrateLegacy(root)
   const p = paths(root)
   await fs.mkdir(p.versions, { recursive: true })
   await fs.mkdir(p.runs, { recursive: true })
-  await writeAtomic(p.helper, dlvtPy)
+  await writeAtomic(p.helper, rnotePy)
   await writeAtomic(p.guide, agentGuide)
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)

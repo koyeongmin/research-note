@@ -17,7 +17,7 @@ import type {
 
 export const STATUSES: VersionStatus[] = ['draft', 'running', 'success', 'failed', 'abandoned']
 export const MAX_SERIES = 400
-export const BUNDLE_SCHEMA = 'dlvt.bundle/1'
+export const BUNDLE_SCHEMA = 'rnote.bundle/1'
 
 export type Bundle = { schema: string; generatedAt: string; versions: VersionRecord[]; runs: RunRecord[] }
 
@@ -195,9 +195,9 @@ export function hparamTableOf(versions: VersionRecord[], runs: RunRecord[]) {
 // ------------------------------------------------------------------ bundle
 
 /**
- * Everything the dashboard needs in one JSON file (.dlvt/dashboard.dlvt), so Orca can hand it to
+ * Everything the dashboard needs in one JSON file (.rnote/dashboard.rnote), so Orca can hand it to
  * the editor even when the project lives on a remote server. Metric series are thinned, and only
- * the run each version's architecture comes from keeps its architecture. python/dlvt.py writes
+ * the run each version's architecture comes from keeps its architecture. python/rnote.py writes
  * the same shape (write_bundle).
  */
 export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generatedAt: string): Bundle {

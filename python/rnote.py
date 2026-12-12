@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""dlvt: DL Version Tracker helper (library + CLI). Single file, standard library only;
+"""rnote: Research Note helper (library + CLI). Single file, standard library only;
 PyTorch is used only when you pass a model.
 
-Records live in `<project>/.dlvt/`:
+Records live in `<project>/.rnote/`:
   versions/v001.json  one per idea -> change -> experiment iteration (written by agents/CLI)
-  runs/<run-id>.json  one per training run (written by `dlvt.log(...)` in training code)
+  runs/<run-id>.json  one per training run (written by `rnote.log(...)` in training code)
 
 Training code:
-    import sys; sys.path.insert(0, ".dlvt"); import dlvt
-    run = dlvt.log(model, hparams=cfg, example_input=x, optimizer=opt, dataloader=train_dl)
+    import sys; sys.path.insert(0, ".rnote"); import rnote
+    run = rnote.log(model, hparams=cfg, example_input=x, optimizer=opt, dataloader=train_dl)
     for epoch in ...:
         run.log(epoch=epoch, loss=loss, val_acc=acc)
     run.finish(val_acc=best)
 
 Agents / terminal:
-    python .dlvt/dlvt.py list
-    python .dlvt/dlvt.py show v003
-    python .dlvt/dlvt.py new --title "..." --idea "..." --summary "..." --change "model.py: ..." --hparam lr=3e-4
-    python .dlvt/dlvt.py update v003 --status failed --result "..." --metric val_acc=0.81
+    python .rnote/rnote.py list
+    python .rnote/rnote.py show v003
+    python .rnote/rnote.py new --title "..." --idea "..." --summary "..." --change "model.py: ..." --hparam lr=3e-4
+    python .rnote/rnote.py update v003 --status failed --result "..." --metric val_acc=0.81
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 __version__ = "0.1.0"
 
-VERSION_SCHEMA = "dlvt.version/1"
-RUN_SCHEMA = "dlvt.run/1"
+VERSION_SCHEMA = "rnote.version/1"
+RUN_SCHEMA = "rnote.run/1"
 STATUSES = ("draft", "running", "success", "failed", "abandoned")
 _VERSION_RE = re.compile(r"^v(\d+)\.json$")
 
@@ -46,15 +46,15 @@ _VERSION_RE = re.compile(r"^v(\d+)\.json$")
 
 
 def find_root(start: Optional[str] = None) -> str:
-    """Project root: $DLVT_ROOT, else the nearest folder holding `.dlvt/`, else the git root,
+    """Project root: $RNOTE_ROOT, else the nearest folder holding `.rnote/`, else the git root,
     else the current folder."""
-    env = os.environ.get("DLVT_ROOT")
+    env = os.environ.get("RNOTE_ROOT")
     if env:
         return os.path.abspath(env)
     here = os.path.abspath(start or os.getcwd())
     probe = here
     while True:
-        if os.path.isdir(os.path.join(probe, ".dlvt")):
+        if os.path.isdir(os.path.join(probe, ".rnote")):
             return probe
         parent = os.path.dirname(probe)
         if parent == probe:
@@ -65,7 +65,7 @@ def find_root(start: Optional[str] = None) -> str:
 
 
 def _dirs(root: str) -> Dict[str, str]:
-    base = os.path.join(root, ".dlvt")
+    base = os.path.join(root, ".rnote")
     return {"base": base, "versions": os.path.join(base, "versions"), "runs": os.path.join(base, "runs")}
 
 
@@ -146,18 +146,18 @@ def git_info(root: str, since_commit: Optional[str] = None) -> Optional[Dict[str
     info: Dict[str, Any] = {
         "commit": commit,
         "branch": _git(root, "rev-parse", "--abbrev-ref", "HEAD"),
-        "dirty": bool(_git(root, "status", "--porcelain", "--", ".", ":(exclude).dlvt")),
+        "dirty": bool(_git(root, "status", "--porcelain", "--", ".", ":(exclude).rnote")),
     }
     base = since_commit if since_commit and _git(root, "cat-file", "-e", f"{since_commit}^{{commit}}") is not None else None
     if base is None and commit:
         base = "HEAD"
     if base:
-        stat = _git(root, "diff", "--stat", base, "--", ".", ":(exclude).dlvt")
-        names = _git(root, "diff", "--name-only", base, "--", ".", ":(exclude).dlvt")
+        stat = _git(root, "diff", "--stat", base, "--", ".", ":(exclude).rnote")
+        names = _git(root, "diff", "--name-only", base, "--", ".", ":(exclude).rnote")
         info["base"] = base if base != "HEAD" else commit
         info["diffStat"] = (stat or "")[-4000:]
         info["changedFiles"] = [n for n in (names or "").splitlines() if n][:200]
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).dlvt")
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).rnote")
     if untracked:
         info["untrackedFiles"] = untracked.splitlines()[:100]
     return info
@@ -165,8 +165,8 @@ def git_info(root: str, since_commit: Optional[str] = None) -> Optional[Dict[str
 
 # ---------------------------------------------------------------------------- dashboard bundle
 
-BUNDLE_SCHEMA = "dlvt.bundle/1"
-BUNDLE_FILE = "dashboard.dlvt"
+BUNDLE_SCHEMA = "rnote.bundle/1"
+BUNDLE_FILE = "dashboard.rnote"
 MAX_SERIES = 400
 _last_bundle = 0.0
 
@@ -179,7 +179,7 @@ def _thin(series: List[Any], max_points: int = MAX_SERIES) -> List[Any]:
 
 
 def write_bundle(root: Optional[str] = None) -> str:
-    """Writes .dlvt/dashboard.dlvt: every version and run in one JSON file, which the Orca
+    """Writes .rnote/dashboard.rnote: every version and run in one JSON file, which the Orca
     dashboard editor draws. Same shape as makeBundle in the plugin's src/derive.ts: metric series
     thinned, and only the run each version's architecture comes from keeps its architecture."""
     root = root or find_root()
@@ -217,7 +217,7 @@ def _refresh_bundle(root: str, force: bool = False, every: float = 5.0) -> None:
     try:
         write_bundle(root)
     except Exception as exc:
-        print(f"dlvt: dashboard not updated ({exc})", file=sys.stderr)
+        print(f"rnote: dashboard not updated ({exc})", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------- versions
@@ -234,7 +234,7 @@ def list_versions(root: Optional[str] = None) -> List[Dict[str, Any]]:
             try:
                 out.append(_read_json(os.path.join(vdir, name)))
             except Exception as exc:  # a half-written or hand-broken file
-                print(f"dlvt: skipping {name}: {exc}", file=sys.stderr)
+                print(f"rnote: skipping {name}: {exc}", file=sys.stderr)
     out.sort(key=lambda v: v.get("number", 0))
     return out
 
@@ -244,7 +244,7 @@ def get_version(version_id: str, root: Optional[str] = None) -> Dict[str, Any]:
     vid = normalize_id(version_id)
     path = os.path.join(_dirs(root)["versions"], f"{vid}.json")
     if not os.path.exists(path):
-        raise SystemExit(f"dlvt: no version {vid} in {root}")
+        raise SystemExit(f"rnote: no version {vid} in {root}")
     return _read_json(path)
 
 
@@ -258,7 +258,7 @@ def normalize_id(value: str) -> str:
     if value.startswith("v"):
         value = value[1:]
     if not value.isdigit():
-        raise SystemExit(f"dlvt: bad version id {value!r} (use v3 or 3)")
+        raise SystemExit(f"rnote: bad version id {value!r} (use v3 or 3)")
     return f"v{int(value):03d}"
 
 
@@ -362,7 +362,7 @@ def update_version(version_id: str, root: Optional[str] = None, **fields: Any) -
 def _status(value: str) -> str:
     value = (value or "draft").lower()
     if value not in STATUSES:
-        raise SystemExit(f"dlvt: status must be one of {', '.join(STATUSES)}")
+        raise SystemExit(f"rnote: status must be one of {', '.join(STATUSES)}")
     return value
 
 
@@ -491,7 +491,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
             with torch.no_grad():
                 _call_model(model, example_input)
         except Exception as exc:
-            print(f"dlvt: forward pass with example_input failed ({exc}); shapes left out", file=sys.stderr)
+            print(f"rnote: forward pass with example_input failed ({exc}); shapes left out", file=sys.stderr)
         finally:
             model.train(was_training)
             for h in hooks:
@@ -533,18 +533,18 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
 
             def __init__(self) -> None:
                 super().__init__()
-                self.dlvt_stack: List[str] = []
+                self.rnote_stack: List[str] = []
 
             def call_module(self, m, forward, args, kwargs):  # type: ignore[override]
-                self.dlvt_stack.append(self.path_of_module(m))
+                self.rnote_stack.append(self.path_of_module(m))
                 try:
                     return super().call_module(m, forward, args, kwargs)
                 finally:
-                    self.dlvt_stack.pop()
+                    self.rnote_stack.pop()
 
             def create_node(self, *args, **kwargs):  # type: ignore[override]
                 node = super().create_node(*args, **kwargs)
-                node.meta["dlvt_scope"] = self.dlvt_stack[-1] if self.dlvt_stack else ""
+                node.meta["rnote_scope"] = self.rnote_stack[-1] if self.rnote_stack else ""
                 return node
 
         graph = _ScopeTracer().trace(model)
@@ -591,7 +591,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
                     alias[n] = list(n.all_input_nodes)
                     continue
                 nid = n.name
-                scope = str(n.meta.get("dlvt_scope", ""))
+                scope = str(n.meta.get("rnote_scope", ""))
                 nodes.append({"id": nid, "kind": "op", "type": op, "label": op, "params": 0, "detail": "",
                               "scope": scope, "group": scope.split(".")[0] if scope else ""})
             ids[n] = nid
@@ -768,7 +768,7 @@ class Run:
             try:
                 _write_json(self.path, self.record)
             except Exception as exc:
-                print(f"dlvt: could not write {self.path}: {exc}", file=sys.stderr)
+                print(f"rnote: could not write {self.path}: {exc}", file=sys.stderr)
         _refresh_bundle(self.root, force=force)
 
     def _excepthook(self, exc_type, exc, tb) -> None:
@@ -798,11 +798,11 @@ def log(
     notes: str = "",
     root: Optional[str] = None,
 ) -> Run:
-    """Start recording a training run and return it. Attaches to `version`, $DLVT_VERSION,
+    """Start recording a training run and return it. Attaches to `version`, $RNOTE_VERSION,
     or the newest version (creating v001 when there is none). Never raises on capture errors."""
     root = root or find_root()
     _ensure(root)
-    vid = version or os.environ.get("DLVT_VERSION")
+    vid = version or os.environ.get("RNOTE_VERSION")
     if vid:
         vid = normalize_id(vid)
     else:
@@ -813,7 +813,7 @@ def log(
     try:
         hp.update(flatten(hparams))
     except Exception as exc:
-        print(f"dlvt: hparams not recorded ({exc})", file=sys.stderr)
+        print(f"rnote: hparams not recorded ({exc})", file=sys.stderr)
     if optimizer is not None:
         hp.update({k: v for k, v in _optimizer_hparams(optimizer).items() if k not in hp})
     if scheduler is not None:
@@ -828,7 +828,7 @@ def log(
         try:
             arch = extract_architecture(model, example_input)
         except Exception as exc:
-            print(f"dlvt: architecture not recorded ({exc})", file=sys.stderr)
+            print(f"rnote: architecture not recorded ({exc})", file=sys.stderr)
 
     flow = [_flow(s) for s in dataflow] if dataflow is not None else None
     if flow is None and (dataloader is not None or model is not None):
@@ -890,7 +890,7 @@ def _parse_kv(items: Optional[List[str]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for item in items or []:
         if "=" not in item:
-            raise SystemExit(f"dlvt: expected key=value, got {item!r}")
+            raise SystemExit(f"rnote: expected key=value, got {item!r}")
         k, v = item.split("=", 1)
         try:
             out[k.strip()] = json.loads(v)
@@ -928,7 +928,7 @@ def _run_summary(run: Dict[str, Any]) -> str:
 def cmd_list(args: argparse.Namespace) -> None:
     versions = list_versions(args.root)
     if not versions:
-        print("(no versions yet: python .dlvt/dlvt.py new --title ...)")
+        print("(no versions yet: python .rnote/rnote.py new --title ...)")
         return
     runs = list_runs(args.root)
     by_v: Dict[str, List[Dict[str, Any]]] = {}
@@ -997,7 +997,7 @@ def _version_fields(args: argparse.Namespace) -> Dict[str, Any]:
     if args.json_data:
         data = json.loads(args.json_data)
         if not isinstance(data, dict):
-            raise SystemExit("dlvt: --json must be an object")
+            raise SystemExit("rnote: --json must be an object")
         fields.update(data)
     for key in ("title", "idea", "summary", "result", "status", "author"):
         if getattr(args, key, None) is not None:
@@ -1018,7 +1018,7 @@ def _version_fields(args: argparse.Namespace) -> Dict[str, Any]:
 def cmd_new(args: argparse.Namespace) -> None:
     fields = _version_fields(args)
     if not fields.get("title"):
-        raise SystemExit("dlvt: --title is required")
+        raise SystemExit("rnote: --title is required")
     known = {"title", "idea", "summary", "changes", "hparams", "dataflow", "architecture", "status", "author",
              "parent", "result", "metrics", "tags"}
     extra = {k: v for k, v in fields.items() if k not in known}
@@ -1026,7 +1026,7 @@ def cmd_new(args: argparse.Namespace) -> None:
     if args.parent:
         kwargs["parent"] = args.parent
     rec = new_version(root=args.root, extra=extra, **kwargs)
-    print(f"created {rec['id']}: {rec['title']}  ({os.path.join('.dlvt', 'versions', rec['id'] + '.json')})")
+    print(f"created {rec['id']}: {rec['title']}  ({os.path.join('.rnote', 'versions', rec['id'] + '.json')})")
 
 
 def cmd_update(args: argparse.Namespace) -> None:
@@ -1046,35 +1046,47 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"ready: {d['base']}")
 
 
-RULES_START = "<!-- dlvt:start"
-RULES_END = "<!-- dlvt:end -->"
+RULES_START = "<!-- rnote:start"
+RULES_END = "<!-- rnote:end -->"
+# the plugin was called DL Version Tracker (".dlvt"); its rules block and folder are migrated
+LEGACY_NAME = "dlvt"
+LEGACY_RULES = ("<!-- " + LEGACY_NAME + ":start", "<!-- " + LEGACY_NAME + ":end -->")
 
 
 def with_rules(existing: Optional[str], block: str) -> str:
-    """Replaces (or appends) the marked DL Version Tracker block in CLAUDE.md / AGENTS.md."""
+    """Replaces (or appends) the marked Research Note block in CLAUDE.md / AGENTS.md."""
     block = block.rstrip()
     if not existing or not existing.strip():
         return block + "\n"
-    start, end = existing.find(RULES_START), existing.find(RULES_END)
-    if start != -1 and end > start:
-        return existing[:start] + block + existing[end + len(RULES_END):]
+    for start_mark, end_mark in ((RULES_START, RULES_END), LEGACY_RULES):
+        start, end = existing.find(start_mark), existing.find(end_mark)
+        if start != -1 and end > start:
+            return existing[:start] + block + existing[end + len(end_mark):]
     return existing.rstrip() + "\n\n" + block + "\n"
 
 
 def install(root: str, agent_files: bool = True) -> List[str]:
-    """Sets a project up: .dlvt/ with this helper, the agent guide, the dashboard bundle and,
+    """Sets a project up: .rnote/ with this helper, the agent guide, the dashboard bundle and,
     optionally, the rules block in CLAUDE.md and AGENTS.md. Never touches existing records."""
     root = os.path.abspath(root)
-    d = _ensure(root)
     done = []
+    legacy = os.path.join(root, "." + LEGACY_NAME)
+    if os.path.isdir(legacy) and not os.path.exists(os.path.join(root, ".rnote")):
+        os.rename(legacy, os.path.join(root, ".rnote"))
+        for old in (LEGACY_NAME + ".py", "dashboard." + LEGACY_NAME):
+            stale = os.path.join(root, ".rnote", old)
+            if os.path.exists(stale):
+                os.remove(stale)
+        done.append(f".{LEGACY_NAME}/ → .rnote/ (records kept)")
+    d = _ensure(root)
     here = os.path.abspath(__file__)
-    target = os.path.join(d["base"], "dlvt.py")
+    target = os.path.join(d["base"], "rnote.py")
     if os.path.abspath(target) != here:
         with open(here, "r", encoding="utf-8") as f:
             code = f.read()
         with open(target, "w", encoding="utf-8") as f:
             f.write(code)
-        done.append(".dlvt/dlvt.py")
+        done.append(".rnote/rnote.py")
     templates = os.path.join(os.path.dirname(here), "..", "templates")
     guide = os.path.join(templates, "AGENT_GUIDE.md")
     rules = os.path.join(templates, "agent-rules.md")
@@ -1083,7 +1095,7 @@ def install(root: str, agent_files: bool = True) -> List[str]:
             text = f.read()
         with open(os.path.join(d["base"], "AGENT_GUIDE.md"), "w", encoding="utf-8") as f:
             f.write(text)
-        done.append(".dlvt/AGENT_GUIDE.md")
+        done.append(".rnote/AGENT_GUIDE.md")
     ignore = os.path.join(d["base"], ".gitignore")
     if not os.path.exists(ignore):
         with open(ignore, "w", encoding="utf-8") as f:
@@ -1103,16 +1115,16 @@ def install(root: str, agent_files: bool = True) -> List[str]:
                     f.write(new)
                 done.append(name)
     write_bundle(root)
-    done.append(f".dlvt/{BUNDLE_FILE}")
+    done.append(f".rnote/{BUNDLE_FILE}")
     return done
 
 
 def cmd_install(args: argparse.Namespace) -> None:
     done = install(args.project, agent_files=not args.no_agent_files)
-    print(f"DL Version Tracker set up in {os.path.abspath(args.project)}:")
+    print(f"Research Note set up in {os.path.abspath(args.project)}:")
     for item in done:
         print(f"  - {item}")
-    print("Open .dlvt/dashboard.dlvt in Orca (or press 대시보드 열기 in the panel).")
+    print("Open .rnote/dashboard.rnote in Orca (or press 대시보드 열기 in the panel).")
 
 
 def cmd_bundle(args: argparse.Namespace) -> None:
@@ -1125,8 +1137,8 @@ def main(argv: Optional[List[str]] = None) -> None:
             stream.reconfigure(encoding="utf-8")  # Windows consoles
         except Exception:
             pass
-    p = argparse.ArgumentParser(prog="dlvt", description="DL Version Tracker: record and recall experiment versions")
-    p.add_argument("--root", default=None, help="project root (default: nearest folder with .dlvt, or git root)")
+    p = argparse.ArgumentParser(prog="rnote", description="Research Note: record and recall experiment versions")
+    p.add_argument("--root", default=None, help="project root (default: nearest folder with .rnote, or git root)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def version_opts(sp: argparse.ArgumentParser, new: bool) -> None:
@@ -1166,7 +1178,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--version")
     sp.set_defaults(func=cmd_runs)
 
-    sp = sub.add_parser("init", help="create .dlvt/ here")
+    sp = sub.add_parser("init", help="create .rnote/ here")
     sp.set_defaults(func=cmd_init)
 
     sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, dashboard)")
@@ -1174,7 +1186,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--no-agent-files", action="store_true", help="leave CLAUDE.md / AGENTS.md alone")
     sp.set_defaults(func=cmd_install)
 
-    sp = sub.add_parser("bundle", help="rewrite .dlvt/dashboard.dlvt from the records")
+    sp = sub.add_parser("bundle", help="rewrite .rnote/dashboard.rnote from the records")
     sp.set_defaults(func=cmd_bundle)
 
     args = p.parse_args(argv)

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { makeProject } from './fixtures'
-import { dlvtPy } from './generated/assets'
+import { rnotePy } from './generated/assets'
 import * as store from './store'
 
 test('summarizes versions with effective hparams and headline metrics', async () => {
@@ -39,7 +39,7 @@ test('version detail picks the run architecture and the parent for diffs', async
 
 test('a broken record is skipped, not fatal', async () => {
   const root = await makeProject()
-  await fs.writeFile(join(root, '.dlvt/versions/v003.json'), '{ half written')
+  await fs.writeFile(join(root, '.rnote/versions/v003.json'), '{ half written')
   const versions = await store.readVersions(root)
   assert.deepEqual(versions.map((v) => v.id), ['v001', 'v002'])
 })
@@ -48,15 +48,15 @@ test('setup writes the helper, guide and agent rules without clobbering', async 
   const root = await makeProject({ setup: false })
   await fs.writeFile(join(root, 'CLAUDE.md'), '# My project\n\nKeep this.\n')
   await store.setup(root, { agentFiles: true })
-  assert.equal(await fs.readFile(join(root, '.dlvt/dlvt.py'), 'utf8'), dlvtPy)
+  assert.equal(await fs.readFile(join(root, '.rnote/rnote.py'), 'utf8'), rnotePy)
   const claude = await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')
   assert.ok(claude.startsWith('# My project\n\nKeep this.\n'))
-  assert.ok(claude.includes('<!-- dlvt:start'))
-  assert.ok((await fs.readFile(join(root, 'AGENTS.md'), 'utf8')).includes('python .dlvt/dlvt.py list'))
+  assert.ok(claude.includes('<!-- rnote:start'))
+  assert.ok((await fs.readFile(join(root, 'AGENTS.md'), 'utf8')).includes('python .rnote/rnote.py list'))
   // a second setup replaces the block instead of appending another
   await store.setup(root, { agentFiles: true })
   const again = await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')
-  assert.equal(again.split('<!-- dlvt:start').length, 2)
+  assert.equal(again.split('<!-- rnote:start').length, 2)
   assert.equal(again, claude)
   assert.equal(await store.helperOutdated(root), false)
 })
@@ -64,7 +64,7 @@ test('setup writes the helper, guide and agent rules without clobbering', async 
 test('updateVersion changes status and result only', async () => {
   const root = await makeProject()
   await store.updateVersion(root, 'v002', { status: 'failed', result: 'val_acc 하락' })
-  const v = JSON.parse(await fs.readFile(join(root, '.dlvt/versions/v002.json'), 'utf8'))
+  const v = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v002.json'), 'utf8'))
   assert.equal(v.status, 'failed')
   assert.equal(v.result, 'val_acc 하락')
   assert.equal(v.title, 'SE 블록 추가')
@@ -83,4 +83,20 @@ test('hparam changes stay JSON when a key is added or removed', () => {
   const changes = store.hparamChanges({ a: 1, gone: 2 }, { a: 1, added: 3 })
   assert.deepEqual(changes, [{ key: 'added', to: 3 }, { key: 'gone', from: 2 }])
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), changes)
+})
+
+test('setup moves an old DL Version Tracker folder and replaces its rules block', async () => {
+  const root = await makeProject({ setup: false })
+  const old = 'dl' + 'vt'
+  await fs.mkdir(join(root, `.${old}/versions`), { recursive: true })
+  await fs.writeFile(join(root, `.${old}/versions/v001.json`), JSON.stringify({ id: 'v001', number: 1, title: '옛 기록' }))
+  await fs.writeFile(join(root, `.${old}/${old}.py`), '# old helper')
+  await fs.writeFile(join(root, 'AGENTS.md'), `# mine\n\n<!-- ${old}:start -->\nold rules\n<!-- ${old}:end -->\n`)
+  await store.setup(root, { agentFiles: true })
+  await assert.rejects(fs.access(join(root, `.${old}`)))
+  await assert.rejects(fs.access(join(root, `.rnote/${old}.py`)))
+  assert.deepEqual((await store.readVersions(root)).map((v) => v.title), ['옛 기록'])
+  const agents = await fs.readFile(join(root, 'AGENTS.md'), 'utf8')
+  assert.ok(agents.startsWith('# mine\n\n<!-- rnote:start'))
+  assert.ok(!agents.includes('old rules'))
 })

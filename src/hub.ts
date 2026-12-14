@@ -70,6 +70,8 @@ export type HelperInfo = { protocol: number; version: string; nonce: string; see
 export type Hub = {
   schema: typeof HUB_SCHEMA
   title: string
+  /** Title ideas an agent suggested; the person picks one (it becomes `title`) or clears them. */
+  titleCandidates: string[]
   createdAt: string
   design: Design
   /** Which agent last wrote a field (`design.question` → 'claude'); cleared when a person edits it. */
@@ -131,7 +133,7 @@ function uniqueIds<T extends { id: string }>(items: T[]): T[] {
 
 export function emptyHub(createdAt = new Date().toISOString()): Hub {
   const design = Object.fromEntries(DESIGN_FIELDS.map((f) => [f, ''])) as Record<DesignField, string>
-  return { schema: HUB_SCHEMA, title: '', createdAt, design: { ...design, ideas: [], references: [] }, filledBy: {}, requests: [], helper: null, extra: {} }
+  return { schema: HUB_SCHEMA, title: '', titleCandidates: [], createdAt, design: { ...design, ideas: [], references: [] }, filledBy: {}, requests: [], helper: null, extra: {} }
 }
 
 /** Any JSON (or text) to a complete Hub; never throws. */
@@ -147,6 +149,9 @@ export function normalizeHub(input: unknown): Hub {
   const o = obj(raw)
   const hub = emptyHub(str(o.createdAt))
   hub.title = str(o.title)
+  hub.titleCandidates = (Array.isArray(o.titleCandidates) ? o.titleCandidates : [])
+    .map((v) => (typeof v === 'string' ? v : str(obj(v).text ?? obj(v).title)).trim())
+    .filter((v, i, all) => v && all.indexOf(v) === i)
   const d = obj(o.design)
   for (const f of DESIGN_FIELDS) hub.design[f] = str(d[f])
   hub.design.ideas = uniqueIds((Array.isArray(d.ideas) ? d.ideas : []).map(normIdea).filter((x): x is Idea => !!x))
@@ -154,7 +159,7 @@ export function normalizeHub(input: unknown): Hub {
   for (const [k, v] of Object.entries(obj(o.filledBy))) if (typeof v === 'string' && v) hub.filledBy[k] = v
   hub.requests = uniqueIds((Array.isArray(o.requests) ? o.requests : []).map(normRequest).filter((x): x is AgentRequest => !!x))
   hub.helper = normHelper(o.helper)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'createdAt', 'design', 'filledBy', 'requests', 'helper'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -169,7 +174,9 @@ export function encodeHub(hub: Hub): string {
   const tail: Record<string, unknown> = {}
   if (hub.requests.length) tail.requests = hub.requests
   if (hub.helper) tail.helper = hub.helper
-  return `${JSON.stringify({ schema: HUB_SCHEMA, title: hub.title, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra }, null, 2)}\n`
+  const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
+  if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
+  return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra }, null, 2)}\n`
 }
 
 /** The tiny file the worker creates; the editor fills in the rest on first edit. */
@@ -243,6 +250,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
   return {
     schema: HUB_SCHEMA,
     title: pick(base.title, outside.title, mine.title),
+    titleCandidates: pick(base.titleCandidates, outside.titleCandidates, mine.titleCandidates),
     createdAt: mine.createdAt || outside.createdAt,
     design,
     filledBy: pickObj(base.filledBy, outside.filledBy, mine.filledBy) as Record<string, string>,

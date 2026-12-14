@@ -40,6 +40,9 @@ palette.
 - In a project opened for the first time it creates `.rnote/project.rnote` and shows **Start a new research**. Jot down
   your first thought and press **Start an idea meeting with Claude**: Claude (or Codex) drafts a research question and
   ideas right on the screen.
+- The start screen also takes a **working title** (optional, change it any time). Leave it empty and the idea meeting
+  suggests a few titles too.
+- **Suggest titles with AI** at the top writes 3–5 title ideas from what is in the note; click one to make it the title.
 - If the file exists, it opens as you left it. Each project keeps its own.
 - Design items: research question, goal, success criteria; idea cards (adopt, hold, drop); hypothesis, variables,
   baseline, metrics, data, steps, resources, risks; related work and references. **Everything is optional**; each item

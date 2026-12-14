@@ -11,6 +11,7 @@ export const AGENT_NAME: Record<AgentId, string> = { claude: 'Claude', codex: 'C
 
 export type Task =
   | { kind: 'kickoff' }
+  | { kind: 'title' }
   | { kind: 'meeting' }
   | { kind: 'fill' }
   | { kind: 'field'; field: DesignField }
@@ -81,10 +82,19 @@ function rulesEn(agent: string): string {
   ].join('\n')
 }
 
+const TITLE_KO =
+  '연구노트 내용(가제, 연구 질문, 채택한 아이디어, 가설)을 바탕으로 연구·논문 제목 후보 3~5개를 만들어, 최상위 키 "titleCandidates"에 문자열 배열로 넣어 주세요(기존 후보는 바꿔도 돼요). 짧고 구체적으로, 서로 다른 스타일(설명형, 질문형, 방법 강조형 등)로 써 주세요. "title"은 사람이 고르니 바꾸지 말고, filledBy["titleCandidates"]를 에이전트 이름으로 표시해 주세요.'
+const TITLE_EN =
+  'From the research note (working title, research question, adopted ideas, hypothesis), write 3–5 title ideas for the research or paper and put them in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Keep them short and specific, in different styles (descriptive, question, method-first…). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
+const TITLE_TAIL_KO = ' "title"이 비어 있으면 최상위 키 "titleCandidates"에 제목 후보 3개도 문자열 배열로 넣어 주세요("title"은 사람이 고르니 바꾸지 마세요).'
+const TITLE_TAIL_EN = ' If "title" is empty, also put 3 title ideas in the top-level key "titleCandidates" as an array of strings (leave "title" itself to the person).'
+
 function taskKo(task: Task, hub: Hub): string {
   switch (task.kind) {
     case 'kickoff':
-      return '아이디어 회의를 시작해요. 아래 연구노트의 첫 생각(아이디어)을 바탕으로, 비어 있는 연구 질문·목표·성공 기준의 초안을 쓰고, 서로 다른 방향의 아이디어 3~5개를 design.ideas에 추가해 주세요. 각 아이디어의 note에는 장점·위험을 한두 줄로 적어 주세요.'
+      return '아이디어 회의를 시작해요. 아래 연구노트의 첫 생각(아이디어)과 가제를 바탕으로, 비어 있는 연구 질문·목표·성공 기준의 초안을 쓰고, 서로 다른 방향의 아이디어 3~5개를 design.ideas에 추가해 주세요. 각 아이디어의 note에는 장점·위험을 한두 줄로 적어 주세요.' + (hub.title.trim() ? '' : TITLE_TAIL_KO)
+    case 'title':
+      return TITLE_KO
     case 'meeting':
       return '아이디어 회의 참가자로서 의견을 주세요. 연구 질문과 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[에이전트 이름] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) 빠진 관점의 새 아이디어 2~4개를 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.'
     case 'fill': {
@@ -115,7 +125,9 @@ function taskKo(task: Task, hub: Hub): string {
 function taskEn(task: Task, hub: Hub): string {
   switch (task.kind) {
     case 'kickoff':
-      return "Let's start an idea meeting. From the first thought (idea) in the research note below, draft the empty research question, goal and success criteria, and add 3–5 ideas that take different directions to design.ideas. In each idea's note, give its upside and risk in a line or two."
+      return "Let's start an idea meeting. From the first thought (idea) and working title in the research note below, draft the empty research question, goal and success criteria, and add 3–5 ideas that take different directions to design.ideas. In each idea's note, give its upside and risk in a line or two." + (hub.title.trim() ? '' : TITLE_TAIL_EN)
+    case 'title':
+      return TITLE_EN
     case 'meeting':
       return 'Join the idea meeting. Review the research question and the ideas so far, then (1) append your view to the end of each idea\'s note as "[agent name] ..." with pros, cons and improvements, and (2) add 2–4 new ideas from angles that are missing. Leave status alone; people decide it.'
     case 'fill': {

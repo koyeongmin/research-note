@@ -44,6 +44,11 @@ p { margin: 0; }
 .top .title { flex: 1; min-width: 180px; font-size: 18px; font-weight: 600; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 4px 6px; margin-left: -7px; }
 .top .title:hover { border-color: var(--border); }
 .top .title:focus { outline: none; border-color: var(--primary); background: var(--card); }
+.top .appname { border: 0; padding: 4px 0; margin-left: 0; }
+.top .appname:hover { border: 0; }
+.cands { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.cand { border: 1px dashed color-mix(in srgb, var(--ai) 45%, var(--border)); background: var(--card); border-radius: 6px; padding: 3px 10px; cursor: pointer; text-align: left; }
+.cand:hover:not(:disabled) { background: var(--ai-bg); border-style: solid; }
 .top .row2 { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
 .top .row2 > .muted { padding-bottom: 8px; }
 .stages { display: flex; gap: 2px; }
@@ -126,6 +131,8 @@ textarea:disabled, input:disabled { opacity: .7; }
 .start h1 { font-size: 22px; margin: 0; }
 .start .lead { color: var(--muted-fg); font-size: 14px; }
 .start textarea { font-size: 14px; padding: 10px 12px; min-height: 96px; }
+.startlabel { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 12px; margin-bottom: -4px; }
+.start .starttitle { font-size: 15px; font-weight: 600; padding: 8px 12px; margin-bottom: 4px; }
 .startactions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .notice { display: flex; align-items: center; gap: 10px; justify-content: space-between; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; background: var(--ai-bg); color: var(--fg); border: 1px solid color-mix(in srgb, var(--ai) 30%, transparent); }

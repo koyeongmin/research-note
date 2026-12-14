@@ -97,3 +97,30 @@ test('prompts carry the task, the file rules and a snapshot, in either language'
   const setupKo = buildPrompt({ kind: 'setupRecording' }, hub, 'claude', 'ko')
   assert.ok(setupKo.includes('rnote.py install . --lang ko'))
 })
+
+test('title candidates: tolerant read, stable write, merged like the title', () => {
+  const hub = normalizeHub({ title: '', titleCandidates: ['  A  ', { text: 'B' }, { title: 'C' }, 'A', '', 3] })
+  assert.deepEqual(hub.titleCandidates, ['A', 'B', 'C'])
+  assert.ok(encodeHub(hub).includes('"titleCandidates"'))
+  assert.ok(!encodeHub(emptyHub('t0')).includes('titleCandidates'))
+  assert.deepEqual(normalizeHub(JSON.parse(encodeHub(hub))).titleCandidates, ['A', 'B', 'C'])
+  const base = emptyHub('t0')
+  const agent: Hub = { ...base, titleCandidates: ['X', 'Y'] }
+  const mine: Hub = { ...base, design: { ...base.design, question: 'q' } }
+  const merged = mergeHub(base, mine, agent)
+  assert.deepEqual(merged.titleCandidates, ['X', 'Y'])
+  assert.equal(merged.design.question, 'q')
+})
+
+test('the title prompt asks for candidates; kickoff asks too only while there is no title', () => {
+  const hub = emptyHub('t0')
+  hub.design.question = 'Does X help?'
+  const ko = buildPrompt({ kind: 'title' }, hub, 'claude', 'ko')
+  const en = buildPrompt({ kind: 'title' }, hub, 'codex', 'en')
+  for (const p of [ko, en]) assert.ok(p.includes('titleCandidates'))
+  assert.ok(buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'ko').includes('titleCandidates'))
+  assert.ok(buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'en').includes('titleCandidates'))
+  hub.title = 'My working title'
+  assert.ok(!buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'ko').includes('"titleCandidates"'))
+  assert.ok(!buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'en').includes('"titleCandidates"'))
+})

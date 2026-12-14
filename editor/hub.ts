@@ -405,6 +405,13 @@ function startScreen(): HTMLElement {
     { class: 'start' },
     h('h1', null, t('h.start.title')),
     h('p', { class: 'lead' }, t('h.start.desc')),
+    h(
+      'label',
+      { class: 'startlabel' },
+      h('span', null, t('h.start.titleLabel')),
+      input('title', hub.title, t('h.start.titlePlaceholder'), (v) => update((d) => { d.title = v }), { class: 'starttitle' })
+    ),
+    h('label', { class: 'startlabel' }, h('span', null, t('h.start.seedLabel'))),
     textarea('seed', ui.seed, t('h.start.placeholder'), (v) => { ui.seed = v }, 4),
     h(
       'div',
@@ -508,6 +515,25 @@ function toggleLang(): void {
   orca.storage.set(LANG_KEY, next).catch(() => {})
 }
 
+/** Title ideas an agent wrote: pick one (it becomes the title) or clear them. */
+function titleCandidates(): HTMLElement | null {
+  const list = hub.titleCandidates
+  if (!ui.started || !list.length) return null
+  const by = hub.filledBy.titleCandidates
+  const choose = (c: string) => update((d) => {
+    d.title = c
+    d.titleCandidates = []
+    delete d.filledBy.titleCandidates
+  }, true)
+  return h(
+    'div',
+    { class: 'cands' },
+    h('span', { class: 'badge ai' }, by ? t('h.title.candidates', { agent: authorName(by) }) : t('h.title.candidatesAny')),
+    list.map((c) => button(c, () => choose(c), 'cand', { title: t('h.title.use'), disabled: !editable() })),
+    button('×', () => update((d) => { d.titleCandidates = []; delete d.filledBy.titleCandidates }, true), 'icon', { title: t('h.title.clear'), 'aria-label': t('h.title.clear'), disabled: !editable() })
+  )
+}
+
 function header(): HTMLElement {
   const prog = designProgress(hub)
   return h(
@@ -516,7 +542,10 @@ function header(): HTMLElement {
     h(
       'div',
       { class: 'row1' },
-      input('title', hub.title, t('h.titlePlaceholder'), (v) => update((d) => { d.title = v }), { class: 'title', 'aria-label': t('h.titlePlaceholder') }),
+      ui.started
+        ? input('title', hub.title, t('h.titlePlaceholder'), (v) => update((d) => { d.title = v }), { class: 'title', 'aria-label': t('h.titlePlaceholder') })
+        : h('div', { class: 'title appname' }, t('h.title')),
+      ui.started ? aiButton(t('h.title.suggest'), { kind: 'title' }) : null,
       h(
         'div',
         { class: 'agentpick', role: 'group', 'aria-label': t('h.agentPick') },
@@ -525,6 +554,7 @@ function header(): HTMLElement {
       ),
       button(t('lang.toggle'), toggleLang, 'btn small', { title: t('lang.toggleHint'), 'aria-label': t('lang.toggleHint') })
     ),
+    titleCandidates(),
     h(
       'div',
       { class: 'row2' },

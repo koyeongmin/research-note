@@ -154,13 +154,11 @@ function HubCard() {
           {t('p.openHub')}
         </Button>
         {fail ? (
-          <Callout tone="warning" icon="warning" title={fail.reason}>
+          <Callout tone={fail.manual ? 'neutral' : 'warning'} icon={fail.manual ? 'terminal' : 'warning'} title={fail.manual ? t('p.hub.manual.title') : fail.reason}>
             <Stack gap="sm">
               {fail.manual ? (
                 <Stack gap="xs">
-                  <Text size="sm" weight="semibold">
-                    {t('p.hub.manual.title')}
-                  </Text>
+                  <Text size="sm">{fail.reason}</Text>
                   <Text size="sm">{t('p.hub.manual.desc')}</Text>
                   <CodeView language="bash" code={fail.manual} />
                   <Button size="sm" variant="outline" icon="check" onPress={() => openHub(true)} disabled={read(busy)}>

@@ -385,6 +385,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         startWatch(project.root, true)
       } else if (created) {
         await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
+      } else if (project.guessed && !(await orca.storage.get(HUB_KEY(project.workspaceId)))) {
+        // not in this computer's workspace list (a paired server viewed from a PC): Orca can't open
+        // terminals there for a plugin, so go straight to the one-time manual step
+        return { opened: false, reason: t('w.hubRemoteManual'), manual: manualHubCommand(), detail: diagnostics(project, attempts) }
       } else {
         await ensureRemoteHub(project, attempts)
       }
@@ -414,7 +418,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       await withWorkspace(project, 'agent.launch', (workspaceId) => orca.host.call('agent.launch', { workspaceId, agent, prompt }), attempts)
       return { ok: true }
     } catch (e) {
-      return { ok: false, reason: t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) }), detail: diagnostics(project, attempts) }
+      const reason = project.kind === 'remote' && project.guessed
+        ? t('h.ask.remoteManual', { agent: AGENT_NAME[agent] })
+        : t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) })
+      return { ok: false, reason, detail: diagnostics(project, attempts) }
     }
   }
 

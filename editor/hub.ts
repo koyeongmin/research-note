@@ -517,7 +517,7 @@ function fallbackBox(): HTMLElement | null {
   area.value = f.prompt
   return h(
     'div',
-    { class: 'notice error fallback', role: 'status' },
+    { class: 'notice fallback', role: 'status' },
     h('div', { class: 'fhead' }, h('strong', null, f.reason), button(t('h.ask.dismiss'), () => { ui.fallback = null; render() }, 'btn small ghost')),
     h('p', null, t('h.ask.copyTitle', { agent: AGENT_NAME[f.agent] })),
     area,

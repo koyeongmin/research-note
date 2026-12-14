@@ -9,11 +9,13 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
+import { helperPass, resetHelperState } from './helper'
 import { HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
 import { AGENT_NAME, AGENTS, type AgentId } from './prompts'
 import './protocol'
 import * as store from './store'
+import { PLUGIN_VERSION } from './version'
 
 type Project =
   | { kind: 'no-workspace' }
@@ -170,6 +172,11 @@ function isRecordFile(file: string): boolean {
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
 let watched: { root: string; watcher: FSWatcher; recursive: boolean } | null = null
 let debounce: ReturnType<typeof setTimeout> | null = null
+/** Server helper: a watch on each local workspace's .rnote/, and the rescan timer. */
+const helperWatches = new Map<string, FSWatcher>()
+const helperDebounce = new Map<string, ReturnType<typeof setTimeout>>()
+let helperTimer: ReturnType<typeof setInterval> | null = null
+const HELPER_RESCAN_MS = 15000
 
 export default function activate(orca: OrcaWorkerApi): void {
   let selected: string | null = null
@@ -528,6 +535,58 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === LANG_KEY) void refreshStatusBar(lastProject)
   })
 
+  // ---------------------------------------------------------------- server helper
+  // Runs wherever this worker runs; it only matters on an Orca server used from another computer,
+  // where it launches the agents the hub queued in each workspace's .rnote/project.rnote.
+
+  function helperSchedule(root: string, workspaceId: string): void {
+    const prev = helperDebounce.get(root)
+    if (prev) clearTimeout(prev)
+    helperDebounce.set(
+      root,
+      setTimeout(() => {
+        helperDebounce.delete(root)
+        helperPass(root, async (agent, prompt) => void (await orca.host.call('agent.launch', { workspaceId, agent, prompt })), PLUGIN_VERSION)
+          .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
+          .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
+      }, 300)
+    )
+  }
+
+  async function helperScan(): Promise<void> {
+    let rows: ListRow[]
+    try {
+      rows = (await orca.host.call('workspace.list')).workspaces
+    } catch {
+      return
+    }
+    const seen = new Set<string>()
+    for (const w of rows) {
+      if ((w.hostId && w.hostId !== 'local') || !w.path || isWslPath(w.path)) continue
+      seen.add(w.path)
+      if (helperWatches.has(w.path) || !(await store.hasDir(w.path))) continue
+      try {
+        const watcher = watch(join(w.path, store.DIR), (_event, file) => {
+          if (String(file ?? '') === HUB_FILE) helperSchedule(w.path, w.id)
+        })
+        watcher.on('error', (e) => log(`helper watch ${w.path}: ${e.message}`))
+        helperWatches.set(w.path, watcher)
+      } catch (e) {
+        log(`helper cannot watch ${w.path}: ${message(e)}`)
+        continue
+      }
+      helperSchedule(w.path, w.id)
+    }
+    for (const [root, watcher] of helperWatches) {
+      if (seen.has(root)) continue
+      watcher.close()
+      helperWatches.delete(root)
+    }
+  }
+
+  void helperScan()
+  helperTimer = setInterval(() => void helperScan(), HELPER_RESCAN_MS)
+
   orca.events.on('workspace.changed', async () => {
     try {
       await refreshStatusBar(await current())
@@ -538,6 +597,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 export function deactivate(): void {
+  if (helperTimer) clearInterval(helperTimer)
+  helperTimer = null
+  for (const w of helperWatches.values()) w.close()
+  helperWatches.clear()
+  for (const tm of helperDebounce.values()) clearTimeout(tm)
+  helperDebounce.clear()
+  resetHelperState()
   if (debounce) clearTimeout(debounce)
   debounce = null
   watched?.watcher.close()

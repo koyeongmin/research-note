@@ -164,6 +164,9 @@ function HubCard() {
                   <Button size="sm" variant="outline" icon="check" onPress={() => openHub(true)} disabled={read(busy)}>
                     {t('p.hub.manual.open')}
                   </Button>
+                  <Collapsible title={t('p.srv.title')} description={t('p.srv.desc')}>
+                    <CodeView language="bash" code={`orca plugin install ${REPO.replace('https://github.com/', '')}`} />
+                  </Collapsible>
                 </Stack>
               ) : null}
               {fail.detail ? (

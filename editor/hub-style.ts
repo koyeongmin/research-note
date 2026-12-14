@@ -93,6 +93,8 @@ textarea:disabled, input:disabled { opacity: .7; }
 
 .badge { display: inline-flex; align-items: center; height: 18px; line-height: 1; font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--muted); color: var(--muted-fg); white-space: nowrap; }
 .badge.ai { background: var(--ai-bg); color: var(--ai); }
+.badge.ok { background: var(--ok-bg); color: var(--ok); }
+.top .row2 > .badge { margin-bottom: 9px; }
 
 .addrow { display: flex; gap: 6px; margin-bottom: 10px; }
 .ideas { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }

@@ -48,6 +48,31 @@ palette.
   `.rnote/project.rnote` directly and the screen follows; items an agent wrote are marked "by Claude".
 - Edits on the screen are saved with **Ctrl+S (⌘S)**. The file is readable JSON, so it is fine to keep in git.
 
+## Using it on a server (Orca on a server, used from a PC)
+
+When Orca runs on a GPU server and you connect from your PC's Orca, the PC's plugin can't create files or start
+Claude/Codex in the server's projects (an Orca limit). So:
+
+1. **PC**: install as usual under Settings → Plugins. The PC plugin draws the screens (Research Note, dashboard, panel).
+2. **Server (optional, recommended)**: run once in a server terminal, then approve with the `--approve` command it prints.
+
+   ```bash
+   orca plugin install koyeongmin/research-note
+   ```
+
+   On the server the plugin acts as a **server helper**: it watches each project's `.rnote/project.rnote`, and when a
+   request queued from an AI button on the PC is saved (Ctrl+S, or Auto save in Orca settings) it starts Claude/Codex on
+   the server. Its terminal shows on the PC too. Once connected, Research Note shows "Server helper connected" at the top.
+3. **Once per project**: opening Research Note shows a one-line command; run it in a terminal of that project, then
+   press "Open after creating".
+
+Everything works without the helper too: AI requests come as text to copy into a Claude/Codex terminal. When updating,
+update both the PC and the server (server: `orca plugin update`); mismatched versions keep working.
+
+Security: a request in the file only runs if it was **made in the last 10 minutes** and carries the helper's
+**single-use nonce**, so requests pulled in through git, or old ones, never run. Agents run in ordinary Orca terminals
+with your usual permission settings.
+
 ## Start recording in a project
 
 - **A project on this computer**: press **Start recording** in the panel.

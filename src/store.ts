@@ -3,7 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
-import { HUB_FILE, hubTemplate } from './hub'
+import { encodeHub, HUB_FILE, hubTemplate, normalizeHub, type Hub } from './hub'
 import type { Lang } from './i18n'
 import {
   detailOf,
@@ -242,4 +242,25 @@ export async function updateVersion(
   if (patch.result !== undefined) record.result = patch.result
   record.updatedAt = nowIso()
   await writeAtomic(file, `${JSON.stringify(record, null, 2)}\n`)
+}
+
+/** The project's hub, or null when the file is missing or not valid JSON (then it is left alone). */
+export async function readHub(root: string): Promise<Hub | null> {
+  try {
+    return normalizeHub(JSON.parse(await fs.readFile(paths(root).hub, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
+/** Read-modify-write of the hub file, written atomically; false when it can't be read. */
+export async function updateHub(root: string, change: (hub: Hub) => void): Promise<boolean> {
+  const hub = await readHub(root)
+  if (!hub) return false
+  change(hub)
+  const file = paths(root).hub
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  await fs.writeFile(tmp, encodeHub(hub))
+  await fs.rename(tmp, file)
+  return true
 }

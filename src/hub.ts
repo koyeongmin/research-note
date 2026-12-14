@@ -41,6 +41,32 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
 
 export type Design = Record<DesignField, string> & { ideas: Idea[]; references: Reference[] }
 
+/**
+ * The server helper: the same plugin installed on the Orca server that holds the project. A PC
+ * client's plugin can't start agents there, so the hub queues a request in this file and the
+ * helper (watching the file on the server) launches the agent and marks the request.
+ */
+export const HELPER_PROTOCOL = 1
+/** A queued request runs only if made this recently (an old one pulled in by git never runs). */
+export const REQUEST_MAX_AGE_MS = 10 * 60 * 1000
+export const REQUEST_MAX_SKEW_MS = 2 * 60 * 1000
+
+export const REQUEST_STATUSES = ['pending', 'sent', 'failed', 'expired'] as const
+export type RequestStatus = (typeof REQUEST_STATUSES)[number]
+export type AgentRequest = {
+  id: string
+  agent: string
+  /** Emptied once the helper has handled it, to keep the file small. */
+  prompt: string
+  status: RequestStatus
+  createdAt: string
+  /** Must equal the helper's current nonce (which changes after every use). */
+  nonce: string
+  handledAt: string
+  error: string
+}
+export type HelperInfo = { protocol: number; version: string; nonce: string; seenAt: string }
+
 export type Hub = {
   schema: typeof HUB_SCHEMA
   title: string
@@ -48,6 +74,10 @@ export type Hub = {
   design: Design
   /** Which agent last wrote a field (`design.question` → 'claude'); cleared when a person edits it. */
   filledBy: Record<string, string>
+  /** Agent requests queued for the server helper. */
+  requests: AgentRequest[]
+  /** Written by the server helper when it watches this file; null when none has. */
+  helper: HelperInfo | null
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -75,6 +105,20 @@ function normRef(v: unknown, i: number): Reference | null {
   return { id: str(o.id) || `r-${i}`, title, url, note: str(o.note ?? o.summary), author: str(o.author) || 'me' }
 }
 
+function normRequest(v: unknown, i: number): AgentRequest | null {
+  const o = obj(v)
+  if (!str(o.agent)) return null
+  const status = REQUEST_STATUSES.includes(o.status as RequestStatus) ? (o.status as RequestStatus) : 'pending'
+  return { id: str(o.id) || `q-${i}`, agent: str(o.agent), prompt: str(o.prompt), status, createdAt: str(o.createdAt), nonce: str(o.nonce), handledAt: str(o.handledAt), error: str(o.error) }
+}
+
+function normHelper(v: unknown): HelperInfo | null {
+  const o = obj(v)
+  const protocol = typeof o.protocol === 'number' ? o.protocol : 0
+  if (!protocol) return null
+  return { protocol, version: str(o.version), nonce: str(o.nonce), seenAt: str(o.seenAt) }
+}
+
 function uniqueIds<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>()
   return items.map((it, i) => {
@@ -87,7 +131,7 @@ function uniqueIds<T extends { id: string }>(items: T[]): T[] {
 
 export function emptyHub(createdAt = new Date().toISOString()): Hub {
   const design = Object.fromEntries(DESIGN_FIELDS.map((f) => [f, ''])) as Record<DesignField, string>
-  return { schema: HUB_SCHEMA, title: '', createdAt, design: { ...design, ideas: [], references: [] }, filledBy: {}, extra: {} }
+  return { schema: HUB_SCHEMA, title: '', createdAt, design: { ...design, ideas: [], references: [] }, filledBy: {}, requests: [], helper: null, extra: {} }
 }
 
 /** Any JSON (or text) to a complete Hub; never throws. */
@@ -108,7 +152,9 @@ export function normalizeHub(input: unknown): Hub {
   hub.design.ideas = uniqueIds((Array.isArray(d.ideas) ? d.ideas : []).map(normIdea).filter((x): x is Idea => !!x))
   hub.design.references = uniqueIds((Array.isArray(d.references) ? d.references : []).map(normRef).filter((x): x is Reference => !!x))
   for (const [k, v] of Object.entries(obj(o.filledBy))) if (typeof v === 'string' && v) hub.filledBy[k] = v
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'createdAt', 'design', 'filledBy'].includes(k)) hub.extra[k] = v
+  hub.requests = uniqueIds((Array.isArray(o.requests) ? o.requests : []).map(normRequest).filter((x): x is AgentRequest => !!x))
+  hub.helper = normHelper(o.helper)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'createdAt', 'design', 'filledBy', 'requests', 'helper'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -120,7 +166,10 @@ export function normalizeHub(input: unknown): Hub {
 export function encodeHub(hub: Hub): string {
   const { __design, ...extra } = hub.extra as Record<string, unknown>
   const design: Record<string, unknown> = { ...hub.design, ...(obj(__design)) }
-  return `${JSON.stringify({ schema: HUB_SCHEMA, title: hub.title, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...extra }, null, 2)}\n`
+  const tail: Record<string, unknown> = {}
+  if (hub.requests.length) tail.requests = hub.requests
+  if (hub.helper) tail.helper = hub.helper
+  return `${JSON.stringify({ schema: HUB_SCHEMA, title: hub.title, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra }, null, 2)}\n`
 }
 
 /** The tiny file the worker creates; the editor fills in the rest on first edit. */
@@ -197,6 +246,25 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     createdAt: mine.createdAt || outside.createdAt,
     design,
     filledBy: pickObj(base.filledBy, outside.filledBy, mine.filledBy) as Record<string, string>,
+    requests: mergeList(base.requests, outside.requests, mine.requests),
+    helper: pick(base.helper, outside.helper, mine.helper),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }
+
+// ------------------------------------------------------------------ server helper
+
+/** Whether the helper may run this request now; anything else is expired, never run. */
+export function requestRunnable(r: AgentRequest, helperNonce: string, now = Date.now()): boolean {
+  if (r.status !== 'pending' || !r.prompt.trim() || !helperNonce || r.nonce !== helperNonce) return false
+  const at = Date.parse(r.createdAt)
+  if (!Number.isFinite(at)) return false
+  return at <= now + REQUEST_MAX_SKEW_MS && now - at <= REQUEST_MAX_AGE_MS
+}
+
+export function newNonce(): string {
+  return Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join('')
+}
+
+/** Keep the last few handled requests (prompts dropped) so the file stays small. */
+export const KEEP_REQUESTS = 20

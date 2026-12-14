@@ -1,0 +1,76 @@
+// The server helper. When Orca runs on a server and you use it from a PC, the PC's plugin can't
+// start agents in the server's workspaces. The same plugin installed on the server's Orca can: it
+// watches each workspace's .rnote/project.rnote, and when the hub (on the PC) has queued a request
+// and the file is saved, it launches Claude Code / Codex there and marks the request.
+//
+// A request in a file can come from anyone who can write that file (a git pull, a collaborator),
+// so the helper only runs requests that are fresh (made in the last few minutes) and carry its
+// current nonce, which changes after every use. The agent runs in an ordinary Orca terminal, with
+// the person's own permission settings, where its work is visible.
+import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type Hub } from './hub'
+import { AGENTS, type AgentId } from './prompts'
+import * as store from './store'
+
+export type Launch = (agent: AgentId, prompt: string) => Promise<void>
+
+/** Requests launched (or being launched) by this worker; never run twice. */
+const handled = new Set<string>()
+
+export function resetHelperState(): void {
+  handled.clear()
+}
+
+function trimHandled(hub: Hub): void {
+  const pending = hub.requests.filter((r) => r.status === 'pending')
+  const done = hub.requests.filter((r) => r.status !== 'pending').slice(-KEEP_REQUESTS)
+  hub.requests = [...done, ...pending]
+}
+
+/**
+ * One pass over one project's hub: launch what may run, expire what may not, and keep the helper
+ * stamp (protocol, version, nonce) current. Writes the file only when something changed.
+ */
+export async function helperPass(root: string, launch: Launch, version: string, now = () => Date.now()): Promise<{ launched: number; wrote: boolean }> {
+  const hub = await store.readHub(root)
+  if (!hub) return { launched: 0, wrote: false }
+  const nonce = hub.helper?.nonce ?? ''
+  const pending = hub.requests.filter((r) => r.status === 'pending' && !handled.has(r.id))
+  const stale = !hub.helper || hub.helper.protocol !== HELPER_PROTOCOL || hub.helper.version !== version || !hub.helper.nonce
+  if (!pending.length && !stale) return { launched: 0, wrote: false }
+
+  const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string }>()
+  for (const r of pending) {
+    handled.add(r.id)
+    if (!AGENTS.includes(r.agent as AgentId) || !requestRunnable(r, nonce, now())) {
+      outcomes.set(r.id, { status: 'expired', error: '' })
+      continue
+    }
+    try {
+      await launch(r.agent as AgentId, r.prompt)
+      outcomes.set(r.id, { status: 'sent', error: '' })
+    } catch (e) {
+      outcomes.set(r.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+  const used = [...outcomes.values()].some((o) => o.status === 'sent' || o.status === 'failed')
+  const at = new Date(now()).toISOString()
+  const wrote = await store.updateHub(root, (h) => {
+    for (const r of h.requests) {
+      const o = outcomes.get(r.id)
+      if (!o || r.status !== 'pending') continue
+      r.status = o.status
+      r.error = o.error
+      r.handledAt = at
+      r.prompt = ''
+    }
+    trimHandled(h)
+    h.helper = {
+      protocol: HELPER_PROTOCOL,
+      version,
+      // a nonce is single-use: once a request ran with it, a copy of the file can't replay it
+      nonce: used || !h.helper?.nonce ? newNonce() : h.helper.nonce,
+      seenAt: at
+    }
+  })
+  return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }
+}

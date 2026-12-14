@@ -21,7 +21,8 @@ const PATH = `.rnote/${HUB_FILE}`
 const SNAPSHOT_MAX = 8000
 
 function snapshot(hub: Hub): string {
-  const text = encodeHub(hub)
+  // the helper's bookkeeping (queued requests, nonce) is not the agent's business
+  const text = encodeHub({ ...hub, requests: [], helper: null })
   return text.length > SNAPSHOT_MAX ? `${text.slice(0, SNAPSHOT_MAX)}\n…(truncated; read ${PATH} for the rest)` : text
 }
 

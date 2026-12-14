@@ -5,6 +5,7 @@
 import '../src/protocol'
 import {
   DESIGN_SECTIONS,
+  HELPER_PROTOCOL,
   designProgress,
   emptyHub,
   encodeHub,
@@ -56,7 +57,9 @@ const ui = {
   agent: 'claude' as AgentId,
   notice: null as null | { tone: 'info' | 'error'; text: string },
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
-  fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean },
+  fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
+  /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
+  queued: new Map<string, { agent: AgentId; prompt: string }>(),
   /** An agent was asked and nothing arrived since: the next outside write is announced. */
   waiting: false,
   project: null as ProjectState | null,
@@ -91,19 +94,60 @@ function merge(base: Doc, outside: Doc, mine: Doc): Doc {
   return { ok: true, hub: mergeHub(base.hub, outside.hub, mine.hub) }
 }
 
+/** A server helper (the plugin on the Orca server) stamped this file and can take requests. */
+function helperReady(): boolean {
+  return !!hub.helper && hub.helper.protocol === HELPER_PROTOCOL && !!hub.helper.nonce
+}
+
+/** Announces what the helper did with the requests this screen queued. */
+function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
+  let told = false
+  for (const r of after.requests) {
+    const mine = ui.queued.get(r.id)
+    const was = before.requests.find((x) => x.id === r.id)
+    if (!mine || r.status === 'pending' || was?.status === r.status) continue
+    const name = AGENT_NAME[mine.agent]
+    if (r.status === 'sent') ui.notice = { tone: 'info', text: t('h.ask.helperSent', { agent: name }) }
+    else ui.fallback = { agent: mine.agent, prompt: mine.prompt, reason: r.status === 'failed' ? t('h.ask.helperFailed', { agent: name, error: r.error }) : t('h.ask.expired') }
+    ui.queued.delete(r.id)
+    told = true
+  }
+  return told
+}
+
 function applyDoc(doc: Doc, outside: boolean): void {
   if (!doc.ok) {
     ui.status = 'bad'
     ui.badError = doc.error
   } else {
     ui.status = 'ok'
+    const before = hub
     hub = doc.hub
-    if (outside && ui.waiting) {
+    const told = outside && noticeHelperOutcomes(before, hub)
+    if (outside && ui.waiting && !told && !ui.queued.size) {
       ui.notice = { tone: 'info', text: t('h.ask.arrived') }
       ui.waiting = false
     }
   }
   render()
+}
+
+const STALE_AFTER_MS = 45000
+
+/** Queues a request for the server helper; it runs once the file is saved. */
+function queueRequest(agent: AgentId, prompt: string): void {
+  const id = newId('q')
+  update((d) => {
+    d.requests.push({ id, agent, prompt, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '' })
+  })
+  ui.queued.set(id, { agent, prompt })
+  ui.notice = { tone: 'info', text: t('h.ask.queued', { agent: AGENT_NAME[agent] }) }
+  setTimeout(() => {
+    const r = hub.requests.find((x) => x.id === id)
+    if (!r || r.status !== 'pending' || !ui.queued.has(id)) return
+    ui.fallback = { agent, prompt, reason: t('h.ask.stale') }
+    render()
+  }, STALE_AFTER_MS)
 }
 
 /** Changes the hub and schedules the write; re-renders only when asked (typing must keep focus). */
@@ -131,7 +175,8 @@ async function ask(task: Task): Promise<void> {
   try {
     const r = await orca.plugin.request('agent.ask', { agent, prompt })
     if (r.ok) ui.notice = { tone: 'info', text: t('h.ask.sent', { agent: name }) }
-    else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), ...(r.detail ? { detail: r.detail } : {}) }
+    else if (helperReady()) queueRequest(agent, prompt)
+    else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
     // either way the agent's write (launched here or pasted by hand) is announced when it lands
     ui.waiting = true
   } catch (e) {
@@ -489,6 +534,7 @@ function header(): HTMLElement {
         )
       ),
       h('span', { class: 'grow' }),
+      helperReady() ? h('span', { class: 'badge ok', title: t('h.helper.connectedTip', { version: hub.helper?.version ?? '' }) }, t('h.helper.connected')) : null,
       h('span', { class: 'muted small' }, t('h.progress', prog), ' · ', t('h.saveHint'))
     )
   )
@@ -520,6 +566,7 @@ function fallbackBox(): HTMLElement | null {
     { class: 'notice fallback', role: 'status' },
     h('div', { class: 'fhead' }, h('strong', null, f.reason), button(t('h.ask.dismiss'), () => { ui.fallback = null; render() }, 'btn small ghost')),
     h('p', null, t('h.ask.copyTitle', { agent: AGENT_NAME[f.agent] })),
+    f.helperHint ? h('p', { class: 'muted small' }, t('h.helper.hint')) : null,
     area,
     h(
       'div',
@@ -551,7 +598,15 @@ function body(): HTMLElement {
   return soonStage(ui.stage === 'analysis' ? 'h.soon.analysis' : 'h.soon.paper')
 }
 
+let composing = false
+let renderDeferred = false
+
 function render(): void {
+  // rebuilding the DOM mid-composition (Korean, Japanese input) would break the syllable being typed
+  if (composing) {
+    renderDeferred = true
+    return
+  }
   // keep focus, caret and scroll across the rebuild
   const active = document.activeElement as (HTMLInputElement | HTMLTextAreaElement | null)
   const focusKey = active?.dataset?.focus
@@ -575,6 +630,14 @@ function render(): void {
 async function boot(): Promise<void> {
   document.head.appendChild(h('style', null, hubCss))
   document.body.appendChild(app)
+  document.addEventListener('compositionstart', () => { composing = true })
+  document.addEventListener('compositionend', () => {
+    composing = false
+    if (renderDeferred) {
+      renderDeferred = false
+      render()
+    }
+  })
   try {
     applyLang(await orca.storage.get(LANG_KEY))
     const stored = await orca.storage.get(AGENT_KEY)

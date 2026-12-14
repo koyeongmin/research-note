@@ -1,1 +1,28 @@
-{"schema":"rnote.project/1","createdAt":"2026-12-14T05:23:58.711Z"}
+{
+  "schema": "rnote.project/1",
+  "title": "",
+  "createdAt": "2026-12-14T05:23:58.711Z",
+  "design": {
+    "question": "",
+    "goal": "",
+    "success": "",
+    "background": "",
+    "hypothesis": "",
+    "variables": "",
+    "baseline": "",
+    "metrics": "",
+    "data": "",
+    "plan": "",
+    "resources": "",
+    "risks": "",
+    "ideas": [],
+    "references": []
+  },
+  "filledBy": {},
+  "helper": {
+    "protocol": 1,
+    "version": "0.4.0",
+    "nonce": "bkjd8au3aecobxtnncvq4vod",
+    "seenAt": "2026-12-14T06:03:15.549Z"
+  }
+}

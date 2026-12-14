@@ -257,7 +257,7 @@ test('when no terminal can be opened remotely, the hub offers a manual command a
   await worker.deactivate()
 })
 
-test('a server workspace this PC does not list goes straight to the manual step', async () => {
+test('a server workspace this PC does not list opens the hub and keeps the one-time command as a hint', async () => {
   const host = mockHost({
     storage: { lang: 'ko' },
     results: {
@@ -270,13 +270,17 @@ test('a server workspace this PC does not list goes straight to the manual step'
     }
   })
   const worker = await mountWorker(main, { host })
+  // the file may already be there (made from another computer): open it, with the command as a hint
   const r = await worker.request('hub.open', {})
-  assert.equal(r.opened, false)
-  assert.ok(r.reason?.includes('서버 프로젝트'))
-  assert.ok(r.manual)
+  assert.equal(r.opened, true)
+  assert.ok(r.reason?.includes('서버에 있는 연구노트'))
+  assert.ok(r.manual?.includes('[ -e .rnote/project.rnote ]'))
   assert.equal(host.callsOf('terminal.create').length, 0)
+  assert.equal(host.callsOf('editor.open').length, 1)
+  // once the hub shows a real file, the hint is gone
+  assert.deepEqual(await worker.request('hub.seen'), { ok: true })
+  assert.deepEqual(await worker.request('hub.open', {}), { opened: true })
   assert.deepEqual(await worker.request('hub.open', { created: true }), { opened: true })
-  assert.deepEqual(await worker.request('hub.open', {}), { opened: true }) // remembered after that
   const ask = await worker.request('agent.ask', { agent: 'claude', prompt: 'p' })
   assert.equal(ask.reason, '서버 프로젝트라 이 PC에서 Claude를 직접 실행할 수 없어요.')
   await worker.deactivate()

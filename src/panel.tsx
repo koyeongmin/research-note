@@ -133,12 +133,13 @@ const openDashboard = (id?: string | null) =>
   })
 
 /** The last failed hub open: the reason, a command to create the file by hand, diagnostics. */
-const hubFail = atom<{ reason: string; manual?: string; detail?: string } | null>(null)
+const hubFail = atom<{ reason: string; manual?: string; detail?: string; opened?: boolean } | null>(null)
 
 const openHub = (created = false) =>
   runBusy(async () => {
     const r = await plugin.request('hub.open', { created })
-    if (r.opened) set(hubFail, null)
+    // opened on a server project this PC can't check: keep the one-time command as a soft hint
+    if (r.opened) set(hubFail, r.manual ? { reason: r.reason ?? '', manual: r.manual, opened: true } : null)
     else set(hubFail, { reason: r.reason ?? t('p.openFailed'), ...(r.manual ? { manual: r.manual } : {}), ...(r.detail ? { detail: r.detail } : {}) })
   })
 
@@ -154,12 +155,12 @@ function HubCard() {
           {t('p.openHub')}
         </Button>
         {fail ? (
-          <Callout tone={fail.manual ? 'neutral' : 'warning'} icon={fail.manual ? 'terminal' : 'warning'} title={fail.manual ? t('p.hub.manual.title') : fail.reason}>
+          <Callout tone={fail.manual ? 'neutral' : 'warning'} icon={fail.manual ? 'terminal' : 'warning'} title={fail.opened ? t('p.hub.maybe.title') : fail.manual ? t('p.hub.manual.title') : fail.reason}>
             <Stack gap="sm">
               {fail.manual ? (
                 <Stack gap="xs">
                   <Text size="sm">{fail.reason}</Text>
-                  <Text size="sm">{t('p.hub.manual.desc')}</Text>
+                  <Text size="sm">{t(fail.opened ? 'p.hub.maybe.desc' : 'p.hub.manual.desc')}</Text>
                   <CodeView language="bash" code={fail.manual} />
                   <Button size="sm" variant="outline" icon="check" onPress={() => openHub(true)} disabled={read(busy)}>
                     {t('p.hub.manual.open')}

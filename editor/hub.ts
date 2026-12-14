@@ -92,11 +92,22 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // ------------------------------------------------------------------ document
 
+/** A real (non-empty) project file was read; the worker hears it once (`hub.seen`). */
+let sawFile = false
+let seenSent = false
+function reportSeen(): void {
+  if (!sawFile || seenSent) return
+  seenSent = true
+  orca.plugin.request('hub.seen').catch(() => { seenSent = false })
+}
+
 function decode(content: { kind: string; text?: string }): Doc {
   const text = content.kind === 'text' ? content.text ?? '' : ''
   if (!text.trim()) return { ok: true, hub: emptyHub() }
   try {
-    return { ok: true, hub: normalizeHub(JSON.parse(text)) }
+    const doc: Doc = { ok: true, hub: normalizeHub(JSON.parse(text)) }
+    sawFile = true
+    return doc
   } catch (e) {
     return { ok: false, error: message(e) }
   }
@@ -879,7 +890,8 @@ async function boot(): Promise<void> {
   session = s
   ui.readOnly = s.readOnly
   applyDoc(s.value, false)
-  s.onReplace((doc) => applyDoc(doc, true))
+  reportSeen()
+  s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })
 }
 
 void boot()

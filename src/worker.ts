@@ -442,8 +442,17 @@ export default function activate(orca: OrcaWorkerApi): void {
         await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
       } else if (project.guessed && !(await orca.storage.get(HUB_KEY(project.workspaceId)))) {
         // not in this computer's workspace list (a paired server viewed from a PC): Orca can't open
-        // terminals there for a plugin, so go straight to the one-time manual step
-        return { opened: false, reason: t('w.hubRemoteManual'), manual: manualHubCommand(), detail: diagnostics(project, attempts) }
+        // terminals there for a plugin, so this PC can't tell whether the file exists. It usually
+        // does (made from another computer, or the server itself), so open it anyway and keep the
+        // one-time command beside it in case the project has none yet. The hub reports back once
+        // it shows a real file (`hub.seen`), and the hint goes away.
+        try {
+          await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }), attempts)
+        } catch (e) {
+          log(`editor.open: ${message(e)}`)
+          return { opened: false, reason: t('w.hubRemoteManual'), manual: manualHubCommand(), detail: diagnostics(project, attempts) }
+        }
+        return { opened: true, reason: t('w.hubRemoteMaybe'), manual: manualHubCommand() }
       } else {
         await ensureRemoteHub(project, attempts)
       }
@@ -518,6 +527,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('diag.dump', async () => ({ text: await dumpDiagnostics() }))
 
   orca.panels.handle('hub.open', async (input) => openHub(!!input.created))
+  // the hub editor loaded a real file: remember it exists so a server project skips the hint
+  orca.panels.handle('hub.seen', async () => {
+    const project = await current()
+    if (project.kind === 'remote') await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
+    return { ok: true }
+  })
 
   orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }))
   orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))

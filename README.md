@@ -72,8 +72,10 @@ Claude/Codex in the server's projects (an Orca limit). So:
    On the server the plugin acts as a **server helper**: it watches each project's `.rnote/project.rnote`, and when a
    request queued from an AI button on the PC is saved (Ctrl+S, or Auto save in Orca settings) it starts Claude/Codex on
    the server. Its terminal shows on the PC too. Once connected, Research Note shows "Server helper connected" at the top.
-3. **Once per project**: opening Research Note shows a one-line command; run it in a terminal of that project, then
-   press "Open after creating".
+3. **Once per new project**: if Research Note opens empty or missing, run the one-line command the panel shows in a
+   terminal of that project, then press "Open after creating". A project that already has a note opens straight away
+   from any other computer (a laptop, a home PC): it lives in `.rnote/project.rnote` on the server, so you carry on
+   where you left off. The command never overwrites an existing file.
 
 Everything works without the helper too: AI requests come as text to copy into a Claude/Codex terminal. When updating,
 update both the PC and the server (server: `orca plugin update`); mismatched versions keep working.

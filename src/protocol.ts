@@ -14,6 +14,8 @@ declare module 'orca' {
       input: { created?: boolean }
       output: { opened: boolean; reason?: string; manual?: string; detail?: string }
     }
+    /** The hub editor showed a real (non-empty) project.rnote, so the file exists in this workspace. */
+    'hub.seen': { output: { ok: boolean } }
     /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
     'agent.ask': { input: { agent: AgentId; prompt: string; model?: string; effort?: string }; output: { ok: boolean; reason?: string; detail?: string } }
     /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */

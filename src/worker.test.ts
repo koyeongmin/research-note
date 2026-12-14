@@ -281,3 +281,16 @@ test('a server workspace this PC does not list goes straight to the manual step'
   assert.equal(ask.reason, '서버 프로젝트라 이 PC에서 Claude를 직접 실행할 수 없어요.')
   await worker.deactivate()
 })
+
+test('diagnostics list what Orca reports, with hosts counted', async () => {
+  const root = await makeProject()
+  const host = hostFor(root, { hostId: 'runtime:gpu' })
+  const worker = await mountWorker(main, { host })
+  const { text } = await worker.request('diag.dump')
+  const d = JSON.parse(text)
+  assert.equal(d.context.workspaceId, 'ctx-1')
+  assert.equal(d.matched, 'list-1')
+  assert.deepEqual(d.workspaces.byHost, { local: 1, 'runtime:gpu': 1 })
+  assert.equal(d.workspaces.rows.length, 2)
+  await worker.deactivate()
+})

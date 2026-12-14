@@ -179,6 +179,27 @@ function HubCard() {
   )
 }
 
+const diagText = atom<string | null>(null)
+
+const collectDiagnostics = () =>
+  runBusy(async () => {
+    set(diagText, (await plugin.request('diag.dump')).text)
+  })
+
+function Diagnostics() {
+  const text = read(diagText)
+  return (
+    <Collapsible title={t('p.diag.full')} description={t('p.diag.fullDesc')}>
+      <Stack gap="sm">
+        <Button size="sm" variant="outline" icon="info" onPress={collectDiagnostics} disabled={read(busy)}>
+          {t('p.diag.make')}
+        </Button>
+        {text ? <CodeView language="json" code={text} /> : null}
+      </Stack>
+    </Collapsible>
+  )
+}
+
 /** Flips KO <-> EN; the worker and an open dashboard hear the storage change and follow. */
 function toggleLang(): void {
   set(langChoice, currentLang() === 'ko' ? 'en' : 'ko')
@@ -466,6 +487,7 @@ export default function Panel() {
           {s.initialized ? <Timeline s={s} /> : <Setup s={s} />}
         </Stack>
       ) : null}
+      {s !== null ? <Diagnostics /> : null}
     </Stack>
   )
 }

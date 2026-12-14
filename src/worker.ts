@@ -425,7 +425,42 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /** Everything this computer's Orca tells the plugin about workspaces and projects, for support. */
+  async function dumpDiagnostics(): Promise<string> {
+    const safe = async <T>(f: () => Promise<T>): Promise<T | { error: string }> => {
+      try {
+        return await f()
+      } catch (e) {
+        return { error: message(e) }
+      }
+    }
+    const context = await safe(() => orca.host.call('workspace.readContext'))
+    const list = await safe(() => orca.host.call('workspace.list'))
+    const projects = orca.host.has('project.list') ? await safe(() => orca.host.call('project.list')) : { error: 'project.list unavailable' }
+    const rows = 'workspaces' in list ? list.workspaces : []
+    const byHost: Record<string, number> = {}
+    for (const w of rows) byHost[w.hostId ?? 'null'] = (byHost[w.hostId ?? 'null'] ?? 0) + 1
+    const ctx = context && !('error' in context) ? context : null
+    return JSON.stringify(
+      {
+        api: orca.api,
+        context: ctx ? { workspaceId: ctx.workspaceId ?? null, displayName: ctx.displayName, branch: ctx.branch, terminals: ctx.terminals.length } : context,
+        matched: ctx ? matchWorkspace(ctx, rows)?.id ?? null : null,
+        workspaces: 'workspaces' in list
+          ? { count: rows.length, truncated: list.truncated, byHost, rows: rows.slice(0, 80).map((w) => ({ id: w.id, name: w.name, branch: w.branch, hostId: w.hostId, path: w.path, projectId: w.projectId ?? null })) }
+          : list,
+        projects: 'projects' in projects
+          ? { count: projects.projects.length, truncated: projects.truncated, rows: projects.projects.slice(0, 80).map((p) => ({ id: p.id, name: p.name, kind: p.kind, hostId: p.hostId, path: p.path })) }
+          : projects
+      },
+      null,
+      1
+    )
+  }
+
   orca.panels.handle('project.state', async () => stateOf(await current()))
+
+  orca.panels.handle('diag.dump', async () => ({ text: await dumpDiagnostics() }))
 
   orca.panels.handle('hub.open', async (input) => openHub(!!input.created))
 

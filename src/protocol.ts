@@ -15,6 +15,8 @@ declare module 'orca' {
     }
     /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
     'agent.ask': { input: { agent: AgentId; prompt: string }; output: { ok: boolean; reason?: string; detail?: string } }
+    /** What this computer's Orca reports about workspaces and projects, for support. */
+    'diag.dump': { output: { text: string } }
     /** The focused workspace's project and its version summaries. */
     'project.state': { output: ProjectState }
     /** Creates .rnote/ (helper, agent guide, dashboard bundle) and optionally the CLAUDE.md / AGENTS.md rules. Local workspaces only. */

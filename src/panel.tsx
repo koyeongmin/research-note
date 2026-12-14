@@ -132,22 +132,50 @@ const openDashboard = (id?: string | null) =>
     if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
   })
 
-const openHub = () =>
+/** The last failed hub open: the reason, a command to create the file by hand, diagnostics. */
+const hubFail = atom<{ reason: string; manual?: string; detail?: string } | null>(null)
+
+const openHub = (created = false) =>
   runBusy(async () => {
-    const r = await plugin.request('hub.open')
-    if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
+    const r = await plugin.request('hub.open', { created })
+    if (r.opened) set(hubFail, null)
+    else set(hubFail, { reason: r.reason ?? t('p.openFailed'), ...(r.manual ? { manual: r.manual } : {}), ...(r.detail ? { detail: r.detail } : {}) })
   })
 
 function HubCard() {
+  const fail = read(hubFail)
   return (
     <Card>
       <Stack gap="sm">
         <Text size="sm" muted>
           {t('p.openHub.desc')}
         </Text>
-        <Button icon="book" onPress={openHub} disabled={read(busy)}>
+        <Button icon="book" onPress={() => openHub()} disabled={read(busy)}>
           {t('p.openHub')}
         </Button>
+        {fail ? (
+          <Callout tone="warning" icon="warning" title={fail.reason}>
+            <Stack gap="sm">
+              {fail.manual ? (
+                <Stack gap="xs">
+                  <Text size="sm" weight="semibold">
+                    {t('p.hub.manual.title')}
+                  </Text>
+                  <Text size="sm">{t('p.hub.manual.desc')}</Text>
+                  <CodeView language="bash" code={fail.manual} />
+                  <Button size="sm" variant="outline" icon="check" onPress={() => openHub(true)} disabled={read(busy)}>
+                    {t('p.hub.manual.open')}
+                  </Button>
+                </Stack>
+              ) : null}
+              {fail.detail ? (
+                <Collapsible title={t('p.diag.title')} description={t('p.diag.desc')}>
+                  <CodeView language="json" code={fail.detail} />
+                </Collapsible>
+              ) : null}
+            </Stack>
+          </Callout>
+        ) : null}
       </Stack>
     </Card>
   )

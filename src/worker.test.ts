@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { parseBundle, summarize } from './derive'
 import { makeProject, version } from './fixtures'
 import * as main from './worker'
@@ -165,7 +165,7 @@ test('opening the hub in a project with nothing creates .rnote/project.rnote and
   const root = await makeProject({ setup: false })
   const host = hostFor(root)
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('hub.open'), { opened: true })
+  assert.deepEqual(await worker.request('hub.open', {}), { opened: true })
   const text = await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8')
   assert.equal(JSON.parse(text).schema, 'rnote.project/1')
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
@@ -174,7 +174,7 @@ test('opening the hub in a project with nothing creates .rnote/project.rnote and
   assert.equal(state.kind === 'ok' && state.initialized, false)
   // a second open keeps what is there
   await fs.writeFile(join(root, '.rnote/project.rnote'), '{"schema":"rnote.project/1","title":"kept"}')
-  await worker.request('hub.open')
+  await worker.request('hub.open', {})
   assert.ok((await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8')).includes('kept'))
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
@@ -196,14 +196,14 @@ test('a remote hub is created through a short-lived terminal, once', async () =>
     }
   })
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('hub.open'), { opened: true })
+  assert.deepEqual(await worker.request('hub.open', {}), { opened: true })
   const created = host.callsOf('terminal.create') as { workspaceId: string; command: string }[]
   assert.equal(created.length, 1)
   assert.equal(created[0].workspaceId, 'list-1')
   assert.ok(created[0].command.includes('.rnote/project.rnote'))
   assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-1' }])
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
-  await worker.request('hub.open')
+  await worker.request('hub.open', {})
   assert.equal(host.callsOf('terminal.create').length, 1) // remembered
   void root
   await worker.deactivate()
@@ -225,5 +225,34 @@ test('asking an agent launches it in the focused workspace with the prompt', asy
   assert.deepEqual(host.callsOf('agent.launch'), [{ workspaceId: 'list-1', agent: 'codex', prompt: 'hello' }])
   const bad = await worker.request('agent.ask', { agent: 'nobody' as 'codex', prompt: 'x' })
   assert.equal(bad.ok, false)
+  await worker.deactivate()
+})
+
+test('when no terminal can be opened remotely, the hub offers a manual command and diagnostics', async () => {
+  const host = mockHost({
+    storage: { lang: 'en' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: '/srv/demo', branch: 'main', hostId: 'runtime:gpu' }], truncated: false },
+      'statusBar.update': { ok: true },
+      'editor.open': { opened: true },
+      'terminal.create': () => { throw hostError('invalid_params', 'no workspace has this id') },
+      'agent.launch': () => { throw hostError('invalid_params', 'no workspace has this id') }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const r = await worker.request('hub.open', {})
+  assert.equal(r.opened, false)
+  assert.ok(r.manual?.includes('.rnote/project.rnote'))
+  const diag = JSON.parse(r.detail ?? '{}')
+  assert.deepEqual(diag.attempts.map((a: { workspaceId: string }) => a.workspaceId), ['list-1', 'ctx-1'])
+  assert.equal(diag.project.hostId, 'runtime:gpu')
+  assert.equal(host.callsOf('editor.open').length, 0) // never opens a missing file
+  // the person ran the command: open without creating
+  assert.deepEqual(await worker.request('hub.open', { created: true }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
+  const ask = await worker.request('agent.ask', { agent: 'claude', prompt: 'p' })
+  assert.equal(ask.ok, false)
+  assert.ok(ask.detail?.includes('agent.launch'))
   await worker.deactivate()
 })

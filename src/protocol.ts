@@ -8,9 +8,13 @@ export {}
 declare module 'orca' {
   interface PluginRequests {
     /** Opens the project's research hub (.rnote/project.rnote), creating the file when missing. */
-    'hub.open': { output: { opened: boolean; reason?: string } }
+    'hub.open': {
+      /** `created`: the person made the file by hand (shown `manual` command), so only open it. */
+      input: { created?: boolean }
+      output: { opened: boolean; reason?: string; manual?: string; detail?: string }
+    }
     /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
-    'agent.ask': { input: { agent: AgentId; prompt: string }; output: { ok: boolean; reason?: string } }
+    'agent.ask': { input: { agent: AgentId; prompt: string }; output: { ok: boolean; reason?: string; detail?: string } }
     /** The focused workspace's project and its version summaries. */
     'project.state': { output: ProjectState }
     /** Creates .rnote/ (helper, agent guide, dashboard bundle) and optionally the CLAUDE.md / AGENTS.md rules. Local workspaces only. */

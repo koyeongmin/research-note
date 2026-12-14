@@ -19,7 +19,7 @@ type Project =
   | { kind: 'no-workspace' }
   | { kind: 'unsupported'; name: string; reason: string; detail?: string }
   /** `contextId` is the id the focused workspace reports, kept to retry calls when it differs from the list's. */
-  | { kind: 'remote'; name: string; workspaceId: string; contextId?: string; guessed?: boolean }
+  | { kind: 'remote'; name: string; workspaceId: string; contextId?: string; guessed?: boolean; hostId?: string | null }
   | { kind: 'ok'; name: string; root: string; workspaceId: string }
 
 type Report = { versions: VersionSummary[]; at: number }
@@ -39,6 +39,11 @@ const HUB_TIMEOUT_MS = 15000
  * It runs in that workspace's own terminal (on the server). The template holds no single quote,
  * and the ready marker is printed in two halves so the echoed command line never matches it.
  */
+/** The same file, for a person to create by hand in a terminal of the project folder. */
+export function manualHubCommand(createdAt = new Date().toISOString()): string {
+  return `mkdir -p ${store.DIR} && [ -e ${HUB_PATH} ] || printf '%s\\n' '${hubTemplate(createdAt)}' > ${HUB_PATH}`
+}
+
 export function hubCommand(createdAt = new Date().toISOString()): string {
   const json = hubTemplate(createdAt)
   if (json.includes("'")) throw new Error('hub template must not contain a single quote')
@@ -97,7 +102,7 @@ export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
     }
   }
   if ((row.hostId && row.hostId !== 'local') || isWslPath(row.path)) {
-    return { kind: 'remote', name: row.name, workspaceId: row.id, contextId: ctx.workspaceId }
+    return { kind: 'remote', name: row.name, workspaceId: row.id, contextId: ctx.workspaceId, hostId: row.hostId }
   }
   return { kind: 'ok', name: row.name, root: row.path, workspaceId: row.id }
 }
@@ -296,23 +301,55 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   }
 
-  /** Calls `fn` with the list's workspace id, then (remote) the focused workspace's own id if that differs. */
-  async function withWorkspace<T>(project: Extract<Project, { kind: 'ok' | 'remote' }>, fn: (workspaceId: string) => Promise<T>): Promise<T> {
-    try {
-      return await fn(project.workspaceId)
-    } catch (first) {
-      const other = project.kind === 'remote' ? project.contextId : undefined
-      if (!other || other === project.workspaceId) throw first
-      log(`retrying with the context id after: ${message(first)}`)
-      return fn(other)
+  type Attempt = { method: string; workspaceId: string; error: string }
+
+  /**
+   * Calls `fn` with each id the focused workspace may go by (the list's, then the context's) until
+   * one works; every failure is kept in `attempts` for the diagnostics shown to the person.
+   */
+  async function withWorkspace<T>(
+    project: Extract<Project, { kind: 'ok' | 'remote' }>,
+    method: string,
+    fn: (workspaceId: string) => Promise<T>,
+    attempts: Attempt[] = []
+  ): Promise<T> {
+    const ids = [...new Set([project.workspaceId, project.kind === 'remote' ? project.contextId : undefined].filter((x): x is string => !!x))]
+    let last: unknown
+    for (const workspaceId of ids) {
+      try {
+        return await fn(workspaceId)
+      } catch (e) {
+        last = e
+        attempts.push({ method, workspaceId, error: message(e) })
+        log(`${method} with ${workspaceId}: ${message(e)}`)
+      }
     }
+    throw last
+  }
+
+  function diagnostics(project: Extract<Project, { kind: 'ok' | 'remote' }>, attempts: Attempt[]): string {
+    return JSON.stringify(
+      {
+        project: project.kind === 'remote'
+          ? { kind: 'remote', name: project.name, listId: project.workspaceId, contextId: project.contextId ?? null, hostId: project.hostId ?? null, guessed: !!project.guessed }
+          : { kind: 'local', name: project.name, listId: project.workspaceId },
+        attempts,
+        host: Object.fromEntries(['terminal.create', 'terminal.read', 'terminal.close', 'agent.launch', 'editor.open'].map((m) => [m, orca.host.has(m)])),
+        granted: orca.grantedCapabilities
+      },
+      null,
+      1
+    )
   }
 
   /** Remote: create .rnote/project.rnote through a short-lived terminal in that workspace. */
-  async function ensureRemoteHub(project: Extract<Project, { kind: 'remote' }>): Promise<void> {
+  async function ensureRemoteHub(project: Extract<Project, { kind: 'remote' }>, attempts: Attempt[]): Promise<void> {
     if (await orca.storage.get(HUB_KEY(project.workspaceId))) return
-    const { terminalId } = await withWorkspace(project, (workspaceId) =>
-      orca.host.call('terminal.create', { workspaceId, title: t('app.name'), command: hubCommand() })
+    const { terminalId } = await withWorkspace(
+      project,
+      'terminal.create',
+      (workspaceId) => orca.host.call('terminal.create', { workspaceId, title: t('app.name'), command: hubCommand() }),
+      attempts
     )
     let lines: string[] = []
     try {
@@ -332,46 +369,58 @@ export default function activate(orca: OrcaWorkerApi): void {
     await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
   }
 
-  /** Opens the project's research hub, creating its file first when the project has none. */
-  async function openHub(): Promise<{ opened: boolean; reason?: string }> {
+  type HubOpen = { opened: boolean; reason?: string; manual?: string; detail?: string }
+
+  /**
+   * Opens the project's research hub, creating its file first when the project has none.
+   * `created`: the person made the file by hand (the manual fallback), so skip creating it.
+   */
+  async function openHub(created = false): Promise<HubOpen> {
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
+    const attempts: Attempt[] = []
     try {
       if (project.kind === 'ok') {
         await store.ensureHub(project.root)
         startWatch(project.root, true)
+      } else if (created) {
+        await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
       } else {
-        await ensureRemoteHub(project)
+        await ensureRemoteHub(project, attempts)
       }
     } catch (e) {
       log(`hub create: ${message(e)}`)
-      return { opened: false, reason: t('w.hubCreateFailed', { error: message(e) }) }
+      return {
+        opened: false,
+        reason: t('w.hubCreateFailed', { error: message(e) }),
+        ...(project.kind === 'remote' ? { manual: manualHubCommand() } : {}),
+        detail: diagnostics(project, attempts)
+      }
     }
     try {
-      await withWorkspace(project, (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }))
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }), attempts)
     } catch (e) {
-      log(`editor.open hub: ${message(e)}`)
-      return { opened: false, reason: message(e) }
+      return { opened: false, reason: message(e), detail: diagnostics(project, attempts) }
     }
     return { opened: true }
   }
 
-  async function askAgent(agent: AgentId, prompt: string): Promise<{ ok: boolean; reason?: string }> {
+  async function askAgent(agent: AgentId, prompt: string): Promise<{ ok: boolean; reason?: string; detail?: string }> {
     if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
+    const attempts: Attempt[] = []
     try {
-      await withWorkspace(project, (workspaceId) => orca.host.call('agent.launch', { workspaceId, agent, prompt }))
+      await withWorkspace(project, 'agent.launch', (workspaceId) => orca.host.call('agent.launch', { workspaceId, agent, prompt }), attempts)
       return { ok: true }
     } catch (e) {
-      log(`agent.launch ${agent}: ${message(e)}`)
-      return { ok: false, reason: t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) }) }
+      return { ok: false, reason: t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) }), detail: diagnostics(project, attempts) }
     }
   }
 
   orca.panels.handle('project.state', async () => stateOf(await current()))
 
-  orca.panels.handle('hub.open', async () => openHub())
+  orca.panels.handle('hub.open', async (input) => openHub(!!input.created))
 
   orca.panels.handle('agent.ask', async ({ agent, prompt }) => askAgent(agent, prompt))
 

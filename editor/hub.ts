@@ -55,6 +55,8 @@ const ui = {
   ideaDraft: '',
   agent: 'claude' as AgentId,
   notice: null as null | { tone: 'info' | 'error'; text: string },
+  /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
+  fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean },
   /** An agent was asked and nothing arrived since: the next outside write is announced. */
   waiting: false,
   project: null as ProjectState | null,
@@ -123,12 +125,17 @@ async function ask(task: Task): Promise<void> {
   const name = AGENT_NAME[agent]
   // the editor's pending edits go to Orca first; the prompt carries the screen either way
   await session?.flush().catch(() => {})
+  const prompt = buildPrompt(task, hub, agent, getLang())
+  ui.fallback = null
+  ui.notice = null
   try {
-    const r = await orca.plugin.request('agent.ask', { agent, prompt: buildPrompt(task, hub, agent, getLang()) })
-    ui.notice = r.ok ? { tone: 'info', text: t('h.ask.sent', { agent: name }) } : { tone: 'error', text: r.reason ?? t('h.ask.failed', { agent: name, error: '' }) }
-    ui.waiting = r.ok
+    const r = await orca.plugin.request('agent.ask', { agent, prompt })
+    if (r.ok) ui.notice = { tone: 'info', text: t('h.ask.sent', { agent: name }) }
+    else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), ...(r.detail ? { detail: r.detail } : {}) }
+    // either way the agent's write (launched here or pasted by hand) is announced when it lands
+    ui.waiting = true
   } catch (e) {
-    ui.notice = { tone: 'error', text: t('h.ask.failed', { agent: name, error: message(e) }) }
+    ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
   }
   render()
 }
@@ -487,6 +494,48 @@ function header(): HTMLElement {
   )
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // isolated frames may refuse the clipboard API: select a hidden textarea and copy
+    const ta = h('textarea', { style: 'position: fixed; opacity: 0' })
+    ta.value = text
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    ta.remove()
+    return ok
+  }
+}
+
+function fallbackBox(): HTMLElement | null {
+  const f = ui.fallback
+  if (!f) return null
+  const area = h('textarea', { class: 'prompt', readonly: true, rows: 6 })
+  area.value = f.prompt
+  return h(
+    'div',
+    { class: 'notice error fallback', role: 'status' },
+    h('div', { class: 'fhead' }, h('strong', null, f.reason), button(t('h.ask.dismiss'), () => { ui.fallback = null; render() }, 'btn small ghost')),
+    h('p', null, t('h.ask.copyTitle', { agent: AGENT_NAME[f.agent] })),
+    area,
+    h(
+      'div',
+      { class: 'fhead' },
+      button(f.copied ? t('h.ask.copied') : t('h.ask.copy'), () => {
+        void copyText(f.prompt).then((ok) => {
+          if (!ok) area.select()
+          f.copied = ok
+          render()
+        })
+      }, 'btn primary small'),
+      f.detail ? h('details', null, h('summary', null, t('h.ask.diag')), h('pre', { class: 'mono' }, f.detail)) : null
+    )
+  )
+}
+
 function noticeBar(): HTMLElement | null {
   const n = ui.notice
   if (!n) return null
@@ -510,7 +559,7 @@ function render(): void {
   const scroll = app.querySelector('main')?.scrollTop ?? 0
   app.replaceChildren(
     header(),
-    h('main', null, h('div', { class: 'wrap' }, ui.readOnly ? h('p', { class: 'note' }, t('h.readOnly')) : null, noticeBar(), body()))
+    h('main', null, h('div', { class: 'wrap' }, ui.readOnly ? h('p', { class: 'note' }, t('h.readOnly')) : null, noticeBar(), fallbackBox(), body()))
   )
   const main = app.querySelector('main')
   if (main) main.scrollTop = scroll

@@ -128,6 +128,10 @@ textarea:disabled, input:disabled { opacity: .7; }
 
 .notice { display: flex; align-items: center; gap: 10px; justify-content: space-between; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; background: var(--ai-bg); color: var(--fg); border: 1px solid color-mix(in srgb, var(--ai) 30%, transparent); }
 .notice.error { background: var(--err-bg); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
+.fallback { flex-direction: column; align-items: stretch; gap: 8px; }
+.fallback .fhead { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
+.fallback textarea.prompt { font-family: var(--mono); font-size: 11px; max-height: 220px; overflow: auto; field-sizing: fixed; background: var(--card); }
+.fallback pre { white-space: pre-wrap; word-break: break-all; font-size: 11px; margin: 6px 0 0; }
 .note { border-radius: 6px; padding: 8px 10px; background: var(--muted); margin-bottom: 12px; }
 .note.error { background: var(--err-bg); color: var(--fg); }
 .empty { padding: 6px 0; }

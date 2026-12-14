@@ -50,8 +50,10 @@ const ui = {
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
-  /** Past the start screen even though nothing is written yet. */
+  /** Past the start screen. Decided once when the file first loads (empty file: start screen), then
+   *  only by the person's choice, so typing a title or a helper write never swaps the screen away. */
   started: false,
+  loaded: false,
   seed: '',
   ideaDraft: '',
   agent: 'claude' as AgentId,
@@ -123,6 +125,10 @@ function applyDoc(doc: Doc, outside: boolean): void {
     ui.status = 'ok'
     const before = hub
     hub = doc.hub
+    if (!ui.loaded) {
+      ui.loaded = true
+      ui.started = !isPristine(hub)
+    }
     const told = outside && noticeHelperOutcomes(before, hub)
     if (outside && ui.waiting && !told && !ui.queued.size) {
       ui.notice = { tone: 'info', text: t('h.ask.arrived') }
@@ -411,7 +417,7 @@ function startScreen(): HTMLElement {
 }
 
 function designStage(): HTMLElement {
-  if (isPristine(hub) && !ui.started) return startScreen()
+  if (!ui.started) return startScreen()
   const sections = DESIGN_SECTIONS.map((s) => {
     if (s.id === 'ideas') return ideasSection()
     if (s.id === 'refs') return refsSection()

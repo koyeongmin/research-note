@@ -9,7 +9,9 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
+import { HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
+import { AGENT_NAME, AGENTS, type AgentId } from './prompts'
 import './protocol'
 import * as store from './store'
 
@@ -26,6 +28,25 @@ const STATUS_ITEM = 'rnote'
 const SELECTED_KEY = 'selected'
 const REPORT_KEY = (workspaceId: string) => `report:${workspaceId}`
 const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
+const HUB_PATH = `${store.DIR}/${HUB_FILE}`
+/** Set once the hub file is known to exist in a remote workspace, so later opens skip the terminal. */
+const HUB_KEY = (workspaceId: string) => `hub:${workspaceId}`
+const HUB_READY = 'RNOTE_HUB_READY'
+const HUB_TIMEOUT_MS = 15000
+
+/**
+ * The shell line that creates the hub file in a workspace whose disk this computer can't reach.
+ * It runs in that workspace's own terminal (on the server). The template holds no single quote,
+ * and the ready marker is printed in two halves so the echoed command line never matches it.
+ */
+export function hubCommand(createdAt = new Date().toISOString()): string {
+  const json = hubTemplate(createdAt)
+  if (json.includes("'")) throw new Error('hub template must not contain a single quote')
+  const [a, b] = HUB_READY.split(/_(?=READY$)/)
+  return `mkdir -p ${store.DIR} && { [ -e ${HUB_PATH} ] || printf '%s\\n' '${json}' > ${HUB_PATH}; } && printf '%s_%s\\n' ${a} ${b}`
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 const isWslPath = (p: string) => /^(\\\\wsl\.localhost\\|\\\\wsl\$\\|\/\/wsl\.localhost\/)/i.test(p)
 
@@ -120,8 +141,10 @@ export async function projectState(project: Project, report?: Report | null): Pr
 type StatusShown = { text: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'; tooltip: string }
 
 function statusText(state: ProjectState): StatusShown | null {
+  if (state.kind !== 'ok' && state.kind !== 'remote') return null
   const versions = state.kind === 'ok' && state.initialized ? state.versions : state.kind === 'remote' ? state.versions : null
-  if (!versions) return null
+  // no records yet: still offer the hub
+  if (!versions) return { text: t('app.name'), tone: 'neutral', tooltip: t('p.openHub.desc') }
   const latest = versions[versions.length - 1]
   if (!latest) return { text: t('w.status.empty'), tone: 'neutral', tooltip: t('w.status.emptyTip') }
   const status = latest.running ? 'running' : latest.status
@@ -136,7 +159,7 @@ function statusText(state: ProjectState): StatusShown | null {
 /** Files whose change means the records changed (not the bundle we write, not temp files). */
 function isRecordFile(file: string): boolean {
   const name = file.replace(/\\/g, '/')
-  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.')
+  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.')
 }
 
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
@@ -185,7 +208,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       debounce = null
       void (async () => {
         // .rnote/ appearing switches the shallow root watch to a deep one
-        if (watched && watched.root === root && !watched.recursive && (await store.isInitialized(root))) startWatch(root, true)
+        if (watched && watched.root === root && !watched.recursive && (await store.hasDir(root))) startWatch(root, true)
         if (await store.isInitialized(root)) {
           try {
             await store.writeBundle(root)
@@ -221,7 +244,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await applyLang()
     const project = await resolveProject(orca)
     lastProject = project
-    if (project.kind === 'ok') startWatch(project.root, await store.isInitialized(project.root))
+    if (project.kind === 'ok') startWatch(project.root, await store.hasDir(project.root))
     return project
   }
 
@@ -273,7 +296,84 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   }
 
+  /** Calls `fn` with the list's workspace id, then (remote) the focused workspace's own id if that differs. */
+  async function withWorkspace<T>(project: Extract<Project, { kind: 'ok' | 'remote' }>, fn: (workspaceId: string) => Promise<T>): Promise<T> {
+    try {
+      return await fn(project.workspaceId)
+    } catch (first) {
+      const other = project.kind === 'remote' ? project.contextId : undefined
+      if (!other || other === project.workspaceId) throw first
+      log(`retrying with the context id after: ${message(first)}`)
+      return fn(other)
+    }
+  }
+
+  /** Remote: create .rnote/project.rnote through a short-lived terminal in that workspace. */
+  async function ensureRemoteHub(project: Extract<Project, { kind: 'remote' }>): Promise<void> {
+    if (await orca.storage.get(HUB_KEY(project.workspaceId))) return
+    const { terminalId } = await withWorkspace(project, (workspaceId) =>
+      orca.host.call('terminal.create', { workspaceId, title: t('app.name'), command: hubCommand() })
+    )
+    let lines: string[] = []
+    try {
+      const deadline = Date.now() + HUB_TIMEOUT_MS
+      for (;;) {
+        await sleep(300)
+        lines = (await orca.host.call('terminal.read', { terminalId, maxLines: 40 })).lines
+        if (lines.some((l) => l.includes(HUB_READY))) break
+        if (Date.now() > deadline) throw new Error(`timeout: ${lines.slice(-5).join(' | ')}`)
+      }
+    } finally {
+      // older Orca has no terminal.close; the terminal then just stays open with its shell
+      if (orca.host.has('terminal.close')) {
+        await orca.host.call('terminal.close', { terminalId }).catch((e: unknown) => log(`terminal.close: ${message(e)}`))
+      }
+    }
+    await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
+  }
+
+  /** Opens the project's research hub, creating its file first when the project has none. */
+  async function openHub(): Promise<{ opened: boolean; reason?: string }> {
+    const project = await current()
+    if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
+    try {
+      if (project.kind === 'ok') {
+        await store.ensureHub(project.root)
+        startWatch(project.root, true)
+      } else {
+        await ensureRemoteHub(project)
+      }
+    } catch (e) {
+      log(`hub create: ${message(e)}`)
+      return { opened: false, reason: t('w.hubCreateFailed', { error: message(e) }) }
+    }
+    try {
+      await withWorkspace(project, (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }))
+    } catch (e) {
+      log(`editor.open hub: ${message(e)}`)
+      return { opened: false, reason: message(e) }
+    }
+    return { opened: true }
+  }
+
+  async function askAgent(agent: AgentId, prompt: string): Promise<{ ok: boolean; reason?: string }> {
+    if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
+    const project = await current()
+    if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
+    try {
+      await withWorkspace(project, (workspaceId) => orca.host.call('agent.launch', { workspaceId, agent, prompt }))
+      return { ok: true }
+    } catch (e) {
+      log(`agent.launch ${agent}: ${message(e)}`)
+      return { ok: false, reason: t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) }) }
+    }
+  }
+
   orca.panels.handle('project.state', async () => stateOf(await current()))
+
+  orca.panels.handle('hub.open', async () => openHub())
+
+  orca.panels.handle('agent.ask', async ({ agent, prompt }) => askAgent(agent, prompt))
 
   orca.panels.handle('project.setup', async ({ agentFiles }) => {
     const project = await requireLocal()
@@ -313,6 +413,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.post('history.changed', { root: project.workspaceId })
     await refreshStatusBar(project)
     return { ok: true }
+  })
+
+  orca.commands.register('rnote.open', async () => {
+    const r = await openHub()
+    return r.opened ? t('w.hubOpened') : r.reason ?? t('w.cannotOpen')
   })
 
   orca.commands.register('rnote.openDashboard', async () => {

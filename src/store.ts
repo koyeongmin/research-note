@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
+import { HUB_FILE, hubTemplate } from './hub'
 import type { Lang } from './i18n'
 import {
   detailOf,
@@ -38,7 +39,8 @@ export const paths = (root: string) => ({
   runs: join(root, DIR, 'runs'),
   helper: join(root, DIR, 'rnote.py'),
   guide: join(root, DIR, 'AGENT_GUIDE.md'),
-  dashboard: join(root, DIR, DASHBOARD_FILE)
+  dashboard: join(root, DIR, DASHBOARD_FILE),
+  hub: join(root, DIR, HUB_FILE)
 })
 
 // ------------------------------------------------------------------ reading, with an mtime cache
@@ -82,8 +84,29 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+/** Experiment recording is set up (the research hub alone creates .rnote/ but records nothing). */
 export async function isInitialized(root: string): Promise<boolean> {
+  const p = paths(root)
+  return (await exists(p.versions)) || (await exists(p.runs)) || (await exists(p.helper))
+}
+
+/** .rnote/ exists, for any reason: watch inside it. */
+export async function hasDir(root: string): Promise<boolean> {
   return exists(paths(root).base)
+}
+
+/** Creates .rnote/project.rnote if missing; returns true when it made it. */
+export async function ensureHub(root: string): Promise<boolean> {
+  const p = paths(root)
+  if (await exists(p.hub)) return false
+  await fs.mkdir(p.base, { recursive: true })
+  try {
+    await fs.writeFile(p.hub, hubTemplate(), { flag: 'wx' })
+    return true
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw e
+  }
 }
 
 export async function readVersions(root: string): Promise<VersionRecord[]> {

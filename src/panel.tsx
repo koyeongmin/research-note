@@ -132,6 +132,27 @@ const openDashboard = (id?: string | null) =>
     if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
   })
 
+const openHub = () =>
+  runBusy(async () => {
+    const r = await plugin.request('hub.open')
+    if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
+  })
+
+function HubCard() {
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Text size="sm" muted>
+          {t('p.openHub.desc')}
+        </Text>
+        <Button icon="book" onPress={openHub} disabled={read(busy)}>
+          {t('p.openHub')}
+        </Button>
+      </Stack>
+    </Card>
+  )
+}
+
 /** Flips KO <-> EN; the worker and an open dashboard hear the storage change and follow. */
 function toggleLang(): void {
   set(langChoice, currentLang() === 'ko' ? 'en' : 'ko')
@@ -394,6 +415,7 @@ export default function Panel() {
           ) : null}
         </Stack>
       ) : null}
+      {s?.kind === 'remote' || s?.kind === 'ok' ? <HubCard /> : null}
       {s?.kind === 'remote' ? <Remote s={s} /> : null}
       {s?.kind === 'ok' ? (
         <Stack gap="md">

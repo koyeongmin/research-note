@@ -2,9 +2,10 @@
 
 **English** · [한국어](README.ko.md)
 
-Records each "idea → change → experiment" round of your research as a **version**, and shows each version's
-network architecture, data flow, hyperparameters, changes and training curves. What Claude and Codex record while
-they work shows up right away. The UI speaks Korean and English; switch with the button at the top right of the
+Gives every Orca project a **research hub**; the aim is to run experiment design → experiments → analysis → paper
+writing in one place. Today it has **experiment design** with Claude and Codex (idea meeting, hypothesis, plan,
+references), and **experiment records**: each "idea → change → experiment" round becomes a **version** with its
+network architecture, data flow, hyperparameters, changes and training curves. The UI speaks Korean and English; switch with the button at the top right of the
 panel or the dashboard.
 
 ## Install
@@ -17,16 +18,35 @@ https://github.com/koyeongmin/research-note
 
 From the command line: `orca plugin install koyeongmin/research-note`. On Windows, [Git](https://git-scm.com/download/win)
 must be installed. The plugin asks for: running its worker (Node.js), `storage:own`, `workspace:read` (to find the open
-workspace) and `workspace:write` (to open the dashboard file).
+workspace), `workspace:write` (to open the research note and dashboard files), `terminal:send` and `terminal:read`
+(a short-lived terminal that creates the research note file in a remote project) and `agent:launch` (asking Claude or
+Codex).
 
 ## What you get
 
 | Where | What it does |
 |---|---|
+| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments · Analysis (planned) · Paper (planned) |
 | **Research Note** panel in the right sidebar | Version timeline, the selected version's summary, status and result notes, project setup, language switch |
 | **Research Note dashboard** editor tab (`.rnote/dashboard.rnote`) | Overview · architecture diagram (added/changed/removed vs the previous version) · data flow · hyperparameter table across versions · metric charts |
-| Status bar | Newest version and its status (`v004 · Training`); click to open the dashboard |
+| Status bar | Newest version and its status (`v004 · Training`); click to open Research Note |
 | `.rnote/rnote.py` in your project | Library for training code + CLI for agents (standard library only) |
+
+## Open Research Note (experiment design)
+
+Press **Open Research Note** in the panel, **Research Note** in the status bar, or "Research Note: Open" in the command
+palette.
+
+- In a project opened for the first time it creates `.rnote/project.rnote` and shows **Start a new research**. Jot down
+  your first thought and press **Start an idea meeting with Claude**: Claude (or Codex) drafts a research question and
+  ideas right on the screen.
+- If the file exists, it opens as you left it. Each project keeps its own.
+- Design items: research question, goal, success criteria; idea cards (adopt, hold, drop); hypothesis, variables,
+  baseline, metrics, data, steps, resources, risks; related work and references. **Everything is optional**; each item
+  has **Write/Refine with AI**, and **Let AI fill the blanks** does the rest.
+- AI requests start Claude Code or Codex in an Orca terminal (pick at the top right). The agent edits
+  `.rnote/project.rnote` directly and the screen follows; items an agent wrote are marked "by Claude".
+- Edits on the screen are saved with **Ctrl+S (⌘S)**. The file is readable JSON, so it is fine to keep in git.
 
 ## Start recording in a project
 
@@ -88,3 +108,4 @@ check and the tests.
 - Models torch.fx cannot trace (data-dependent branches, some Transformers) are drawn with layers in call order;
   branches and residual connections may not show.
 - Remote projects are view-only through the dashboard; change status and results with `rnote.py update` on the server.
+- The analysis and paper stages are not built yet.

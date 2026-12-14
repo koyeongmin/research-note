@@ -1,11 +1,16 @@
 // The panel/editor <-> worker contract, declared once: the worker, the sidebar panel and the
 // dashboard editor all read it.
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
+import type { AgentId } from './prompts'
 
 export {}
 
 declare module 'orca' {
   interface PluginRequests {
+    /** Opens the project's research hub (.rnote/project.rnote), creating the file when missing. */
+    'hub.open': { output: { opened: boolean; reason?: string } }
+    /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
+    'agent.ask': { input: { agent: AgentId; prompt: string }; output: { ok: boolean; reason?: string } }
     /** The focused workspace's project and its version summaries. */
     'project.state': { output: ProjectState }
     /** Creates .rnote/ (helper, agent guide, dashboard bundle) and optionally the CLAUDE.md / AGENTS.md rules. Local workspaces only. */

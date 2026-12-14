@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "research-note",
   "name": "연구노트 · Research Note",
-  "version": "0.3.0",
-  "description": "Records each research iteration (idea → change → experiment) as a version and visualizes the architecture, data flow, hyperparameters and changes; Claude and Codex record their work as they go. Korean/English UI. / 연구의 아이디어·수정·실험을 버전별로 기록하고 신경망 구조, 데이터 흐름, 하이퍼파라미터, 변경 내용을 시각화합니다. 한국어/영어 지원.",
+  "version": "0.4.0",
+  "description": "A research hub per project: design experiments with Claude/Codex (idea meeting, hypothesis, plan, references), then record each iteration as a version and visualize the architecture, data flow, hyperparameters and changes. Korean/English UI. / 프로젝트마다 연구 허브를 만들어 Claude·Codex와 함께 실험을 설계(아이디어 회의, 가설, 계획, 참고자료)하고, 버전별 신경망 구조·데이터 흐름·하이퍼파라미터·변경 내용을 기록하고 시각화합니다. 한국어/영어 지원.",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -22,6 +22,15 @@
     ],
     "customEditors": [
       {
+        "id": "hub",
+        "title": "연구노트 · Research Note",
+        "filenames": [
+          "project.rnote"
+        ],
+        "entry": "editor/hub.ts",
+        "frame": "isolated"
+      },
+      {
         "id": "dashboard",
         "title": "연구노트 대시보드 · Dashboard",
         "extensions": [
@@ -32,6 +41,11 @@
       }
     ],
     "commands": [
+      {
+        "id": "rnote.open",
+        "title": "연구노트: 열기 · Research Note: Open",
+        "when": "workspace"
+      },
       {
         "id": "rnote.openDashboard",
         "title": "연구노트: 대시보드 열기 · Research Note: Open dashboard",
@@ -49,7 +63,7 @@
         "text": "연구노트",
         "icon": "layers",
         "tooltip": "연구노트 · Research Note",
-        "command": "rnote.openDashboard"
+        "command": "rnote.open"
       }
     ],
     "events": [
@@ -67,6 +81,15 @@
     },
     {
       "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "agent:launch"
     }
   ],
   "repository": "https://github.com/koyeongmin/research-note"

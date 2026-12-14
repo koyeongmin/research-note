@@ -3,10 +3,13 @@
 // The chosen language lives in plugin storage under LANG_KEY ('ko' | 'en'; absent = follow Orca's
 // UI language), shared by the panel, the dashboard and the worker.
 
+import { HUB_EN, HUB_KO } from './i18n-hub'
+
 export type Lang = 'ko' | 'en'
 export const LANG_KEY = 'lang'
 
 const KO = {
+  ...HUB_KO,
   'app.name': '연구노트',
   'lang.toggle': 'EN',
   'lang.toggleHint': 'Switch to English',
@@ -179,6 +182,7 @@ const KO = {
 export type MessageKey = keyof typeof KO
 
 const EN: Record<MessageKey, string> = {
+  ...HUB_EN,
   'app.name': 'Research Note',
   'lang.toggle': '한국어',
   'lang.toggleHint': '한국어로 보기',

@@ -76,7 +76,7 @@ main { flex: 1; overflow-y: auto; }
 .sec { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px 16px; }
 .sechead { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; flex-wrap: wrap; margin-bottom: 10px; }
 .sechead h2 { font-size: 14px; margin: 0 0 2px; }
-.sechead .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.sechead .actions, .intro .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .fields { display: grid; gap: 12px; }
 .fields.two { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
 .field .flabel { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; min-height: 24px; }
@@ -96,6 +96,11 @@ textarea:disabled, input:disabled { opacity: .7; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.small { padding: 2px 8px; font-size: 12px; }
 .btn.ghost { border-color: transparent; background: transparent; }
+.btn.reset { color: var(--muted-fg); }
+.btn.reset:hover:not(:disabled) { color: var(--err); }
+.btn.danger { background: var(--err); border-color: var(--err); color: #fff; }
+.confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 8px; border-radius: 6px; background: var(--err-bg); font-size: 12px; }
+.noticeactions { display: inline-flex; gap: 6px; flex-shrink: 0; }
 .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 88%, black); }
 .btn.ai { border-color: color-mix(in srgb, var(--ai) 40%, var(--border)); color: var(--ai); padding: 2px 9px; font-size: 12px; }

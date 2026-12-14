@@ -4,6 +4,7 @@
 // Stages: design (working now), experiments (links to the dashboard), analysis and paper (later).
 import '../src/protocol'
 import {
+  DESIGN_FIELDS,
   DESIGN_SECTIONS,
   HELPER_PROTOCOL,
   designProgress,
@@ -68,7 +69,11 @@ const ui = {
   customDraft: '',
   /** Codex's models as this computer's Codex lists them (the server helper's list wins). */
   codexLocal: [] as ModelOption[],
-  notice: null as null | { tone: 'info' | 'error'; text: string },
+  notice: null as null | { tone: 'info' | 'error'; text: string; undo?: boolean },
+  /** A reset waiting for "really?" (inline, since isolated frames may not show confirm()). */
+  confirm: null as null | 'ideas' | 'design',
+  /** What a reset removed, for its Undo (Orca keeps no undo history for custom editors). */
+  undo: null as null | { design: Hub['design']; filledBy: Hub['filledBy']; started: boolean },
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
@@ -449,7 +454,7 @@ function ideasSection(): HTMLElement {
     'ideas',
     'h.sec.ideas',
     'h.sec.ideas.desc',
-    aiButton(t('h.idea.ask', { agent: AGENT_NAME[ui.agent] }), { kind: 'meeting' }),
+    [resetControl('ideas'), aiButton(t('h.idea.ask', { agent: AGENT_NAME[ui.agent] }), { kind: 'meeting' })],
     h('div', { class: 'addrow' }, box, button(t('h.idea.add'), add, 'btn', { disabled: !editable() })),
     sorted.length ? h('div', { class: 'ideas' }, sorted.map(ideaCard)) : h('p', { class: 'muted empty' }, t('h.idea.empty'))
   )
@@ -547,7 +552,7 @@ function designStage(): HTMLElement {
   return h(
     'div',
     { class: 'stage' },
-    h('div', { class: 'intro' }, h('p', { class: 'muted' }, t('h.optional')), aiButton(t('h.fillAll'), { kind: 'fill' })),
+    h('div', { class: 'intro' }, h('p', { class: 'muted' }, t('h.optional')), h('div', { class: 'actions' }, resetControl('design'), aiButton(t('h.fillAll'), { kind: 'fill' }))),
     sections
   )
 }
@@ -739,7 +744,65 @@ function fallbackBox(): HTMLElement | null {
 function noticeBar(): HTMLElement | null {
   const n = ui.notice
   if (!n) return null
-  return h('div', { class: `notice ${n.tone}`, role: 'status' }, h('span', null, n.text), button(t('h.ask.dismiss'), () => { ui.notice = null; render() }, 'btn small ghost'))
+  return h(
+    'div',
+    { class: `notice ${n.tone}`, role: 'status' },
+    h('span', null, n.text),
+    h(
+      'span',
+      { class: 'noticeactions' },
+      n.undo && ui.undo ? button(t('h.reset.undo'), undoReset, 'btn small', { disabled: !editable() }) : null,
+      button(t('h.ask.dismiss'), () => { ui.notice = null; render() }, 'btn small ghost')
+    )
+  )
+}
+
+// ------------------------------------------------------------------ resets
+
+function doReset(kind: 'ideas' | 'design'): void {
+  ui.undo = { design: structuredClone(hub.design), filledBy: { ...hub.filledBy }, started: ui.started }
+  ui.confirm = null
+  update((d) => {
+    d.design.ideas = []
+    if (kind === 'design') {
+      for (const f of DESIGN_FIELDS) d.design[f] = ''
+      d.design.references = []
+      for (const k of Object.keys(d.filledBy)) if (k.startsWith('design.')) delete d.filledBy[k]
+    }
+  })
+  // a reset design starts over from the idea meeting
+  if (kind === 'design') ui.started = false
+  ui.notice = { tone: 'info', text: t(kind === 'design' ? 'h.reset.doneDesign' : 'h.reset.doneIdeas'), undo: true }
+  render()
+}
+
+function undoReset(): void {
+  const u = ui.undo
+  if (!u) return
+  update((d) => {
+    d.design = structuredClone(u.design)
+    d.filledBy = { ...d.filledBy, ...u.filledBy }
+  })
+  ui.started = u.started
+  ui.undo = null
+  ui.notice = { tone: 'info', text: t('h.reset.undone') }
+  render()
+}
+
+/** "Clear ideas" / "Reset design", asking once inline before it deletes anything. */
+function resetControl(kind: 'ideas' | 'design'): HTMLElement | null {
+  const empty = kind === 'ideas' ? !hub.design.ideas.length : isPristine({ ...hub, title: '' })
+  if (empty && ui.confirm !== kind) return null
+  if (ui.confirm === kind) {
+    return h(
+      'span',
+      { class: 'confirm', role: 'alert' },
+      h('span', null, kind === 'ideas' ? t('h.reset.confirmIdeas', { n: hub.design.ideas.length }) : t('h.reset.confirmDesign')),
+      button(t('h.reset.yes'), () => doReset(kind), 'btn small danger', { disabled: !editable() }),
+      button(t('h.reset.no'), () => { ui.confirm = null; render() }, 'btn small ghost')
+    )
+  }
+  return button(t(kind === 'ideas' ? 'h.reset.ideas' : 'h.reset.design'), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
 }
 
 function body(): HTMLElement {

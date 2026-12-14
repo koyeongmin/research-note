@@ -49,6 +49,8 @@ palette.
   has **Write/Refine with AI**, and **Let AI fill the blanks** does the rest.
 - AI requests start Claude Code or Codex in an Orca terminal (pick at the top right). The agent edits
   `.rnote/project.rnote` directly and the screen follows; items an agent wrote are marked "by Claude".
+- **Reset**: **Clear ideas** in the idea meeting, and **Reset design** above the design (clears items, ideas and
+  references and goes back to the start screen; the title stays). Both ask once and offer **Undo**.
 - **Pick the model and reasoning effort**: the ⚙ button next to the agent picker chooses a model (e.g. Opus 5.5, Fable,
   GPT-6.2-Sol, or type one) and an effort (low to max). Default keeps what Claude Code or Codex is set to; a choice
   applies only to requests started from this screen (Claude Code gets `ANTHROPIC_MODEL` / `CLAUDE_CODE_EFFORT_LEVEL`,

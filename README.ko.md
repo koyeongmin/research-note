@@ -43,6 +43,8 @@ https://github.com/koyeongmin/research-note
   자원·예상 문제, 관련 연구·참고자료. **모두 선택 항목**이고, 항목마다 **AI로 작성/다듬기** 버튼과 **AI가 빈 칸 채우기**가 있어요.
 - AI 요청은 Orca 터미널에서 Claude Code나 Codex를 실행해요(오른쪽 위에서 선택). 에이전트가 `.rnote/project.rnote`를 직접
   고치면 화면에 바로 반영돼요. AI가 쓴 항목에는 "Claude 작성" 같은 표시가 붙어요.
+- **초기화**: 아이디어 회의 칸의 **아이디어 비우기**, 실험 설계 위쪽의 **설계 초기화**(항목·아이디어·참고자료를 지우고 시작 화면으로, 제목은 유지).
+  한 번 더 확인한 뒤 지우고, 바로 **되돌리기**할 수 있어요.
 - **모델·추론 수준 고르기**: 맡길 AI 옆의 ⚙ 버튼에서 모델(예: Opus 5.5, Fable, GPT-6.2-Sol, 직접 입력)과 추론 수준(낮음~최대)을 고를 수 있어요.
   기본값은 Claude Code·Codex에 설정된 대로 쓰고, 고른 값은 이 화면에서 시작하는 요청에만 적용돼요(Claude Code는 `ANTHROPIC_MODEL`·`CLAUDE_CODE_EFFORT_LEVEL`,
   Codex는 `-m`·`-c model_reasoning_effort`). Codex 모델 목록은 Codex가 저장해 둔 목록(서버 도우미가 있으면 서버의 목록)을 따라요.

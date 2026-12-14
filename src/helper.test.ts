@@ -106,3 +106,21 @@ test('the helper marking a request merges with a new one queued on the screen', 
   // and it round-trips through the file format
   assert.deepEqual(normalizeHub(JSON.parse(encodeHub(m))).requests.map((x) => x.id), ['q-1', 'q-2'])
 })
+
+test('the helper launches with the requested model and stamps the server\'s Codex models', async () => {
+  resetHelperState()
+  const hub = emptyHub('t0')
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  hub.requests = [req('q-m', { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }), req('q-bad', { model: '$(boom)', effort: 'high', nonce: 'n1' })]
+  const root = await projectWith(hub)
+  const choices: unknown[] = []
+  const models = [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low' as const, 'high' as const] }]
+  await helperPass(root, async (_a, _p, choice) => void choices.push(choice), PLUGIN_VERSION, () => NOW, models)
+  assert.deepEqual(choices[0], { model: 'gpt-6.2-sol', effort: 'high' })
+  assert.deepEqual(choices[1], { model: '', effort: 'high' })
+  const after = (await store.readHub(root))!
+  assert.deepEqual(after.helper?.codexModels, models)
+  assert.ok((await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8')).includes('"gpt-6.2-sol": "low high"'))
+  // same list next time: nothing to write
+  assert.equal((await helperPass(root, async () => {}, PLUGIN_VERSION, () => NOW, models)).wrote, false)
+})

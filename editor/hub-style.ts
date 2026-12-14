@@ -59,6 +59,14 @@ p { margin: 0; }
 .agentpick .muted { margin-right: 4px; }
 .seg { border: 1px solid var(--border); background: var(--card); padding: 3px 10px; border-radius: 999px; cursor: pointer; font-size: 12px; }
 .seg.on { border-color: var(--ai); background: var(--ai-bg); color: var(--ai); font-weight: 600; }
+.seg.model { margin-left: 4px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); }
+.seg.model.open { border-color: var(--ai); color: var(--ai); }
+.modelrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.modelrow label { display: inline-flex; align-items: center; gap: 6px; }
+.modelrow select { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.modelrow .modelinput { width: 200px; font-size: 12px; padding: 3px 8px; }
+.modelrow .modelinput.bad { border-color: var(--err); }
+.modelrow .hint { flex: 1; min-width: 200px; }
 
 main { flex: 1; overflow-y: auto; }
 .wrap { max-width: 920px; margin: 0 auto; padding: 18px 20px 48px; }

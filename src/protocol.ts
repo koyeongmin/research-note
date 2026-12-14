@@ -1,6 +1,7 @@
 // The panel/editor <-> worker contract, declared once: the worker, the sidebar panel and the
 // dashboard editor all read it.
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
+import type { ModelOption } from './models'
 import type { AgentId } from './prompts'
 
 export {}
@@ -14,7 +15,9 @@ declare module 'orca' {
       output: { opened: boolean; reason?: string; manual?: string; detail?: string }
     }
     /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
-    'agent.ask': { input: { agent: AgentId; prompt: string }; output: { ok: boolean; reason?: string; detail?: string } }
+    'agent.ask': { input: { agent: AgentId; prompt: string; model?: string; effort?: string }; output: { ok: boolean; reason?: string; detail?: string } }
+    /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */
+    'agent.models': { output: { codex: ModelOption[] } }
     /** What this computer's Orca reports about workspaces and projects, for support. */
     'diag.dump': { output: { text: string } }
     /** The focused workspace's project and its version summaries. */

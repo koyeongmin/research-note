@@ -5,6 +5,8 @@
 // the dashboard editor, and the editor reports what it read back here for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
 import { watch, type FSWatcher } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
@@ -12,6 +14,7 @@ import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
 import { helperPass, resetHelperState } from './helper'
 import { HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
+import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
 import { AGENT_NAME, AGENTS, type AgentId } from './prompts'
 import './protocol'
 import * as store from './store'
@@ -177,8 +180,53 @@ const helperWatches = new Map<string, FSWatcher>()
 const helperDebounce = new Map<string, ReturnType<typeof setTimeout>>()
 let helperTimer: ReturnType<typeof setInterval> | null = null
 const HELPER_RESCAN_MS = 15000
+/** Launches this plugin started with a model/effort, waiting for their agent.launch.before hook. */
+const pendingLaunches: { agent: AgentId; choice: ModelChoice; at: number }[] = []
+const PENDING_LAUNCH_MS = 30000
+let codexCache: { at: number; models: ModelOption[] } | null = null
+
+/** Codex's own model cache on this machine; empty when Codex isn't set up here. */
+async function codexModels(): Promise<ModelOption[]> {
+  if (codexCache && Date.now() - codexCache.at < 60000) return codexCache.models
+  let models: ModelOption[] = []
+  try {
+    models = codexModelsFromCache(JSON.parse(await readFile(join(homedir(), '.codex', 'models_cache.json'), 'utf8')))
+  } catch {
+    models = []
+  }
+  codexCache = { at: Date.now(), models }
+  return models
+}
 
 export default function activate(orca: OrcaWorkerApi): void {
+  /**
+   * agent.launch with a model and effort: agent.launch takes neither, so they wait here for the
+   * agent.launch.before hook, which adds them to this launch only (a person's own launches are
+   * never touched).
+   */
+  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice): Promise<void> {
+    const c = cleanChoice(agent, choice)
+    const entry = { agent, choice: c, at: Date.now() }
+    if (!isDefault(c)) pendingLaunches.push(entry)
+    try {
+      await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+    } finally {
+      const i = pendingLaunches.indexOf(entry)
+      if (i >= 0) pendingLaunches.splice(i, 1)
+    }
+  }
+
+  orca.hooks.on('agent.launch.before', (event, next) => {
+    const now = Date.now()
+    for (let i = pendingLaunches.length - 1; i >= 0; i--) if (now - pendingLaunches[i].at > PENDING_LAUNCH_MS) pendingLaunches.splice(i, 1)
+    const i = pendingLaunches.findIndex((p) => p.agent === event.agent)
+    if (i < 0) return
+    const [p] = pendingLaunches.splice(i, 1)
+    const changed = applyChoice(p.agent, p.choice, event)
+    log(`launch ${p.agent}: ${[p.choice.model && `model ${p.choice.model}`, p.choice.effort && `effort ${p.choice.effort}`].filter(Boolean).join(', ')}`)
+    return next({ ...event, ...changed })
+  })
+
   let selected: string | null = null
   let lastProject: Project = { kind: 'no-workspace' }
   const reports = new Map<string, Report>()
@@ -416,13 +464,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   }
 
-  async function askAgent(agent: AgentId, prompt: string): Promise<{ ok: boolean; reason?: string; detail?: string }> {
+  async function askAgent(agent: AgentId, prompt: string, choice: ModelChoice): Promise<{ ok: boolean; reason?: string; detail?: string }> {
     if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
     const attempts: Attempt[] = []
     try {
-      await withWorkspace(project, 'agent.launch', (workspaceId) => orca.host.call('agent.launch', { workspaceId, agent, prompt }), attempts)
+      await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice), attempts)
       return { ok: true }
     } catch (e) {
       const reason = project.kind === 'remote' && project.guessed
@@ -471,7 +519,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('hub.open', async (input) => openHub(!!input.created))
 
-  orca.panels.handle('agent.ask', async ({ agent, prompt }) => askAgent(agent, prompt))
+  orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }))
+  orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))
 
   orca.panels.handle('project.setup', async ({ agentFiles }) => {
     const project = await requireLocal()
@@ -546,7 +595,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       root,
       setTimeout(() => {
         helperDebounce.delete(root)
-        helperPass(root, async (agent, prompt) => void (await orca.host.call('agent.launch', { workspaceId, agent, prompt })), PLUGIN_VERSION)
+        codexModels()
+          .then((models) => helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice), PLUGIN_VERSION, () => Date.now(), models))
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
       }, 300)
@@ -604,6 +654,8 @@ export function deactivate(): void {
   for (const tm of helperDebounce.values()) clearTimeout(tm)
   helperDebounce.clear()
   resetHelperState()
+  pendingLaunches.length = 0
+  codexCache = null
   if (debounce) clearTimeout(debounce)
   debounce = null
   watched?.watcher.close()

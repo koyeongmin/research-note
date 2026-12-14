@@ -21,6 +21,7 @@ import {
 } from '../src/hub'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
+import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
 import { AGENT_NAME, AGENTS, buildPrompt, type AgentId, type Task } from '../src/prompts'
 import { h, type Child } from './dom'
 import { hubCss } from './hub-style'
@@ -33,6 +34,8 @@ const STAGES: [Stage, MessageKey][] = [
   ['paper', 'h.stage.paper']
 ]
 const AGENT_KEY = 'agent'
+const MODEL_KEY = 'agentModel'
+const CUSTOM = '__custom'
 
 /** What the file decodes to: a hub, or the reason it isn't one (then nothing is written back). */
 type Doc = { ok: true; hub: Hub } | { ok: false; error: string }
@@ -57,6 +60,14 @@ const ui = {
   seed: '',
   ideaDraft: '',
   agent: 'claude' as AgentId,
+  /** Model and reasoning effort per agent ('' = the CLI's own setting); kept in plugin storage. */
+  models: { claude: { ...DEFAULT_CHOICE }, codex: { ...DEFAULT_CHOICE } } as Record<AgentId, ModelChoice>,
+  modelOpen: false,
+  /** "Type a model name" is open for this agent (also when the saved model isn't in the list). */
+  customModel: null as AgentId | null,
+  customDraft: '',
+  /** Codex's models as this computer's Codex lists them (the server helper's list wins). */
+  codexLocal: [] as ModelOption[],
   notice: null as null | { tone: 'info' | 'error'; text: string },
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
@@ -141,10 +152,14 @@ function applyDoc(doc: Doc, outside: boolean): void {
 const STALE_AFTER_MS = 45000
 
 /** Queues a request for the server helper; it runs once the file is saved. */
-function queueRequest(agent: AgentId, prompt: string): void {
+function queueRequest(agent: AgentId, prompt: string, choice: ModelChoice): void {
   const id = newId('q')
   update((d) => {
-    d.requests.push({ id, agent, prompt, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '' })
+    d.requests.push({
+      id, agent, prompt, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '',
+      ...(choice.model ? { model: choice.model } : {}),
+      ...(choice.effort ? { effort: choice.effort } : {})
+    })
   })
   ui.queued.set(id, { agent, prompt })
   ui.notice = { tone: 'info', text: t('h.ask.queued', { agent: AGENT_NAME[agent] }) }
@@ -176,12 +191,13 @@ async function ask(task: Task): Promise<void> {
   // the editor's pending edits go to Orca first; the prompt carries the screen either way
   await session?.flush().catch(() => {})
   const prompt = buildPrompt(task, hub, agent, getLang())
+  const choice = cleanChoice(agent, ui.models[agent])
   ui.fallback = null
   ui.notice = null
   try {
-    const r = await orca.plugin.request('agent.ask', { agent, prompt })
+    const r = await orca.plugin.request('agent.ask', { agent, prompt, model: choice.model, effort: choice.effort })
     if (r.ok) ui.notice = { tone: 'info', text: t('h.ask.sent', { agent: name }) }
-    else if (helperReady()) queueRequest(agent, prompt)
+    else if (helperReady()) queueRequest(agent, prompt, choice)
     else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
     // either way the agent's write (launched here or pasted by hand) is announced when it lands
     ui.waiting = true
@@ -195,6 +211,102 @@ function setAgent(agent: AgentId): void {
   ui.agent = agent
   orca.storage.set(AGENT_KEY, agent).catch(() => {})
   render()
+}
+
+function modelOptions(agent: AgentId): ModelOption[] {
+  if (agent === 'claude') return CLAUDE_MODELS
+  const fromHelper = hub.helper?.codexModels ?? []
+  return fromHelper.length ? fromHelper : ui.codexLocal.length ? ui.codexLocal : CODEX_FALLBACK
+}
+
+function modelLabel(o: ModelOption): string {
+  return o.alias ? t('h.model.latest', { name: o.label }) : o.label
+}
+
+function readModels(v: unknown): void {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+  for (const a of AGENTS) ui.models[a] = cleanChoice(a, o[a])
+}
+
+function setChoice(agent: AgentId, change: Partial<ModelChoice>, rerender = true): void {
+  const next = cleanChoice(agent, { ...ui.models[agent], ...change })
+  // an effort the new model doesn't take falls back to the default
+  if (next.effort && !effortsFor(agent, next.model, modelOptions(agent)).includes(next.effort as never)) next.effort = ''
+  ui.models[agent] = next
+  orca.storage.set(MODEL_KEY, ui.models).catch(() => {})
+  if (rerender) render()
+}
+
+/** "Opus 5.5 · High", or "Default settings" when nothing is chosen. */
+function choiceSummary(agent: AgentId): string {
+  const c = ui.models[agent]
+  if (isDefault(c)) return t('h.model.summaryDefault')
+  const opt = modelOptions(agent).find((o) => o.id === c.model)
+  const model = c.model ? (opt ? modelLabel(opt) : c.model) : t('h.model.defaultShort')
+  return c.effort ? `${model} · ${t(`h.effort.${c.effort}` as MessageKey)}` : model
+}
+
+function select(key: string, value: string, options: [string, string][], onChange: (v: string) => void, label: string): HTMLSelectElement {
+  const el = h(
+    'select',
+    { dataset: { focus: key }, 'aria-label': label, onchange: (e: Event) => onChange((e.target as HTMLSelectElement).value) },
+    options.map(([v, text]) => h('option', { value: v }, text))
+  )
+  el.value = value
+  return el
+}
+
+/** Model and reasoning effort for the chosen agent, under the header. */
+function modelRow(): HTMLElement | null {
+  if (!ui.modelOpen) return null
+  const agent = ui.agent
+  const c = ui.models[agent]
+  const opts = modelOptions(agent)
+  const known = !c.model || opts.some((o) => o.id === c.model)
+  const custom = ui.customModel === agent || !known
+  const modelOpts: [string, string][] = [
+    ['', t('h.model.default', { agent: AGENT_NAME[agent] })],
+    ...opts.map((o): [string, string] => [o.id, modelLabel(o)]),
+    [CUSTOM, t('h.model.custom')]
+  ]
+  const efforts = effortsFor(agent, c.model, opts)
+  const effortOpts: [string, string][] = [['', t('h.effort.default')], ...efforts.map((e): [string, string] => [e, t(`h.effort.${e}` as MessageKey)])]
+  const draftOk = !ui.customDraft.trim() || validModel(agent, ui.customDraft.trim())
+  return h(
+    'div',
+    { class: 'modelrow' },
+    h(
+      'label',
+      null,
+      h('span', { class: 'muted small' }, t('h.model.label', { agent: AGENT_NAME[agent] })),
+      select('model', custom ? CUSTOM : c.model, modelOpts, (v) => {
+        if (v === CUSTOM) {
+          ui.customModel = agent
+          ui.customDraft = c.model
+          render()
+          return
+        }
+        ui.customModel = null
+        setChoice(agent, { model: v })
+      }, t('h.model.label', { agent: AGENT_NAME[agent] }))
+    ),
+    custom
+      ? input('model-custom', ui.customModel === agent ? ui.customDraft : c.model, t('h.model.customPh', { example: agent === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol' }), (v) => {
+          ui.customModel = agent
+          ui.customDraft = v
+          const m = v.trim()
+          if (!m || validModel(agent, m)) setChoice(agent, { model: m }, false)
+        }, { class: `modelinput ${draftOk ? '' : 'bad'}`, disabled: false, 'aria-label': t('h.model.custom') })
+      : null,
+    h(
+      'label',
+      null,
+      h('span', { class: 'muted small' }, t('h.effort.label')),
+      select('effort', c.effort, effortOpts, (v) => setChoice(agent, { effort: v }), t('h.effort.label'))
+    ),
+    h('span', { class: 'muted small hint' }, draftOk ? t('h.model.hint', { agent: AGENT_NAME[agent] }) : t('h.model.invalid')),
+    button('×', () => { ui.modelOpen = false; render() }, 'icon', { title: t('h.model.close'), 'aria-label': t('h.model.close') })
+  )
 }
 
 // ------------------------------------------------------------------ pieces
@@ -550,10 +662,15 @@ function header(): HTMLElement {
         'div',
         { class: 'agentpick', role: 'group', 'aria-label': t('h.agentPick') },
         h('span', { class: 'muted small' }, t('h.agentPick')),
-        AGENTS.map((a) => button(AGENT_NAME[a], () => setAgent(a), `seg ${ui.agent === a ? 'on' : ''}`, { 'aria-pressed': ui.agent === a ? 'true' : 'false' }))
+        AGENTS.map((a) => button(AGENT_NAME[a], () => setAgent(a), `seg ${ui.agent === a ? 'on' : ''}`, { 'aria-pressed': ui.agent === a ? 'true' : 'false' })),
+        button(['⚙ ', choiceSummary(ui.agent)], () => { ui.modelOpen = !ui.modelOpen; render() }, `seg model ${ui.modelOpen ? 'open' : ''}`, {
+          title: t('h.model.open'),
+          'aria-expanded': ui.modelOpen ? 'true' : 'false'
+        })
       ),
       button(t('lang.toggle'), toggleLang, 'btn small', { title: t('lang.toggleHint'), 'aria-label': t('lang.toggleHint') })
     ),
+    modelRow(),
     titleCandidates(),
     h(
       'div',
@@ -678,13 +795,16 @@ async function boot(): Promise<void> {
     applyLang(await orca.storage.get(LANG_KEY))
     const stored = await orca.storage.get(AGENT_KEY)
     if (AGENTS.includes(stored as AgentId)) ui.agent = stored as AgentId
+    readModels(await orca.storage.get(MODEL_KEY))
   } catch {
     applyLang(null)
   }
   render()
+  orca.plugin.request('agent.models').then((r) => { ui.codexLocal = r.codex; if (ui.modelOpen) render() }).catch(() => {})
   if (!AUTO_SIZE) window.addEventListener('resize', () => app.querySelectorAll('textarea').forEach(grow))
   orca.storage.onDidChange(({ key }) => {
     if (key === LANG_KEY) orca.storage.get(LANG_KEY).then((v) => { applyLang(v); render() }).catch(() => {})
+    if (key === MODEL_KEY) orca.storage.get(MODEL_KEY).then((v) => { readModels(v); render() }).catch(() => {})
     if (key === AGENT_KEY) orca.storage.get(AGENT_KEY).then((v) => { if (AGENTS.includes(v as AgentId)) { ui.agent = v as AgentId; render() } }).catch(() => {})
   })
   if (!orca.document) {

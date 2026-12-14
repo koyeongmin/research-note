@@ -5,6 +5,8 @@
 // normalizeHub() turns any JSON into a complete Hub, and mergeHub() reconciles an outside write
 // (an agent, git, another editor) with unsaved edits in the tab.
 
+import { encodeModelList, normModelList, type ModelOption } from './models'
+
 export const HUB_SCHEMA = 'rnote.project/1'
 export const HUB_FILE = 'project.rnote'
 
@@ -64,8 +66,18 @@ export type AgentRequest = {
   nonce: string
   handledAt: string
   error: string
+  /** Model and reasoning effort to run with; absent means the CLI's own setting. */
+  model?: string
+  effort?: string
 }
-export type HelperInfo = { protocol: number; version: string; nonce: string; seenAt: string }
+export type HelperInfo = {
+  protocol: number
+  version: string
+  nonce: string
+  seenAt: string
+  /** Codex's model list on the server, so the PC can offer the models the server really has. */
+  codexModels?: ModelOption[]
+}
 
 export type Hub = {
   schema: typeof HUB_SCHEMA
@@ -111,14 +123,20 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
   const o = obj(v)
   if (!str(o.agent)) return null
   const status = REQUEST_STATUSES.includes(o.status as RequestStatus) ? (o.status as RequestStatus) : 'pending'
-  return { id: str(o.id) || `q-${i}`, agent: str(o.agent), prompt: str(o.prompt), status, createdAt: str(o.createdAt), nonce: str(o.nonce), handledAt: str(o.handledAt), error: str(o.error) }
+  const r: AgentRequest = { id: str(o.id) || `q-${i}`, agent: str(o.agent), prompt: str(o.prompt), status, createdAt: str(o.createdAt), nonce: str(o.nonce), handledAt: str(o.handledAt), error: str(o.error) }
+  if (str(o.model)) r.model = str(o.model)
+  if (str(o.effort)) r.effort = str(o.effort)
+  return r
 }
 
 function normHelper(v: unknown): HelperInfo | null {
   const o = obj(v)
   const protocol = typeof o.protocol === 'number' ? o.protocol : 0
   if (!protocol) return null
-  return { protocol, version: str(o.version), nonce: str(o.nonce), seenAt: str(o.seenAt) }
+  const info: HelperInfo = { protocol, version: str(o.version), nonce: str(o.nonce), seenAt: str(o.seenAt) }
+  const models = normModelList(o.codexModels)
+  if (models.length) info.codexModels = models
+  return info
 }
 
 function uniqueIds<T extends { id: string }>(items: T[]): T[] {
@@ -173,7 +191,10 @@ export function encodeHub(hub: Hub): string {
   const design: Record<string, unknown> = { ...hub.design, ...(obj(__design)) }
   const tail: Record<string, unknown> = {}
   if (hub.requests.length) tail.requests = hub.requests
-  if (hub.helper) tail.helper = hub.helper
+  if (hub.helper) {
+    const { codexModels, ...helper } = hub.helper
+    tail.helper = codexModels?.length ? { ...helper, codexModels: encodeModelList(codexModels) } : helper
+  }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
   return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra }, null, 2)}\n`

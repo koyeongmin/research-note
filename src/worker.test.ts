@@ -294,3 +294,43 @@ test('diagnostics list what Orca reports, with hosts counted', async () => {
   assert.equal(d.workspaces.rows.length, 2)
   await worker.deactivate()
 })
+
+test('a chosen model and effort reach only the launch this plugin started', async () => {
+  const root = await makeProject()
+  const event = (agent: string) => ({ agent, workspaceId: 'list-1', workspaceKind: 'folder' as const, command: agent, env: { KEEP: '1' } })
+  let release: (() => void) | null = null
+  const host = mockHost({
+    storage: { lang: 'en' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: 'local' }], truncated: false },
+      'statusBar.update': { ok: true },
+      // held open so the test can run Orca's launch hook while agent.launch is in flight
+      'agent.launch': () => new Promise((resolve) => { release = () => resolve({ terminalId: 't-1' }) })
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const launchWith = async (agent: 'claude' | 'codex', model: string, effort: string) => {
+    release = null
+    const asked = worker.request('agent.ask', { agent, prompt: 'p', model, effort })
+    for (let i = 0; i < 200 && !release; i++) await new Promise((r) => setTimeout(r, 5))
+    // the mock's fire() also waits for in-flight host calls, so let the hook run, then end the launch
+    const fired = worker.hooks.fire('agent.launch.before', event(agent))
+    await new Promise((r) => setTimeout(r, 50))
+    ;(release as (() => void) | null)?.()
+    const decision = await fired
+    await asked
+    assert.equal(decision.kind, 'continue')
+    return decision.kind === 'continue' ? decision.event : null
+  }
+  const claude = await launchWith('claude', 'claude-opus-5-5[1m]', 'high')
+  assert.deepEqual(claude?.env, { KEEP: '1', ANTHROPIC_MODEL: 'claude-opus-5-5[1m]', CLAUDE_CODE_EFFORT_LEVEL: 'high' })
+  assert.equal(claude?.command, 'claude')
+  assert.equal((await launchWith('codex', 'gpt-6.2-sol', 'xhigh'))?.command, 'codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh')
+  assert.equal((await launchWith('codex', 'x; rm -rf ~', 'loud'))?.command, 'codex') // dropped, never on the command line
+  // a launch the person starts on their own is left alone
+  const own = await worker.hooks.fire('agent.launch.before', event('claude'))
+  assert.equal(own.kind, 'continue')
+  if (own.kind === 'continue') assert.deepEqual(own.event.env, { KEEP: '1' })
+  await worker.deactivate()
+})

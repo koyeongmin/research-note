@@ -8,10 +8,11 @@
 // current nonce, which changes after every use. The agent runs in an ordinary Orca terminal, with
 // the person's own permission settings, where its work is visible.
 import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type Hub } from './hub'
+import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
 import * as store from './store'
 
-export type Launch = (agent: AgentId, prompt: string) => Promise<void>
+export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Promise<void>
 
 /** Requests launched (or being launched) by this worker; never run twice. */
 const handled = new Set<string>()
@@ -30,12 +31,26 @@ function trimHandled(hub: Hub): void {
  * One pass over one project's hub: launch what may run, expire what may not, and keep the helper
  * stamp (protocol, version, nonce) current. Writes the file only when something changed.
  */
-export async function helperPass(root: string, launch: Launch, version: string, now = () => Date.now()): Promise<{ launched: number; wrote: boolean }> {
+export async function helperPass(
+  root: string,
+  launch: Launch,
+  version: string,
+  now = () => Date.now(),
+  /** Codex's models on this machine, stamped so the PC can offer them. */
+  codexModels: ModelOption[] = []
+): Promise<{ launched: number; wrote: boolean }> {
   const hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
   const nonce = hub.helper?.nonce ?? ''
   const pending = hub.requests.filter((r) => r.status === 'pending' && !handled.has(r.id))
-  const stale = !hub.helper || hub.helper.protocol !== HELPER_PROTOCOL || hub.helper.version !== version || !hub.helper.nonce
+  // compared as stored (ids and efforts), since labels aren't kept in the file
+  const modelsKey = (m: ModelOption[] | undefined) => JSON.stringify(encodeModelList(m ?? []))
+  const stale =
+    !hub.helper ||
+    hub.helper.protocol !== HELPER_PROTOCOL ||
+    hub.helper.version !== version ||
+    !hub.helper.nonce ||
+    modelsKey(hub.helper.codexModels) !== modelsKey(codexModels)
   if (!pending.length && !stale) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string }>()
@@ -46,7 +61,7 @@ export async function helperPass(root: string, launch: Launch, version: string, 
       continue
     }
     try {
-      await launch(r.agent as AgentId, r.prompt)
+      await launch(r.agent as AgentId, r.prompt, cleanChoice(r.agent as AgentId, r))
       outcomes.set(r.id, { status: 'sent', error: '' })
     } catch (e) {
       outcomes.set(r.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) })
@@ -69,7 +84,8 @@ export async function helperPass(root: string, launch: Launch, version: string, 
       version,
       // a nonce is single-use: once a request ran with it, a copy of the file can't replay it
       nonce: used || !h.helper?.nonce ? newNonce() : h.helper.nonce,
-      seenAt: at
+      seenAt: at,
+      ...(codexModels.length ? { codexModels } : {})
     }
   })
   return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }

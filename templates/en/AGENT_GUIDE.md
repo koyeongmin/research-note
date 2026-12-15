@@ -65,6 +65,8 @@ python .rnote/rnote.py wait j-20250101-093000-1a2b --minutes 3   # short waits o
 python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, killed after 30 s)
 ```
 
+- If the research note sets the run environment to docker (`runner` in `.rnote/project.rnote`), `run` runs the command in a container of that image.
+  Run short tests with `run` too, so they run where training does. Don't call `docker run` yourself; use `--host` only when it must run on the server itself.
 - The command follows `--`. With `--version`, the training code's `rnote.log(...)` attaches to that version, and the run is shown under it.
 - After starting, only check that it started well: a few minutes later, look at `job <id>` for errors in the output.
   Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.

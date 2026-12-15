@@ -255,6 +255,19 @@ Start training with a button, under **Start training** in the **Experiments** ta
   design, records a version, tries a very short run, then starts training. It does not wait for it to finish; it checks
   that it started well and says so in the conversation. A skill's `tasks/train.md` changes this request.
 
+**Run environment** is "On the server" or "Docker container". It is saved in the research note file, so the button
+(from a PC or the server) and the AI starting runs with `rnote.py run` all use the same environment.
+
+- **Docker container**: give an image name (e.g. `pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime`) and the default script
+  runs it: the project folder at `/workspace`, the GPU field passed as `--gpus` (empty: all), and your own user
+  (`--user`) so output files aren't owned by root. Run records (`rnote.log`) carry on inside the container.
+- **Write the run script myself** lets you edit the default script: data folders (`-v /data:/data`), shared memory,
+  environment variables, images from your own registry. `$RNOTE_IMAGE`, `$RNOTE_COMMAND`, `$RNOTE_GPUS`,
+  `$RNOTE_CONTAINER`, `$RNOTE_PROJECT`, `$RNOTE_JOB` and `$RNOTE_VERSION` are set. The Stop button stops the container
+  by the name given with `--name "$RNOTE_CONTAINER"`, so keep that. The script is saved in the note file: pass secrets
+  such as tokens with `--env-file`.
+- From the command line: `rnote.py run --docker-image <image>` or `--docker-script <file>`; `--host` ignores the note's setting.
+
 So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's
 waits are time-limited (Claude Code's background commands stop after two hours); the runner is a process of its own, so
 training carries on after the agent or the terminal ends.

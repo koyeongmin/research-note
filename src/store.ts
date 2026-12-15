@@ -332,6 +332,11 @@ export async function startJob(root: string, command: string, job: JobStart, aut
   if (job.title) args.push('--title', job.title)
   if (job.version) args.push('--version', job.version)
   if (job.gpu) args.push('--gpu', job.gpu)
+  // the environment is always said, so a run started here never depends on a not-yet-saved note
+  if (job.docker) {
+    if (job.docker.image) args.push('--docker-image', job.docker.image)
+    if (job.docker.script.trim()) args.push('--docker-script-text', job.docker.script)
+  } else args.push('--host')
   // one argument: rnote.py hands a command with spaces to the shell, as typed
   args.push('--', command.trim())
   for (const python of PYTHONS) {

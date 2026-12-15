@@ -9,6 +9,7 @@ import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
+import { DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normRunner, runnerIsDefault, type Runner } from './runner'
 
 export const HUB_SCHEMA = 'rnote.project/1'
 export const HUB_FILE = 'project.rnote'
@@ -202,12 +203,15 @@ export type Job = {
   stop?: string
   /** When the runner took the stop. */
   stoppedAt?: string
+  /** Ran in a container of this image ("(script)": the person's run script names it). */
+  image?: string
 }
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
 export const JOB_SILENT_MS = 15 * 60 * 1000
 
-/** A training run the note asks to start (the command itself travels as the request's prompt). */
-export type JobStart = { title: string; version: string; gpu: string }
+/** A training run the note asks to start (the command itself travels as the request's prompt).
+ *  With `docker`, it runs in a container (an image, and the person's run script if any). */
+export type JobStart = { title: string; version: string; gpu: string; docker?: { image: string; script: string } }
 const VERSION_ARG_RE = /^v?\d{1,6}$/
 const GPU_ARG_RE = /^[0-9, ]{0,40}$/
 
@@ -218,7 +222,12 @@ export function cleanJobStart(v: unknown): JobStart | null {
   const version = str(o.version).trim()
   const gpu = str(o.gpu).replace(/\s+/g, '')
   if ((version && !VERSION_ARG_RE.test(version)) || !GPU_ARG_RE.test(gpu)) return null
-  return { title, version, gpu }
+  if (o.docker === undefined || o.docker === null || o.docker === false) return { title, version, gpu }
+  const dk = obj(o.docker)
+  const image = str(dk.image).trim()
+  const script = str(dk.script)
+  if ((image && !DOCKER_IMAGE_RE.test(image)) || (!image && !script.trim()) || script.length > DOCKER_SCRIPT_MAX) return null
+  return { title, version, gpu, docker: { image, script } }
 }
 
 export type HelperInfo = {
@@ -249,6 +258,8 @@ export type Hub = {
   listener: Listener | null
   /** Runs started with `rnote.py run`, oldest first; their runner writes them. */
   jobs: Job[]
+  /** Where runs happen (on the server, or in a docker container); rnote.py reads it too. */
+  runner: Runner
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -387,7 +398,7 @@ function normListener(v: unknown): Listener | null {
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
-const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
+const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
 
 function normJob(v: unknown): Job | null {
   const o = obj(v)
@@ -450,6 +461,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     skills: {},
     listener: null,
     jobs: [],
+    runner: defaultRunner(),
     extra: {}
   }
 }
@@ -485,7 +497,8 @@ export function normalizeHub(input: unknown): Hub {
   hub.skills = normSkills(o.skills)
   hub.listener = normListener(o.listener)
   hub.jobs = uniqueIds((Array.isArray(o.jobs) ? o.jobs : []).map(normJob).filter((x): x is Job => !!x)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs'].includes(k)) hub.extra[k] = v
+  hub.runner = normRunner(o.runner)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -504,6 +517,7 @@ export function encodeHub(hub: Hub): string {
   const tail: Record<string, unknown> = {}
   const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
   if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
+  if (!runnerIsDefault(hub.runner)) tail.runner = hub.runner
   if (hub.jobs.length) tail.jobs = hub.jobs
   if (hub.requests.length) tail.requests = hub.requests
   if (hub.listener) {
@@ -631,6 +645,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     helper: pick(base.helper, outside.helper, mine.helper),
     skills: pickObj(base.skills, outside.skills, mine.skills) as Hub['skills'],
     listener: pick(base.listener, outside.listener, mine.listener),
+    runner: pickObj(base.runner, outside.runner, mine.runner) as Runner,
     jobs: mergeList(base.jobs, outside.jobs, mine.jobs).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }

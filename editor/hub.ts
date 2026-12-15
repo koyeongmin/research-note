@@ -39,6 +39,7 @@ import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/s
 import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
+import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem } from '../src/runner'
 import { clampZoom, flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
@@ -134,6 +135,8 @@ const ui = {
   /** The training start form (filled from the newest run the first time it shows). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
   jobStarting: false,
+  /** The person's run script while "write my own" is off, to bring back when it is on again. */
+  scriptBackup: '',
   /** The run couldn't be started from here: the command to run in the project's terminal. */
   runManual: null as null | { reason: string; command: string; copied?: boolean; failed?: boolean },
   /** An agent was asked and nothing arrived since: the next outside write is announced. */
@@ -1497,6 +1500,9 @@ function manualRun(command: string, job: JobStart): string {
     job.title ? ` --title ${q(job.title)}` : '',
     job.version ? ` --version ${job.version}` : '',
     job.gpu ? ` --gpu ${job.gpu}` : '',
+    job.docker?.image ? ` --docker-image ${job.docker.image}` : '',
+    job.docker?.script.trim() ? ' --docker-script <script.sh>' : '',
+    job.docker ? '' : ' --host',
     ` -- ${q(command)}`
   ].join('')
 }
@@ -1521,9 +1527,11 @@ async function startTraining(): Promise<void> {
   const f = jobForm()
   const command = f.command.trim()
   if (!command || ui.jobStarting || !editable()) return
-  const job = cleanJobStart(f)
+  const r0 = hub.runner
+  const problem = runnerProblem(r0)
+  const job = problem ? null : cleanJobStart({ ...f, docker: r0.docker ? { image: r0.image, script: r0.script } : undefined })
   if (!job) {
-    ui.notice = { tone: 'error', text: t('h.run.badArgs') }
+    ui.notice = { tone: 'error', text: t(problem === 'image' ? 'h.run.badImage' : problem === 'missing' ? 'h.run.needImage' : 'h.run.badArgs') }
     render()
     return
   }
@@ -1574,6 +1582,61 @@ function runManualBox(): HTMLElement | null {
   )
 }
 
+/** Where runs happen, kept in the note (rnote.py reads it too, so an agent's runs go there as well). */
+function envBlock(): HTMLElement {
+  const r = hub.runner
+  const setDocker = (on: boolean) => update((d) => { d.runner.docker = on }, true)
+  const custom = !!r.script
+  const toggleCustom = () =>
+    update((d) => {
+      if (custom) {
+        ui.scriptBackup = d.runner.script
+        d.runner.script = ''
+      } else d.runner.script = ui.scriptBackup || dockerScriptTemplate(getLang())
+    }, true)
+  const problem = runnerProblem(r)
+  let script: HTMLElement | null = null
+  if (r.docker && custom) {
+    const ta = textarea('run:script', r.script, '', (v) => update((d) => { d.runner.script = v }), 10)
+    ta.classList.add('mono', 'script')
+    ta.spellcheck = false
+    script = h(
+      'div',
+      { class: 'scriptbox' },
+      ta,
+      h('div', { class: 'row' }, h('span', { class: 'muted small' }, t('h.run.scriptHelp')), h('span', { class: 'spacer' }), button(t('h.run.scriptReset'), () => update((d) => { d.runner.script = dockerScriptTemplate(getLang()) }, true), 'btn small ghost', { disabled: !editable() }))
+    )
+  } else if (r.docker) {
+    script = h('details', { class: 'scriptview' }, h('summary', { class: 'muted small' }, t('h.run.scriptShow')), h('pre', { class: 'jobtail' }, DOCKER_SCRIPT))
+  }
+  return h(
+    'div',
+    { class: 'runenv' },
+    h(
+      'div',
+      { class: 'row' },
+      h('span', { class: 'envlabel' }, t('h.run.env')),
+      h(
+        'div',
+        { class: 'seg2', role: 'radiogroup', 'aria-label': t('h.run.env') },
+        button(t('h.run.envHost'), () => setDocker(false), r.docker ? '' : 'on', { role: 'radio', 'aria-checked': r.docker ? 'false' : 'true', disabled: !editable() }),
+        button(t('h.run.envDocker'), () => setDocker(true), r.docker ? 'on' : '', { role: 'radio', 'aria-checked': r.docker ? 'true' : 'false', disabled: !editable() })
+      ),
+      h('span', { class: 'muted small' }, t(r.docker ? 'h.run.envDockerDesc' : 'h.run.envHostDesc'))
+    ),
+    r.docker
+      ? h(
+          'div',
+          { class: 'runform docker' },
+          h('label', { class: 'wide' }, h('span', null, t('h.run.image')), input('run:image', r.image, 'pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime', (v) => update((d) => { d.runner.image = v.trim() }), { class: 'mono', spellcheck: 'false' })),
+          h('label', { class: 'check wide' }, h('input', { type: 'checkbox', checked: custom, disabled: !editable(), onchange: toggleCustom }), h('span', null, t('h.run.custom')))
+        )
+      : null,
+    script,
+    r.docker && problem ? h('p', { class: 'note error' }, t(problem === 'image' ? 'h.run.badImage' : 'h.run.needImage')) : null
+  )
+}
+
 function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
   const f = jobForm()
   const rerender = () => {
@@ -1591,8 +1654,9 @@ function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
       h('label', { class: 'wide' }, h('span', null, t('h.run.command')), input('run:command', f.command, 'python train.py --epochs 100', (v) => { f.command = v; rerender() }, { class: 'mono', spellcheck: 'false' })),
       h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v })),
       h('label', null, h('span', null, t('h.run.version')), select('run:version', f.version, versionOptions, (v) => { f.version = v }, t('h.run.version'))),
-      h('label', null, h('span', null, t('h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v }))
+      h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v }))
     ),
+    envBlock(),
     notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
     h(
       'div',
@@ -1684,6 +1748,7 @@ function jobRow(j: Job): HTMLElement {
         took ? (live ? t('h.job.for', { d: took }) : t('h.job.took', { d: took })) : '',
         j.exitCode !== undefined && j.exitCode !== 0 && !live ? t('h.job.exit', { code: j.exitCode }) : '',
         j.gpu ? `GPU ${j.gpu}` : '',
+        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) : '',
         j.author ?? '',
         j.id
       ]

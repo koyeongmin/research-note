@@ -11,6 +11,7 @@ import { buildPrompt, tabTag } from './prompts'
 import { builtinSkill, type Skill } from './skills'
 import { skillTasks } from './skill-tasks'
 import { PLUGIN_VERSION } from './version'
+import { DOCKER_SCRIPT, dockerScriptTemplate, normRunner, runnerProblem } from './runner'
 import { rnotePy } from './generated/assets'
 import * as store from './store'
 
@@ -83,7 +84,7 @@ test('rnote.py run: the command runs detached, its run and metrics are linked, t
   assert.equal(seen.metrics?.best, 0.5)
   assert.ok(seen.tail?.includes('epoch 2'))
 
-  assert.equal(await fs.readFile(join(root, '.rnote/jobs/.gitignore'), 'utf8'), '*.log\n*.stop\n*.tmp\n')
+  assert.equal(await fs.readFile(join(root, '.rnote/jobs/.gitignore'), 'utf8'), '*.log\n*.stop\n*.tmp\n*.sh\n')
   const list = await rnote(root, ['jobs'])
   assert.ok(list.out.includes(`${id} [finished] v002 quick`), list.out)
 })
@@ -284,4 +285,64 @@ test('the train button is built in, sits in the experiments tab and talks in the
   assert.ok(train.body.includes('rnote.py run'))
   const en = skillTasks(builtinSkill('design', 'en') as Skill, 'en').find((x) => x.id === 'train')!
   assert.ok(en.body.includes('rnote.py run'))
+})
+
+test('docker: the note\'s run settings are used by rnote.py run (unless --host), with the run script\'s values', async () => {
+  const root = await project()
+  const hub = normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
+  // a stand-in for docker run: shows what the script gets, then runs the command here
+  hub.runner = { docker: true, image: 'pytorch/pytorch:2.4.0', script: 'echo "IMG=$RNOTE_IMAGE GPUS=$RNOTE_GPUS NAME=$RNOTE_CONTAINER JOB=$RNOTE_JOB"\nexec bash -lc "$RNOTE_COMMAND"' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  assert.ok(encodeHub(hub).includes('"runner"'))
+
+  const r = await rnote(root, ['run', '--gpu', '0,1', '--', 'python3', 'train.py', '1'])
+  const id = jobIdOf(r.out)
+  assert.ok(r.out.includes(`rnote-${id}`), r.out)
+  const waited = await rnote(root, ['wait', id, '--minutes', '0.5', '--lines', '40'])
+  assert.equal(waited.code, 0, waited.out)
+  assert.ok(waited.out.includes(`IMG=pytorch/pytorch:2.4.0 GPUS="device=0,1" NAME=rnote-${id} JOB=${id}`), waited.out)
+  const job = await readJob(root, id)
+  assert.deepEqual(job.docker, { image: 'pytorch/pytorch:2.4.0', container: `rnote-${id}`, custom: true })
+  assert.equal(job.runs.length, 1, 'the run is linked through RNOTE_JOB')
+  assert.equal((await readHub(root)).jobs.find((j) => j.id === id)?.image, 'pytorch/pytorch:2.4.0')
+  assert.ok((await fs.readFile(join(root, '.rnote/jobs/.gitignore'), 'utf8')).includes('*.sh'))
+
+  const onHost = jobIdOf((await rnote(root, ['run', '--host', '--', 'python3', 'train.py', '1'])).out)
+  await rnote(root, ['wait', onHost, '--minutes', '0.5'])
+  assert.equal((await readJob(root, onHost)).docker, undefined)
+
+  const bad = await rnote(root, ['run', '--docker-image', 'bad image; rm', '--', 'true'])
+  assert.notEqual(bad.code, 0)
+
+  // the start button passes the environment itself (never depending on an unsaved note)
+  const viaStore = await store.startJob(root, 'python3 train.py 1', { title: '', version: '', gpu: '', docker: { image: 'img:2', script: 'echo "IMG=$RNOTE_IMAGE"\nexec bash -lc "$RNOTE_COMMAND"' } })
+  await rnote(root, ['wait', viaStore, '--minutes', '0.5'])
+  assert.ok((await fs.readFile(join(root, `.rnote/jobs/${viaStore}.log`), 'utf8')).includes('IMG=img:2'))
+  const hostViaStore = await store.startJob(root, 'python3 train.py 1', { title: '', version: '', gpu: '' })
+  assert.equal((await readJob(root, hostViaStore)).docker, undefined, 'no docker in the request: --host, whatever the note says')
+  await rnote(root, ['wait', hostViaStore, '--minutes', '0.5'])
+})
+
+test('docker settings: normalised, validated, merged, and the default script matches rnote.py', () => {
+  assert.deepEqual(normRunner({ docker: true, image: ' img:1 ', script: 'x' }), { docker: true, image: 'img:1', script: 'x' })
+  assert.deepEqual(normRunner('nonsense'), { docker: false, image: '', script: '' })
+  assert.equal(runnerProblem({ docker: true, image: 'a b', script: '' }), 'image')
+  assert.equal(runnerProblem({ docker: true, image: '', script: ' ' }), 'missing')
+  assert.equal(runnerProblem({ docker: false, image: '', script: '' }), '')
+  assert.equal(cleanJobStart({ docker: { image: 'bad image', script: '' } }), null)
+  assert.equal(cleanJobStart({ docker: { image: '', script: '' } }), null)
+  assert.deepEqual(cleanJobStart({ title: 't', docker: { image: 'img:1', script: '' } })?.docker, { image: 'img:1', script: '' })
+  assert.ok(!encodeHub(emptyHub('t0')).includes('"runner"'), 'the default stays out of the file')
+
+  const base = emptyHub('t0')
+  const outside = structuredClone(base)
+  outside.runner.image = 'img:from-pc'
+  const mine = structuredClone(base)
+  mine.runner.docker = true
+  assert.deepEqual(mergeHub(base, outside, mine).runner, { docker: true, image: 'img:from-pc', script: '' })
+
+  const m = /DOCKER_SCRIPT = """([\s\S]*?)"""/.exec(rnotePy)
+  assert.ok(m)
+  assert.equal(m![1].replace(/\\\\/g, '\\'), DOCKER_SCRIPT)
+  assert.ok(dockerScriptTemplate('ko').endsWith(DOCKER_SCRIPT) && dockerScriptTemplate('en').includes('$RNOTE_CONTAINER'))
 })

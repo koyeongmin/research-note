@@ -175,6 +175,15 @@ textarea:disabled, input:disabled { opacity: .7; }
 .runform label.wide { grid-column: 1 / -1; }
 .runform input, .runform select { width: 100%; box-sizing: border-box; }
 .runform input.mono { font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; }
+.runenv { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.runenv .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.runenv .envlabel { font-size: 12px; color: var(--muted-fg); }
+.runenv .runform { margin: 0; }
+.runform label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); }
+.runform label.check input { width: auto; }
+.scriptbox textarea.script { font-family: var(--mono); font-size: 12px; font-variant-ligatures: none; white-space: pre; overflow-x: auto; line-height: 1.45; }
+.scriptbox .row .spacer { flex: 1; }
+.scriptview pre { margin-top: 6px; }
 .sec.train .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sec.train .notice { margin-top: 10px; }
 .tabtag { align-self: flex-end; font-size: 10.5px; color: var(--muted-fg); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-bottom: 2px; }

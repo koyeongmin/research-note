@@ -937,6 +937,21 @@ HUB_EVERY_S = 30          # at most this often into project.rnote while somethin
 HUB_BEAT_S = 300          # and at least this often while running
 STOP_GRACE_S = 30         # after a stop: this long to exit cleanly, then killed
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+JOBS_GITIGNORE = ("*.log", "*.stop", "*.tmp", "*.sh")  # outputs are large; a run script may hold secrets
+DOCKER_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$")
+DOCKER_SCRIPT_MAX = 8000
+
+# How a run starts in a container: the default run script. The runner runs it with bash in the
+# project folder, with these set: RNOTE_IMAGE, RNOTE_COMMAND (the training command), RNOTE_GPUS
+# (for --gpus), RNOTE_CONTAINER (the container's name, which a stop uses), RNOTE_PROJECT (the
+# project folder), RNOTE_JOB and RNOTE_VERSION (passed in, so rnote.log links its run).
+# The research note shows the same lines (src/runner.ts; a test keeps them equal).
+DOCKER_SCRIPT = """exec docker run --rm --init --name "$RNOTE_CONTAINER" --gpus "$RNOTE_GPUS" \\
+  --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size 8g \\
+  -v "$RNOTE_PROJECT":/workspace -w /workspace -v /etc/localtime:/etc/localtime:ro \\
+  -e RNOTE_JOB -e RNOTE_VERSION -e RNOTE_ROOT=/workspace -e PYTHONUNBUFFERED=1 \\
+  "$RNOTE_IMAGE" bash -lc "$RNOTE_COMMAND"
+"""
 
 
 def _job_path(root: str, job_id: str, ext: str = "json") -> str:
@@ -1088,6 +1103,8 @@ def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
         entry["tail"] = job["tail"]
     if job.get("stopRequestedAt"):
         entry["stoppedAt"] = job["stopRequestedAt"]
+    if isinstance(job.get("docker"), dict):
+        entry["image"] = job["docker"].get("image") or "(script)"
     return entry
 
 
@@ -1157,6 +1174,45 @@ def _hub_stop(root: str, job_id: str) -> bool:
     return False
 
 
+def _jobs_gitignore(jdir: str) -> None:
+    ignore = os.path.join(jdir, ".gitignore")
+    try:
+        with open(ignore, "r", encoding="utf-8") as f:
+            have = f.read().split()
+    except OSError:
+        have = []
+    missing = [p for p in JOBS_GITIGNORE if p not in have]
+    if missing:
+        with open(ignore, "a", encoding="utf-8") as f:
+            f.write("".join(p + "\n" for p in missing))
+
+
+def note_runner(root: str) -> Dict[str, Any]:
+    """The research note's run settings: {"docker": bool, "image": str, "script": str}."""
+    runner = (_read_hub(root) or {}).get("runner")
+    return runner if isinstance(runner, dict) else {}
+
+
+def _docker_settings(root: str, image: Optional[str], script: Optional[str], host: bool) -> Optional[Dict[str, str]]:
+    if host:
+        return None
+    if image is None and script is None:
+        note = note_runner(root)
+        if not note.get("docker"):
+            return None
+        image, script = str(note.get("image") or ""), str(note.get("script") or "")
+    image = (image or "").strip()
+    script = (script or "").strip()
+    if image and not DOCKER_IMAGE_RE.match(image):
+        raise SystemExit(_say(f"도커 이미지 이름이 올바르지 않아요: {image!r}", f"Not a docker image name: {image!r}"))
+    if not image and not script:
+        raise SystemExit(_say("도커로 실행하려면 이미지 이름(또는 실행 스크립트)이 필요해요.",
+                              "Running in docker needs an image name (or a run script)."))
+    if len(script) > DOCKER_SCRIPT_MAX:
+        raise SystemExit(_say("실행 스크립트가 너무 길어요.", "The run script is too long."))
+    return {"image": image, "script": script}
+
+
 def start_job(
     command: List[str],
     root: Optional[str] = None,
@@ -1165,15 +1221,18 @@ def start_job(
     author: Optional[str] = None,
     gpu: Optional[str] = None,
     cwd: Optional[str] = None,
+    docker_image: Optional[str] = None,
+    docker_script: Optional[str] = None,
+    host: bool = False,
 ) -> Dict[str, Any]:
-    """Starts `command` under a detached supervisor and returns its job record."""
+    """Starts `command` under a detached supervisor and returns its job record. In a container when
+    a docker image or run script is given, or (unless `host`) when the research note's run settings
+    say so (project.rnote "runner"), so an agent's runs use the same environment as the button's."""
     root = root or find_root()
     d = _ensure(root)
     os.makedirs(d["jobs"], exist_ok=True)
-    ignore = os.path.join(d["jobs"], ".gitignore")
-    if not os.path.exists(ignore):  # outputs can be large: git keeps the records, not the logs
-        with open(ignore, "w", encoding="utf-8") as f:
-            f.write("*.log\n*.stop\n*.tmp\n")
+    _jobs_gitignore(d["jobs"])
+    docker = _docker_settings(root, docker_image, docker_script, host)
     if not command:
         raise SystemExit(_say("실행할 명령이 없어요: rnote.py run -- python train.py ...",
                               "Nothing to run: rnote.py run -- python train.py ..."))
@@ -1212,6 +1271,10 @@ def start_job(
         "runs": [],
         "tail": "",
     }
+    if docker:
+        job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": bool(docker["script"])}
+        with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/usr/bin/env bash\n" + (docker["script"] or DOCKER_SCRIPT).rstrip() + "\n")
     _write_json(_job_path(root, job_id), job)
     log = open(_job_path(root, job_id, "log"), "ab")
     kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "cwd": root, "close_fds": True}
@@ -1248,6 +1311,14 @@ def start_job(
         return _read_json(_job_path(root, job_id))
     except Exception:
         return job
+
+
+def _docker(args: List[str]) -> None:
+    """A docker command on the side (stopping a container); never waited for, never fatal."""
+    try:
+        subprocess.Popen(["docker", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1288,18 +1359,28 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
     env.update({"RNOTE_JOB": job_id, "RNOTE_ROOT": root, "PYTHONUNBUFFERED": "1"})
     if job.get("version"):
         env["RNOTE_VERSION"] = job["version"]
-    if job.get("gpu"):
+    docker = job.get("docker") if isinstance(job.get("docker"), dict) else None
+    if docker:
+        gpu = str(job.get("gpu") or "")
+        env.update({"RNOTE_IMAGE": docker.get("image") or "", "RNOTE_COMMAND": job.get("commandLine") or "",
+                    "RNOTE_GPUS": f'"device={gpu}"' if gpu else "all", "RNOTE_CONTAINER": docker["container"],
+                    "RNOTE_PROJECT": root, "RNOTE_VERSION": job.get("version") or ""})
+    elif job.get("gpu"):
         env["CUDA_VISIBLE_DEVICES"] = job["gpu"]
     log = open(_job_path(root, job_id, "log"), "ab")
     kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT,
-                              "cwd": job.get("cwd") or root, "env": env, "shell": bool(job.get("shell"))}
+                              "cwd": job.get("cwd") or root, "env": env, "shell": bool(job.get("shell")) and not docker}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
     else:
         kwargs["start_new_session"] = True  # its own group, so a stop reaches its workers too
     job["supervisorPid"] = os.getpid()
     try:
-        cmd = job["command"][0] if job.get("shell") else job["command"]
+        if docker:
+            cmd: Any = ["bash", _job_path(root, job_id, "sh")]
+            kwargs["cwd"] = root
+        else:
+            cmd = job["command"][0] if job.get("shell") else job["command"]
         proc = subprocess.Popen(cmd, **kwargs)
     except Exception as exc:
         log.close()
@@ -1338,9 +1419,13 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
                 stop_at = now
                 job["stopRequestedAt"] = _now()
                 _kill(proc, hard=False)
+                if docker:
+                    _docker(["stop", "-t", str(STOP_GRACE_S - 5), docker["container"]])
                 last_beat = 0
         elif not killed and now - stop_at > STOP_GRACE_S:
             killed = True
+            if docker:
+                _docker(["kill", docker["container"]])
             _kill(proc, hard=True)
         if now - last_beat >= JOB_BEAT_S:
             last_beat = now
@@ -1686,8 +1771,18 @@ def _job_cmd(args: argparse.Namespace) -> List[str]:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu)
+    script = None
+    if args.docker_script:
+        with open(args.docker_script, "r", encoding="utf-8") as f:
+            script = f.read()
+    elif args.docker_script_text is not None:
+        script = args.docker_script_text
+    job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu,
+                    docker_image=args.docker_image, docker_script=script, host=args.host)
     print(_job_line(job))
+    if isinstance(job.get("docker"), dict):
+        print(_say(f"  도커: {job['docker'].get('image') or '(스크립트)'}, 컨테이너 {job['docker']['container']}",
+                   f"  docker: {job['docker'].get('image') or '(script)'}, container {job['docker']['container']}"))
     if job.get("status") in JOB_DONE:
         tail = _tail(os.path.join(args.root, job["log"]), lines=20)
         if tail:
@@ -1719,6 +1814,9 @@ def _print_job(root: str, job: Dict[str, Any], lines: int) -> None:
     for k in ("commandLine", "cwd", "gpu", "createdAt", "startedAt", "endedAt", "heartbeatAt", "exitCode", "note", "log"):
         if job.get(k) not in (None, ""):
             print(f"  {k}: {job[k]}")
+    if isinstance(job.get("docker"), dict):
+        dk = job["docker"]
+        print(f"  docker: {dk.get('image') or '-'} (container {dk.get('container')}{', own script' if dk.get('custom') else ''})")
     if job.get("runs"):
         print(f"  runs: {', '.join(job['runs'])}")
     tail = _tail(os.path.join(root, job.get("log") or ""), lines=lines, limit=20000) if lines else ""
@@ -1808,7 +1906,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--version", help="the version it tests (default: $RNOTE_VERSION; else rnote.log picks the newest)")
     sp.add_argument("--title", help="what this run is for, in a few words")
     sp.add_argument("--author", help="claude, codex, user ...")
-    sp.add_argument("--gpu", help="sets CUDA_VISIBLE_DEVICES, e.g. 0 or 0,1")
+    sp.add_argument("--gpu", help="sets CUDA_VISIBLE_DEVICES (in docker: --gpus), e.g. 0 or 0,1")
+    sp.add_argument("--docker-image", help="run in a container of this image (default: the research note's run settings)")
+    sp.add_argument("--docker-script", metavar="FILE", help="your own container run script (see DOCKER_SCRIPT in rnote.py)")
+    sp.add_argument("--docker-script-text", help=argparse.SUPPRESS)
+    sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4")
     sp.set_defaults(func=cmd_run)
 

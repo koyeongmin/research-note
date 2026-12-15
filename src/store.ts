@@ -165,6 +165,23 @@ export async function prepareAgentDir(root: string): Promise<string> {
   return dir
 }
 
+/**
+ * After a plugin update, a conversation's agent may still wait with the old chat_wait.py: replaces
+ * it (only where one exists); the running copy sees the change and hands over to the new one.
+ */
+export async function refreshChatWait(root: string): Promise<boolean> {
+  const script = join(paths(root).base, AGENT_DIR, CHAT_WAIT_FILE)
+  let current: string
+  try {
+    current = await fs.readFile(script, 'utf8')
+  } catch {
+    return false
+  }
+  if (current === CHAT_WAIT_PY) return false
+  await writeAtomic(script, CHAT_WAIT_PY)
+  return true
+}
+
 /** Writes a prompt too long for agent.launch; returns its path relative to the project. */
 export async function writePromptFile(root: string, prompt: string, now = Date.now()): Promise<string> {
   const dir = await prepareAgentDir(root)

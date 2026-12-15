@@ -99,16 +99,18 @@ function ideaRules(lang: Lang): string {
     ? [
         '아이디어 카드 규칙:',
         '- 카드는 대화가 길어져도 잊히지 않게 하는 기록이에요. 대화에서 아이디어가 더 구체화되면 그 카드의 detail(무엇·왜)과 how(구현 방법), stage를 고쳐 최신으로 유지해요. text는 짧은 제목으로 둬요.',
-        '- status는 연구자가 정해요. 바꾸지 마세요. status가 applied와 다르면 아직 설계에 반영하지 않은 결정이에요.',
-        '- adopted(채택): 확정된 결정이에요. 관련 단계(stage)의 design.flow에 넣어요. dropped(폐기): design.flow에서 그 내용을 빼요. hold(보류): 설계는 그대로 두고 기억만 해요. new로 되돌아왔는데 applied가 남아 있으면 그 아이디어로 바꿨던 내용을 되돌려요.',
-        '- 반영하고 나면 그 카드의 applied를 지금의 status 값으로 바꿔요(new면 applied를 지워요).'
+        '- status는 연구자가 정해요. 바꾸지 마세요. 설계(design.flow)에는 채택(adopted)한 아이디어만 들어가요.',
+        '- status가 adopted인데 applied가 adopted가 아니면: 확정된 결정이니 관련 단계(stage)의 design.flow에 넣어요. stage가 비어 있으면 알맞은 단계 id를 적어요.',
+        '- applied가 adopted인데 status가 더는 adopted가 아니면(hold·dropped·new): 그 아이디어로 넣었던 내용을 design.flow에서 빼요.',
+        '- 처리하고 나면 그 카드의 applied를 지금의 status 값으로 바꿔요.'
       ].join('\n')
     : [
         'Idea card rules:',
         '- Cards are the record that survives a long conversation. When the conversation makes an idea more concrete, update that card\'s detail (what and why), how (how to build it) and stage. Keep text a short title.',
-        '- People set status; never change it. When status differs from applied, the decision is not in the design yet.',
-        '- adopted: a settled decision; put it into design.flow at its step (stage). dropped: take it out of design.flow. hold: leave the design as it is and keep it in mind. Back to new with applied still set: undo what that idea changed.',
-        '- Once handled, set the card\'s applied to its current status (remove applied when it is new).'
+        '- People set status; never change it. Only adopted ideas belong in the design (design.flow).',
+        '- status adopted but applied is not adopted: a settled decision; put it into design.flow at its step (stage). When stage is empty, set the fitting step id.',
+        '- applied is adopted but status no longer is (hold, dropped, new): take what that idea put into design.flow out again.',
+        '- Once handled, set the card\'s applied to its current status.'
       ].join('\n')
 }
 
@@ -116,7 +118,7 @@ function ideaRules(lang: Lang): string {
 function pendingIdeas(hub: Hub, lang: Lang): string {
   const list = hub.design.ideas.filter(ideaPending)
   if (!list.length) return ''
-  const label = (st: string) => (lang === 'ko' ? { adopted: '채택', hold: '보류', dropped: '폐기', new: '미정으로 되돌림' } : { adopted: 'adopted', hold: 'on hold', dropped: 'dropped', new: 'back to undecided' })[st] ?? st
+  const label = (st: string) => (lang === 'ko' ? { adopted: '채택 → 설계에 넣기', hold: '보류 → 설계에서 빼기', dropped: '폐기 → 설계에서 빼기', new: '채택 취소 → 설계에서 빼기' } : { adopted: 'adopted -> put into the design', hold: 'on hold -> take out', dropped: 'dropped -> take out', new: 'no longer adopted -> take out' })[st] ?? st
   return [
     lang === 'ko' ? '\n아직 설계에 반영하지 않은 아이디어 결정 (위 규칙대로 먼저 반영해 주세요):' : '\nIdea decisions not in the design yet (carry them in first, by the rules above):',
     ...list.map((i) => `- ${label(i.status)}: ${i.text} (id ${i.id}${i.stage ? `, stage ${i.stage}` : ''})`)

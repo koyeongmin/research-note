@@ -231,12 +231,15 @@ test('an idea card keeps its detail, how-to and step, and knows when its status 
   assert.equal(a.detail, 'blend pairs')
   assert.equal(a.how, 'alpha 0.2 in preprocess')
   assert.equal(a.stage, 'preprocess')
-  assert.ok(ideaPending(a))
+  assert.ok(ideaPending(a)) // adopted, not in the design yet
   assert.ok(!ideaPending(b))
   assert.equal(c.applied, '')
   assert.ok(!ideaPending(c))
-  // undecided again after being carried in: pending (the agent undoes it)
-  assert.ok(ideaPending({ ...b, status: 'new' }))
+  // dropped without ever being in the design: nothing to do
+  assert.ok(!ideaPending({ ...b, applied: '' }))
+  // no longer adopted after being carried in: it must come out
+  assert.ok(ideaPending({ ...a, applied: 'adopted', status: 'hold' }))
+  assert.ok(!ideaPending({ ...a, applied: 'adopted' }))
   const text = encodeHub(hub)
   assert.ok(text.includes('"how": "alpha 0.2 in preprocess"'))
   assert.ok(!/"i-3"[^}]*"detail"/.test(text)) // empty optional fields stay out of the file

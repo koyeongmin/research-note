@@ -53,10 +53,11 @@ TEXT = {
         'other': '이 프로젝트의 연구노트가 아니에요(다른 프로젝트의 대화예요).',
         'nofile': '.rnote/project.rnote를 읽지 못했어요.',
         'ideas': '[연구노트 대화] 연구자가 아이디어 카드의 상태를 바꿨어요:',
-        'status': {'adopted': '채택', 'hold': '보류', 'dropped': '폐기', 'new': '미정으로 되돌림'},
+        'status': {'adopted': '채택 → 설계에 넣기', 'hold': '보류 → 설계에서 빼기', 'dropped': '폐기 → 설계에서 빼기', 'new': '채택 취소 → 설계에서 빼기'},
         'stage': '단계', 'detail': '세부', 'how': '구현',
-        'apply': '이 결정을 설계에 반영해 주세요. 채택은 확정된 결정이니 관련 단계(stage)의 design.flow에 넣고, 폐기는 design.flow에서 그 내용을 빼고, 보류는 설계는 그대로 두고 기억만 해요. 미정으로 되돌린 건 그 아이디어로 바꿨던 내용을 되돌려요. 처리한 아이디어마다 applied를 지금의 status 값으로 바꾸고(미정이면 applied를 지워요) status는 바꾸지 마세요. 무엇을 바꿨는지 design.chat에 짧게 한 번만 알려 주세요.',
+        'apply': '이 결정을 설계에 반영해 주세요. 채택은 확정된 결정이니 관련 단계(stage)의 design.flow에 넣어요(stage가 비어 있으면 알맞은 단계 id를 stage에 적어요). 채택이 풀린 아이디어(보류·폐기·취소)는 그 아이디어로 넣었던 내용을 design.flow에서 빼요. 처리한 카드마다 applied를 지금의 status 값으로 바꾸고 status는 바꾸지 마세요. detail(무엇·왜)이나 how(구현 방법)가 비어 있으면 대화를 바탕으로 채워요. 무엇을 바꿨는지 design.chat에 짧게 한 번만 알려 주세요.',
         'next': '다 했으면 다시 기다려 주세요:',
+        'updated': '[연구노트 대화] 이 대기 스크립트가 새 버전으로 바뀌었어요. 같은 명령을 다시 실행해 계속 기다려 주세요:',
     },
     'en': {
         'new': "[Research Note chat] The person's new message",
@@ -68,10 +69,11 @@ TEXT = {
         'other': "This is not this project's research note (the conversation belongs to another project).",
         'nofile': 'Could not read .rnote/project.rnote.',
         'ideas': '[Research Note chat] The person changed the status of idea cards:',
-        'status': {'adopted': 'adopted', 'hold': 'on hold', 'dropped': 'dropped', 'new': 'back to undecided'},
+        'status': {'adopted': 'adopted -> put into the design', 'hold': 'on hold -> take out of the design', 'dropped': 'dropped -> take out of the design', 'new': 'no longer adopted -> take out of the design'},
         'stage': 'step', 'detail': 'detail', 'how': 'how',
-        'apply': 'Carry these decisions into the design. Adopted is a settled decision: put it into design.flow at its step (stage). Dropped: take it out of design.flow. On hold: leave the design as it is and keep it in mind. Back to undecided: undo what that idea changed. For each idea you handled, set applied to its current status (remove applied when it is undecided) and leave status alone. Say briefly, once, in design.chat what you changed.',
+        'apply': 'Carry these decisions into the design. Adopted is a settled decision: put it into design.flow at its step (stage; when empty, set stage to the fitting step id). An idea no longer adopted (on hold, dropped, undone): take what it put into design.flow out again. For each card you handled, set applied to its current status and leave status alone. Fill in detail (what and why) or how (how to build it) when empty, from the conversation. Say briefly, once, in design.chat what you changed.',
         'next': 'When done, wait again:',
+        'updated': '[Research Note chat] This wait script was updated. Run the same command again to keep waiting:',
     },
 }
 
@@ -130,8 +132,8 @@ def idea_changes(data, reported):
         if not isinstance(it, dict) or not it.get('id'):
             continue
         status = it.get('status') or 'new'
-        applied = it.get('applied') or 'new'
-        if status != applied and reported.get(it['id']) != status:
+        # only adopted ideas belong in the design: a card waits when it must go in or come out
+        if (status == 'adopted') != (it.get('applied') == 'adopted') and reported.get(it['id']) != status:
             out.append(it)
     return out
 
@@ -205,7 +207,7 @@ def main():
         ideas = {str(it.get('id')): it for it in ((data.get('design') or {}).get('ideas') or []) if isinstance(it, dict)}
         for k in list(reported):
             it = ideas.get(k)
-            if it is None or (it.get('applied') or 'new') == (it.get('status') or 'new'):
+            if it is None or ((it.get('status') or 'new') == 'adopted') == (it.get('applied') == 'adopted'):
                 del reported[k]
         listener = {
             'chat': a.chat, 'agent': a.agent, 'token': token,
@@ -217,6 +219,11 @@ def main():
         save(data)
 
     start = time.time()
+    me = os.path.abspath(__file__)
+    try:
+        my_mtime = os.stat(me).st_mtime_ns
+    except OSError:
+        my_mtime = None
     stamp(data, False)
     beat = time.time()
 
@@ -287,6 +294,14 @@ def main():
                 print(T['answer'] if new else T['next'])
                 print(command(a, token, seen))
                 return
+        try:
+            if my_mtime is not None and os.stat(me).st_mtime_ns != my_mtime:
+                # the plugin was updated: hand over to the new script
+                print(T['updated'])
+                print(command(a, token, seen))
+                return
+        except OSError:
+            pass
         if time.time() - start > minutes * 60:
             print(T['wait'])
             print(command(a, token, seen))

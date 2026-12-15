@@ -499,8 +499,8 @@ function ideaAppliedBadge(idea: Idea): HTMLElement | null {
     const live = liveListener(hub, ui.agent)
     return h('span', { class: 'badge pending', title: live ? t('h.idea.pendingTip', { agent: AGENT_NAME[ui.agent] }) : t('h.idea.pendingIdleTip') }, t('h.idea.pending'))
   }
-  if (idea.status === 'new' || !idea.applied) return null
-  return h('span', { class: `badge applied ${idea.status}` }, t(`h.idea.applied.${idea.status}` as MessageKey))
+  if (idea.status !== 'adopted' || idea.applied !== 'adopted') return null
+  return h('span', { class: 'badge applied adopted' }, t('h.idea.applied.adopted'))
 }
 
 function ideaCard(idea: Idea): HTMLElement {

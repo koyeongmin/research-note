@@ -18,9 +18,9 @@ export type IdeaStatus = (typeof IDEA_STATUSES)[number]
 /**
  * An idea card. `text` is its short title; `detail` and `how` keep what it is and how to build it,
  * so neither the person nor an agent has to dig it out of a long conversation. `stage` is the
- * design.flow step it touches. `applied` is the status an agent last carried into the design
- * (adopted: in design.flow; dropped: taken out; hold: noted); it differs from `status` while the
- * person's choice still waits to be reflected.
+ * design.flow step it touches. Only adopted ideas belong in the design: `applied` is the status an
+ * agent last carried into it ('adopted' once it is in design.flow; another status, or empty, once it
+ * is out), so a card waits only when it must go in or come out.
  */
 export type Idea = {
   id: string
@@ -35,9 +35,9 @@ export type Idea = {
   applied: string
 }
 
-/** The person changed the idea's status and no agent has carried it into the design yet. */
+/** The idea must go into the design (adopted) or come out of it (no longer adopted), not done yet. */
 export function ideaPending(idea: Idea): boolean {
-  return idea.status !== (idea.applied || 'new')
+  return (idea.status === 'adopted') !== (idea.applied === 'adopted')
 }
 export type Reference = { id: string; title: string; url: string; note: string; author: string }
 

@@ -693,6 +693,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         continue
       }
       helperSchedule(w.path, w.id)
+      store.refreshChatWait(w.path).then((done) => (done ? log(`helper: updated chat_wait.py in ${w.path}`) : undefined)).catch((e: unknown) => log(`chat_wait.py ${w.path}: ${message(e)}`))
     }
     for (const [root, watcher] of helperWatches) {
       if (seen.has(root)) continue

@@ -128,10 +128,10 @@ test('chat_wait.py hands over idea cards the person decided on, once, together',
   const base = ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.03']
   const env = { RNOTE_SETTLE_S: '0.2' }
   let r = await run(root, [...base, '--after', 'm-1'], env)
-  assert.ok(r.out.includes('adopted: Mixup (id i-1, step preprocess)'), r.out)
+  assert.ok(r.out.includes('adopted -> put into the design: Mixup (id i-1, step preprocess)'), r.out)
   assert.ok(r.out.includes('how: alpha 0.2'), r.out)
-  assert.ok(r.out.includes('dropped: Bigger model'), r.out)
-  assert.ok(!r.out.includes('Done before') && !r.out.includes('Untouched'), r.out)
+  // never in the design, so nothing to take out: not handed over
+  assert.ok(!r.out.includes('Bigger model') && !r.out.includes('Done before') && !r.out.includes('Untouched'), r.out)
   assert.ok(r.out.includes('When done, wait again'), r.out)
   const token = tokenOf(r.out)
   // the agent forgot to mark them: they are not handed over again (no loop of turns)
@@ -143,7 +143,24 @@ test('chat_wait.py hands over idea cards the person decided on, once, together',
   h.design.ideas[0].status = 'dropped'
   await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
   r = await run(root, [...base, '--token', token], env)
-  assert.ok(r.out.includes('dropped: Mixup'), r.out)
+  assert.ok(r.out.includes('dropped -> take out of the design: Mixup'), r.out)
   assert.ok(!r.out.includes('Bigger model'), r.out)
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+test('a waiting chat_wait.py hands over to a newer copy of itself after a plugin update', async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'hi'), msg('m-2', 'claude', 'hello')]
+  const root = await project(hub)
+  const script = join(root, '.rnote/agent/chat_wait.py')
+  // an older copy is waiting
+  await fs.writeFile(script, `${await fs.readFile(script, 'utf8')}\n# old\n`)
+  const waiting = run(root, ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.5'])
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.equal(await store.refreshChatWait(root), true)
+  const r = await waiting
+  assert.ok(r.out.includes('was updated') && r.out.includes('--token'), r.out)
+  assert.equal(await store.refreshChatWait(root), false)
   await fs.rm(root, { recursive: true, force: true })
 })

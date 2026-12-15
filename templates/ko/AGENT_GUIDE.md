@@ -78,7 +78,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
   (컨테이너 안의 경로는 자동으로 찾고, 다르면 `--docker-workdir`). 기본은 사람의 사용자 권한으로, `--container-user`면 컨테이너의 사용자로 실행한다.
 - 사람이 말한 실행 스크립트를 그대로 쓸 수 없으면(프로젝트 폴더를 연결하지 않음 등) 프로젝트 안에
   맞게 고친 사본(예: `scripts/docker_run.sh`)을 만들어 `--docker-script`로 쓴다. 사본은 `--name "$RNOTE_CONTAINER"`,
-  `-v "$RNOTE_PROJECT":<경로>`, `-e RNOTE_JOB -e RNOTE_ROOT=<경로>`를 넘기고 `-it` 없이 명령(`"$@"` 또는 `$RNOTE_COMMAND`)을 실행한다.
+  `-v "$RNOTE_PROJECT":<경로>`, `-e RNOTE_JOB -e RNOTE_ROOT=<경로>`를 넘기고 `-it` 없이 명령을 실행한다. 명령을 `bash -lc`로 한 줄로 넘길 때는 따옴표가 그대로인 `$RNOTE_COMMAND`를 쓴다(`"$*"`는 따옴표가 사라진다).
   말한 것과 다르게 실행했다면 무엇을 어떻게 바꿨는지 대화창에 분명히 적는다.
 - 버전을 만들었다면 학습을 시작할 때 `update <버전> --status running`, 끝나고 결과를 보면 아래처럼 갱신한다.
 

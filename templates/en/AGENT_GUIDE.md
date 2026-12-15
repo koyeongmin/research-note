@@ -79,7 +79,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
   is found from its mounts; give `--docker-workdir` otherwise). It runs as the person's user by default; `--container-user` runs as the container's own.
 - If a run script the person named can't be used as it is (it doesn't mount the project, ...), make an
   adapted copy inside the project (e.g. `scripts/docker_run.sh`) and use it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
-  `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command (`"$@"` or `$RNOTE_COMMAND`) without `-it`.
+  `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command without `-it`. To pass the command on as one line (`bash -lc`), use `$RNOTE_COMMAND`, which keeps its quotes (`"$*"` loses them).
   If you ran it differently from what was asked, say plainly in the conversation what you changed and how.
 - If you made a version, mark it `update <version> --status running` when training starts, and update it as below once the results are in.
 

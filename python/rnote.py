@@ -2049,8 +2049,10 @@ def _runner_line(runner: Dict[str, Any]) -> str:
         wd = runner.get("workdir") or _say("자동", "auto")
         return _say(f"실행 환경: 기존 컨테이너 {runner.get('container') or '-'} 안에서 (경로 {wd})",
                     f"run environment: inside the existing container {runner.get('container') or '-'} (path {wd})")
-    how = {"file": f"script file {runner.get('scriptFile') or '-'}", "text": "own script (written in the note)"}.get(use, "default script")
-    return _say(f"실행 환경: 도커, 이미지 {image}, {how}", f"run environment: docker, image {image}, {how}")
+    sf = runner.get("scriptFile") or "-"
+    how_ko = {"file": f"스크립트 파일 {sf}", "text": "직접 작성한 스크립트 (연구노트에 저장)"}.get(use, "기본 실행 스크립트")
+    how_en = {"file": f"script file {sf}", "text": "own script (written in the note)"}.get(use, "default script")
+    return _say(f"실행 환경: 도커, 이미지 {image}, {how_ko}", f"run environment: docker, image {image}, {how_en}")
 
 
 def cmd_runner(args: argparse.Namespace) -> None:

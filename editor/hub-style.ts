@@ -196,18 +196,34 @@ textarea:disabled, input:disabled { opacity: .7; }
 .hparams .hpfile label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); flex: 1 1 260px; min-width: 0; }
 .hparams .hpfile input { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; }
 .hparams .hpfile { align-items: flex-end; }
-.hparams .hpfilter { max-width: 260px; }
-.hpgrid { display: flex; flex-direction: column; max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
-.hprow { display: grid; grid-template-columns: minmax(120px, 1.1fr) minmax(110px, 1fr) minmax(0, 1.6fr); gap: 8px; align-items: center; padding: 3px 8px; border-bottom: 1px solid var(--border); }
-.hprow:last-child { border-bottom: 0; }
-.hprow.head { position: sticky; top: 0; background: var(--card); padding-top: 5px; padding-bottom: 5px; }
-.hprow.changed { background: rgba(59, 130, 246, 0.10); }
-.hprow.changed .hpkey::after { content: ' •'; color: #3b82f6; }
-.hpkey { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hprow input.hpval { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; padding: 2px 6px; }
-.hprow input.hpval.number { text-align: right; }
-.hprow .hpval.ro { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hpnote { font-size: 11.5px; line-height: 1.35; }
+.hparams .hphead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hparams .hphead .hpfilter { margin-left: auto; width: 200px; }
+.hparams .hpwhere { display: flex; align-items: center; gap: 0 4px; flex-wrap: wrap; }
+.hparams .hpwhere code { font-family: var(--mono); font-size: 11.5px; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--muted-fg) 14%, transparent); }
+button.linkish { all: unset; cursor: pointer; color: var(--primary); font-size: inherit; }
+button.linkish:hover { text-decoration: underline; }
+button.linkish:disabled { opacity: .5; cursor: default; }
+.hptablewrap { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.hptable th, .hptable td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.hptable tbody tr:last-child > * { border-bottom: 0; }
+.hptable thead th { position: sticky; top: 0; z-index: 2; background: var(--card); font-size: 11px; font-weight: 600; color: var(--muted-fg); white-space: nowrap; }
+.hptable thead th .jt { color: var(--fg); max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.hptable thead th .muted { font-weight: 400; }
+.hptable th.hpkey { position: sticky; left: 0; z-index: 1; background: var(--card); font-weight: 400; max-width: 220px; min-width: 110px; }
+.hptable thead th.hpkey { z-index: 3; }
+.hptable th.hpkey > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hptable th.hpkey .mono { font-family: var(--mono); font-size: 12px; color: var(--fg); }
+.hptable .hpnote { font-size: 11px; line-height: 1.3; }
+.hptable td.past { color: var(--muted-fg); white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+.hptable td.past.unset { opacity: .6; }
+.hptable td.diff { background: var(--hold-bg); color: var(--fg); }
+.hptable th.next, .hptable td.next { border-left: 2px solid color-mix(in srgb, var(--primary) 60%, transparent); min-width: 140px; }
+.hptable thead th.next .jt { color: var(--primary); }
+.hptable tr.changed th.hpkey .mono::after { content: " •"; color: var(--primary); }
+.hptable td.next input.hpval { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; padding: 2px 6px; }
+.hptable td.next input.hpval.number { text-align: right; }
+.hptable td.next .hpval.ro { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; max-width: 220px; }
 .jobacts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .jobacts .spacer { flex: 1; }
 .tabtag { align-self: flex-end; font-size: 10.5px; color: var(--muted-fg); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-bottom: 2px; }

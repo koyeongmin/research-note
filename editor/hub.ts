@@ -151,6 +151,8 @@ const ui = {
   hpEdits: new Map<string, string>(),
   /** A config path typed but not applied yet. */
   hpPath: null as null | string,
+  /** The config path field is showing (to name another file). */
+  hpPathOpen: false,
   hpSaving: false,
   hpFilter: '',
   /** The docker images where the project is: asked here, or stamped by the server helper. */
@@ -1925,19 +1927,86 @@ function hpBarUpdate(): void {
   if (count) count.textContent = ui.hpEdits.size ? t('h.hp.changed', { count: ui.hpEdits.size }) : ''
 }
 
-function hpRow(e: HpEntry): HTMLElement {
+/** The newest runs that started with this config, oldest first, with the values they used. */
+const HP_PAST_COLUMNS = 3
+const hpPastCache = new Map<string, Map<string, string>>()
+function hpPast(file: string): { job: Job; values: Map<string, string> }[] {
+  const fmt = hpFormat(file)
+  if (!fmt) return []
+  return hub.jobs
+    .filter((j) => j.config === file && j.configText)
+    .sort((a, b) => (a.id < b.id ? 1 : -1))
+    .slice(0, HP_PAST_COLUMNS)
+    .reverse()
+    .map((job) => {
+      const key = `${job.id}\n${job.configText}`
+      let values = hpPastCache.get(key)
+      if (!values) {
+        values = new Map(parseHparams(job.configText ?? '', fmt).entries.map((e) => [e.key, e.value]))
+        hpPastCache.set(key, values)
+      }
+      return { job, values }
+    })
+}
+
+/** Values compare as written, give or take spaces and quotes. */
+function hpSame(a: string | undefined, b: string | undefined): boolean {
+  const norm = (v: string) => v.trim().replace(/^(['"])(.*)\1$/, '$2')
+  return a !== undefined && b !== undefined && norm(a) === norm(b)
+}
+
+function hpRow(e: HpEntry, past: { job: Job; values: Map<string, string> }[]): HTMLElement {
   const typed = ui.hpEdits.get(e.key)
-  const row = h('div', { class: `hprow${typed !== undefined ? ' changed' : ''}` })
-  const value = e.editable
-    ? input(`hp:${e.key}`, typed ?? e.value, e.kind === 'null' ? 'null' : '', (v) => {
-        if (v.trim() === e.value.trim()) ui.hpEdits.delete(e.key)
-        else ui.hpEdits.set(e.key, v)
-        row.classList.toggle('changed', ui.hpEdits.has(e.key))
-        hpBarUpdate()
-      }, { class: `mono hpval ${e.kind}`, spellcheck: 'false', 'aria-label': e.key })
-    : h('span', { class: 'mono muted hpval ro', title: t('h.hp.readonly') }, e.value || '…')
-  row.append(h('span', { class: 'mono hpkey', title: e.key }, e.key), value, h('span', { class: 'muted small hpnote' }, e.comment))
+  const last = past.length ? past[past.length - 1].values.get(e.key) : undefined
+  const next = h('td', { class: 'next' })
+  const row = h('tr', { class: typed !== undefined ? 'changed' : '' })
+  const mark = (v: string) => next.classList.toggle('diff', past.length > 0 && !hpSame(v, last))
+  mark(typed ?? e.value)
+  next.append(
+    e.editable
+      ? input(`hp:${e.key}`, typed ?? e.value, e.kind === 'null' ? 'null' : '', (v) => {
+          if (v.trim() === e.value.trim()) ui.hpEdits.delete(e.key)
+          else ui.hpEdits.set(e.key, v)
+          row.classList.toggle('changed', ui.hpEdits.has(e.key))
+          mark(v)
+          hpBarUpdate()
+        }, { class: `mono hpval ${e.kind}`, spellcheck: 'false', 'aria-label': e.key })
+      : h('span', { class: 'mono muted hpval ro', title: t('h.hp.readonly') }, e.value || '…')
+  )
+  row.append(
+    h('th', { scope: 'row', class: 'hpkey', title: e.comment ? `${e.key} — ${e.comment}` : e.key }, h('span', { class: 'mono' }, e.key), e.comment ? h('span', { class: 'muted hpnote' }, e.comment) : null),
+    ...past.map((p, i) => {
+      const v = p.values.get(e.key)
+      const changed = i > 0 && !hpSame(v, past[i - 1].values.get(e.key)) && (v !== undefined || past[i - 1].values.has(e.key))
+      return h('td', { class: `mono past${changed ? ' diff' : ''}${v === undefined ? ' unset' : ''}` }, v ?? '—')
+    }),
+    next
+  )
   return row
+}
+
+function hpTable(entries: HpEntry[], file: string): HTMLElement {
+  const past = hpPast(file)
+  const head = h(
+    'tr',
+    null,
+    h('th', { class: 'hpkey' }, t('h.hp.key')),
+    past.map(({ job }) =>
+      h('th', { class: 'past', title: [job.title, job.id, job.command].filter(Boolean).join('\n') }, h('div', { class: 'jt' }, job.title || job.id.slice(-6)), h('div', { class: 'muted' }, `${when(job.startedAt ?? job.createdAt)} · ${t(`h.job.s.${job.status}` as MessageKey)}`))
+    ),
+    h('th', { class: 'next' }, h('div', { class: 'jt' }, t('h.hp.next')), h('div', { class: 'muted' }, t('h.hp.nextSub')))
+  )
+  return h('div', { class: 'hptablewrap' }, h('table', { class: 'hptable' }, h('thead', null, head), h('tbody', null, entries.map((e) => hpRow(e, past)))))
+}
+
+function hpPathRow(f: HpFile | null, named: string): HTMLElement {
+  return h(
+    'div',
+    { class: 'row hpfile' },
+    h('label', { class: 'wide' }, h('span', null, t('h.hp.file')), input('hp:file', ui.hpPath ?? (f?.file || named), t('h.hp.filePh'), (v) => { ui.hpPath = v; render() }, { class: 'mono', spellcheck: 'false', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') useHpPath() } })),
+    ui.hpPath !== null && ui.hpPath.trim() !== (f?.file || named) ? button(t('h.hp.use'), useHpPath, 'btn small', { disabled: !editable() }) : null,
+    button(t('h.hp.cancel'), () => { ui.hpPath = null; ui.hpPathOpen = false; render() }, 'btn small ghost')
+  )
 }
 
 function hparamsBlock(): HTMLElement {
@@ -1947,34 +2016,29 @@ function hparamsBlock(): HTMLElement {
   const parsed = f ? hpEntries(f) : null
   const filter = ui.hpFilter.trim().toLowerCase()
   const shown = (parsed?.entries ?? []).filter((e) => !filter || e.key.toLowerCase().includes(filter) || e.comment.toLowerCase().includes(filter))
-  const pathValue = ui.hpPath ?? (f?.file || named)
+  const missing = !!named && (!f || f.file !== named)
   let state: Child = null
   if (ui.hpLoading && !f) state = h('p', { class: 'muted small' }, t('h.hp.loading'))
   else if (ui.hpError) state = h('p', { class: 'note' }, ui.hpError)
   else if (ui.hpFrom === 'helper' && !hub.helper) state = h('p', { class: 'note' }, t('h.run.noHelper'))
-  else if (named && (!f || f.file !== named)) state = h('p', { class: 'note' }, ui.hpFrom === 'helper' && !f ? t('h.hp.helperWait') : t('h.hp.missing', { file: named }))
+  else if (missing) state = h('p', { class: 'note' }, ui.hpFrom === 'helper' && !f ? t('h.hp.helperWait') : t('h.hp.missing', { file: named }))
   else if (!f) state = h('p', { class: 'muted small' }, t('h.hp.none'))
   else if (parsed?.error) state = h('p', { class: 'note' }, t('h.hp.parseError', { error: parsed.error }))
   else if (!parsed?.entries.length) state = h('p', { class: 'muted small' }, t('h.hp.empty'))
+  const pathOpen = ui.hpPathOpen || (missing && ui.hpFrom !== 'helper')
+  const table = !!(f && shown.length)
   return h(
     'div',
     { class: 'hparams' },
-    h('div', { class: 'sub' }, h('h3', null, t('h.hp.title')), h('p', { class: 'muted small' }, t('h.hp.desc'))),
     h(
       'div',
-      { class: 'row hpfile' },
-      h('label', { class: 'wide' }, h('span', null, t('h.hp.file')), input('hp:file', pathValue, t('h.hp.filePh'), (v) => { ui.hpPath = v }, { class: 'mono', spellcheck: 'false', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') useHpPath() } })),
-      ui.hpPath !== null && ui.hpPath.trim() !== (f?.file || named) ? button(t('h.hp.use'), useHpPath, 'btn small', { disabled: !editable() }) : null,
-      f?.auto ? h('span', { class: 'badge', title: t('h.hp.autoTip') }, t('h.hp.auto')) : null,
-      ui.hpFrom === 'helper' ? null : button(t('h.hp.reload'), () => { ui.hpEdits.clear(); void loadHparams() }, 'btn small ghost', { disabled: ui.hpLoading })
+      { class: 'sub' },
+      h('div', { class: 'hphead' }, h('h3', null, t('h.hp.title')), parsed && parsed.entries.length > 12 ? input('hp:filter', ui.hpFilter, t('h.hp.filter'), (v) => { ui.hpFilter = v; render() }, { class: 'hpfilter' }) : null),
+      h('p', { class: 'muted small' }, t(f && parsed?.entries.length ? 'h.hp.desc' : 'h.hp.descEmpty'))
     ),
     state,
-    f && ui.hpFrom === 'helper' && hub.helper?.seenAt ? h('p', { class: 'muted small' }, t('h.hp.helperFrom', { at: when(hub.helper.seenAt) })) : null,
-    parsed && parsed.entries.length > 12 ? input('hp:filter', ui.hpFilter, t('h.hp.filter'), (v) => { ui.hpFilter = v; render() }, { class: 'hpfilter' }) : null,
-    shown.length
-      ? h('div', { class: 'hpgrid', role: 'table' }, h('div', { class: 'hprow head muted small' }, h('span', null, t('h.hp.key')), h('span', null, t('h.hp.value')), h('span', null, t('h.hp.note'))), shown.map(hpRow))
-      : null,
-    parsed?.entries.length
+    table && f ? hpTable(shown, f.file) : null,
+    table
       ? h(
           'div',
           { class: 'row' },
@@ -1983,7 +2047,17 @@ function hparamsBlock(): HTMLElement {
           h('span', { class: 'muted small', id: 'hp-count' }, ui.hpEdits.size ? t('h.hp.changed', { count: ui.hpEdits.size }) : '')
         )
       : null,
-    !f || !parsed?.entries.length ? h('div', { class: 'row' }, taskButton('hparams')) : null
+    !f || !parsed?.entries.length ? h('div', { class: 'row' }, taskButton('hparams')) : null,
+    pathOpen
+      ? hpPathRow(f, named)
+      : h(
+          'p',
+          { class: 'muted small hpwhere' },
+          f ? [t('h.hp.storedIn'), ' ', h('code', null, f.file), f.auto ? [' ', h('span', { class: 'badge', title: t('h.hp.autoTip') }, t('h.hp.auto'))] : null, ' · '] : null,
+          h('button', { type: 'button', class: 'linkish', onclick: () => { ui.hpPathOpen = true; render() } }, t(f ? 'h.hp.otherFile' : 'h.hp.haveFile')),
+          f && ui.hpFrom !== 'helper' ? [' · ', h('button', { type: 'button', class: 'linkish', disabled: ui.hpLoading, onclick: () => { ui.hpEdits.clear(); void loadHparams() } }, t('h.hp.reload'))] : null,
+          f && ui.hpFrom === 'helper' && hub.helper?.seenAt ? [' · ', t('h.hp.helperFrom', { at: when(hub.helper.seenAt) })] : null
+        )
   )
 }
 

@@ -263,16 +263,18 @@ Start training with a button, under **Start training** in the **Experiments** ta
 
 ### Hyperparameters
 
-Under the start form, **Hyperparameters** shows the values of the config file (YAML/JSON) the training code reads, and
-lets you change them.
+Under the start form, **Hyperparameters** is a table you edit in place, like the dashboard's hyperparameter table.
 
-- Each value has a row: its name (a dotted path such as `optim.lr`), the value, and the file's comment on it. Changed
-  values are marked; **Save** changes just those values in the file (comments, order and layout stay). Pressing
-  **▶ Start training** with unsaved changes saves them first.
-- The config as it was at the start is kept in the run's record (`.rnote/jobs/<id>.json`), so you can tell later which
-  values a run used.
+- One row per value: its name (a dotted path such as `optim.lr`, with the file's comment on it under it), then the values
+  the last three runs used, then **Next run**, where you type. Cells that differ from the run before are coloured, so you
+  see what changed between runs and what the next run will change. **Save** writes just those values (comments, order and
+  layout stay); pressing **▶ Start training** with unsaved changes saves them first.
+- Behind the table is the config file (YAML/JSON) the training code reads; its path is shown small under the table. The
+  config as it was at the start is kept in each run's record (`.rnote/jobs/<id>.json`), and the newest runs keep a copy
+  in the note, which fills the run columns.
 - The file is the one named in the note (`rnote.py config <path>`), else one in the usual places (`config.yaml`,
-  `configs/*.yaml`, ...). If there is none yet, press **✦ Have the AI gather the hyperparameters**: the AI gathers the
+  `configs/*.yaml`, ...). If the training code takes its values from command-line arguments or keeps them in the code,
+  there is nothing for the table yet: press **✦ Have the AI gather the hyperparameters**: the AI gathers the
   values worth changing between experiments into one config file (each with a comment), makes the training code read it
   with `--config`, and registers it in the note. A skill's `tasks/hparams.md` changes this request.
 - Values that don't fit on one line (block lists, multi-line strings) are shown but changed in the file. Files outside

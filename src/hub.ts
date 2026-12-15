@@ -218,10 +218,14 @@ export type Job = {
   runCommand?: string
   /** The hyperparameter config it started with (a copy is in its .rnote/jobs record). */
   config?: string
+  /** That config's text as it was at the start (the newest runs only; small configs only). */
+  configText?: string
   /** use 'exec': the existing container it ran in, and the project's path there. */
   container?: string
   workdir?: string
 }
+/** The longest config text a job entry keeps (python/rnote.py HUB_CONFIG_MAX). */
+export const JOB_CONFIG_MAX = 8 * 1024
 export const JOB_USES = ['host', 'default', 'text', 'file', 'exec'] as const
 export type JobUse = (typeof JOB_USES)[number]
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
@@ -479,6 +483,7 @@ function normJob(v: unknown): Job | null {
   if (Object.keys(metrics).length) job.metrics = metrics
   const runs = (Array.isArray(o.runs) ? o.runs : []).map(str).filter(Boolean).slice(-5)
   if (runs.length) job.runs = runs
+  if (job.config && typeof o.configText === 'string' && o.configText.length <= JOB_CONFIG_MAX) job.configText = o.configText
   return job
 }
 

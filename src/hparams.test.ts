@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { applyHparams, cleanHpPath, parseHparams } from './hparams'
 import { helperPass, resetHelperState } from './helper'
-import { cleanHpEdit, emptyHub, encodeHub, HELPER_PROTOCOL, normalizeHub } from './hub'
+import { cleanHpEdit, emptyHub, encodeHub, HELPER_PROTOCOL, JOB_CONFIG_MAX, normalizeHub } from './hub'
 import { rnotePy } from './generated/assets'
 import { skillTasks } from './skill-tasks'
 import { builtinSkill, type Skill } from './skills'
@@ -179,6 +179,7 @@ test('rnote.py: config names the file; a run keeps its config and settings, and 
   const entry = hub.jobs.find((j) => j.id === id)!
   assert.deepEqual([entry.use, entry.image, entry.gpu, entry.config, entry.author], ['file', 'lab/train:v2', '1', 'configs/train.yaml', 'claude'])
   assert.equal(entry.command, 'python3 -c "print(1)"')
+  assert.equal(entry.configText, 'lr: 0.1   # learning rate\nepochs: 2\n', 'the note can show the values it ran with')
 
   // --host goes back to the server; a run that follows the note changes nothing
   await rnote(root, ['run', '--host', '--', 'true'])
@@ -190,6 +191,32 @@ test('rnote.py: config names the file; a run keeps its config and settings, and 
   assert.equal(normalizeHub(JSON.parse(before)).runner.docker, false)
   assert.equal((await rnote(root, ['config', '--clear'])).code, 0)
   assert.equal((await store.readHub(root))!.runner.config, '')
+})
+
+test('a job entry keeps its config text only with its config, and only when small', () => {
+  const job = (o: Record<string, unknown>) => normalizeHub({ schema: 'rnote.project/1', jobs: [{ id: 'j-20261215-120000-abcdef', status: 'finished', command: 'python train.py', ...o }] }).jobs[0]
+  assert.equal(job({ config: 'c.yaml', configText: 'lr: 1\n' }).configText, 'lr: 1\n')
+  assert.equal(job({ configText: 'lr: 1\n' }).configText, undefined)
+  assert.equal(job({ config: 'c.yaml', configText: 'x'.repeat(JOB_CONFIG_MAX + 1) }).configText, undefined)
+  assert.equal(job({ config: 'c.yaml', configText: 7 }).configText, undefined)
+})
+
+test('rnote.py: only the newest runs keep their config text in the note', async () => {
+  const root = await project()
+  assert.equal((await rnote(root, ['config', 'configs/train.yaml'])).code, 0)
+  const ids: string[] = []
+  for (let i = 0; i < 7; i++) {
+    const r = await rnote(root, ['run', '--', 'true'])
+    assert.equal(r.code, 0, r.out)
+    ids.push(/j-\d{8}-\d{6}-[0-9a-f]{6}/.exec(r.out)![0])
+  }
+  for (const id of ids) await rnote(root, ['wait', id, '--minutes', '0.5'])
+  await rnote(root, ['jobs'])
+  const jobs = (await store.readHub(root))!.jobs
+  const kept = jobs.filter((j) => j.configText).map((j) => j.id)
+  assert.equal(kept.length, 6)
+  assert.deepEqual(kept, [...jobs].map((j) => j.id).slice(-6))
+  assert.ok(jobs.every((j) => j.config === 'configs/train.yaml'))
 })
 
 test('the hparams task sits in the experiment tab, and skills can change it', () => {

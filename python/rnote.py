@@ -931,6 +931,8 @@ JOB_STATUSES = ("starting", "running") + JOB_DONE
 HUB_FILE = "project.rnote"
 HUB_KEEP_JOBS = 12        # job summaries kept in project.rnote
 HUB_TAILS = 3             # finished jobs that keep their last output lines there
+HUB_CONFIGS = 6           # newest jobs that keep their config text there (the note's hyperparameter table)
+HUB_CONFIG_MAX = 8 * 1024 # a bigger config stays only in .rnote/jobs
 JOB_BEAT_S = 30           # the job record's heartbeat
 JOB_LOST_S = 180          # a running job whose supervisor is gone and silent this long is lost
 HUB_EVERY_S = 30          # at most this often into project.rnote while something changes
@@ -1176,6 +1178,9 @@ def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
         entry["use"] = "host"
     if isinstance(job.get("config"), dict) and job["config"].get("file"):
         entry["config"] = str(job["config"]["file"])[:300]
+        text = job["config"].get("text")
+        if isinstance(text, str) and len(text) <= HUB_CONFIG_MAX:
+            entry["configText"] = text
     return entry
 
 
@@ -1243,6 +1248,8 @@ def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
         for j in keep[:-HUB_TAILS] if len(keep) > HUB_TAILS else []:
             j.pop("tail", None)
         hub["jobs"] = sorted(keep + running, key=lambda j: j["id"])
+        for j in hub["jobs"][:-HUB_CONFIGS] if len(hub["jobs"]) > HUB_CONFIGS else []:
+            j.pop("configText", None)
         return True
 
     return _update_hub(root, change)

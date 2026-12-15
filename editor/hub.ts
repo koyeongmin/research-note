@@ -32,7 +32,7 @@ import { readZipTexts, ZIP_MAX_BYTES } from './zip'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
-import { AGENT_NAME, AGENTS, buildPrompt, type AgentId, type Task } from '../src/prompts'
+import { AGENT_NAME, AGENTS, buildPrompt, lastMineId, type AgentId, type Task } from '../src/prompts'
 import { h, truncate, type Child } from './dom'
 import { hubCss } from './hub-style'
 
@@ -72,7 +72,7 @@ const ui = {
   launched: new Map<string, { agent: AgentId; at: number }>(),
   /** A conversation turn was sent and its answer hasn't arrived; `relay`: the waiting agent takes
    *  it from the file (rather than a new agent starting). */
-  thinking: null as null | { agent: AgentId; at: number; relay?: boolean },
+  thinking: null as null | { agent: AgentId; at: number; relay?: boolean; msgId?: string },
   skillOpen: false,
   dragOver: false,
   /** Past the start screen. Decided once when the file first loads (empty file: start screen), then
@@ -278,7 +278,7 @@ async function chatTurn(fresh = false): Promise<void> {
   ui.fallback = null
   ui.notice = null
   if (!fresh && (liveListener(hub, agent) || agentStarting(chat, agent))) {
-    ui.thinking = { agent, at: Date.now(), relay: true }
+    ui.thinking = { agent, at: Date.now(), relay: true, msgId: lastMineId(hub) }
     render()
     return
   }
@@ -790,6 +790,23 @@ function chatMessage(m: ChatMessage): HTMLElement {
 
 const THINKING_HINT_MS = 120000
 
+/** The waiting agent took the message (it reached the saved file); until then it needs a save. */
+function relayed(msgId: string | undefined): boolean {
+  const l = hub.listener
+  if (!l || !msgId || l.chat !== hub.design.chatId) return false
+  const ids = hub.design.chat.map((m) => m.id)
+  const seen = ids.indexOf(l.seen)
+  return seen >= 0 && seen >= ids.indexOf(msgId)
+}
+
+function thinkingHint(th: { agent: AgentId; at: number; relay?: boolean; msgId?: string }): HTMLElement {
+  const name = AGENT_NAME[th.agent]
+  const late = Date.now() - th.at > THINKING_HINT_MS
+  if (!th.relay) return h('div', { class: 'muted small' }, t(late ? 'h.chat.noReply' : 'h.chat.thinkingHint', { agent: name }))
+  if (relayed(th.msgId)) return h('div', { class: 'muted small' }, t(late ? 'h.chat.noReply' : 'h.chat.delivered', { agent: name }))
+  return h('div', { class: 'needsave small' }, t(late ? 'h.chat.noReplyRelay' : 'h.chat.needSave', { agent: name }))
+}
+
 function chatLog(): HTMLElement {
   // file order: an answer is merged in after the message it answers
   const list = hub.design.chat
@@ -814,12 +831,12 @@ function chatLog(): HTMLElement {
             { class: 'bubble' },
             h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
             ' ',
-            t('h.chat.thinking', { agent: AGENT_NAME[th.agent] }),
-            h('div', { class: 'muted small' }, Date.now() - th.at > THINKING_HINT_MS ? t(th.relay ? 'h.chat.noReplyRelay' : 'h.chat.noReply', { agent: AGENT_NAME[th.agent] }) : t(th.relay ? 'h.chat.relayHint' : 'h.chat.thinkingHint', { agent: AGENT_NAME[th.agent] })),
+            t(th.relay && !relayed(th.msgId) ? 'h.chat.notSent' : 'h.chat.thinking', { agent: AGENT_NAME[th.agent] }),
+            thinkingHint(th),
             h(
               'div',
               { class: 'row' },
-              th.relay && Date.now() - th.at > THINKING_HINT_MS ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
+              th.relay && !relayed(th.msgId) && Date.now() - th.at > THINKING_HINT_MS ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
               button(t('h.chat.stop'), () => { ui.thinking = null; render() }, 'btn small ghost')
             )
           )

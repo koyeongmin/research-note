@@ -207,6 +207,7 @@ textarea:disabled, input:disabled { opacity: .7; }
 .chip.starter:hover:not(:disabled) { border-color: var(--ai); color: var(--ai); }
 .composer { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; border-top: 1px solid var(--border); padding-top: 10px; margin-top: auto; }
 .composer textarea { flex: 1 1 0; min-width: 0; width: auto; }
+.needsave { margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, #f59f00 16%, transparent); color: var(--fg); }
 .liveline { flex-basis: 100%; display: flex; align-items: center; gap: 6px; }
 .livedot { width: 7px; height: 7px; border-radius: 50%; background: #2f9e44; }
 .thinking .row { display: flex; gap: 6px; margin-top: 6px; }

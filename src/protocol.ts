@@ -3,6 +3,7 @@
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
 import type { ModelOption } from './models'
 import type { AgentId } from './prompts'
+import type { HpFile } from './hparams'
 import type { DockerImage } from './runner'
 
 export {}
@@ -32,9 +33,17 @@ declare module 'orca' {
      * `remote`: the project is elsewhere, so the hub queues it for the server helper instead.
      */
     'job.start': {
-      input: { command: string; title?: string; version?: string; gpu?: string; note?: string }
+      input: { command: string; title?: string; version?: string; gpu?: string; docker?: { image: string; script: string; scriptFile: string }; note?: string }
       /** `failed`: it ran but ended at once (its output is in `reason`). */
       output: { ok: boolean; id?: string; remote?: boolean; failed?: boolean; reason?: string }
+    }
+    /** The project's hyperparameter config (`file`, or one found when empty), when the project is on
+     *  this computer (`remote`: the server helper stamps it into project.rnote instead). */
+    'hparams.read': { input: { file?: string; note?: string }; output: { ok: boolean; remote?: boolean; hparams?: HpFile; reason?: string } }
+    /** Writes values into the config, if it is still as read (`changed` when it isn't). */
+    'hparams.write': {
+      input: { file: string; edits: Record<string, string>; mtime: number; note?: string }
+      output: { ok: boolean; remote?: boolean; hparams?: HpFile; changed?: boolean; reason?: string }
     }
     /** The docker images where the focused project is, when that is this computer (`remote`: the
      *  server helper stamps them into project.rnote instead). */

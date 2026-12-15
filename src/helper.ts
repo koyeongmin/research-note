@@ -10,6 +10,7 @@
 import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type AgentRequest, type Hub, type JobStart } from './hub'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
+import type { HpFile } from './hparams'
 import type { DockerImage } from './runner'
 import * as store from './store'
 
@@ -19,6 +20,16 @@ export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Pr
 export type StartJob = (command: string, job: JobStart) => Promise<string>
 
 const isJob = (r: AgentRequest) => r.kind === 'job'
+const isHparams = (r: AgentRequest) => r.kind === 'hparams'
+
+/** The config the note names (or one found), as the helper stamps it; null when there is none. */
+async function hparamsStamp(root: string, file: string): Promise<HpFile | null> {
+  try {
+    return await store.readHparams(root, file)
+  } catch {
+    return null
+  }
+}
 
 
 export const CHAT_ID_RE = /^c-[a-z0-9]{4,40}$/
@@ -57,21 +68,34 @@ export async function helperPass(
   const pending = hub.requests.filter((r) => r.status === 'pending' && !handled.has(r.id))
   // compared as stored (ids and efforts), since labels aren't kept in the file
   const modelsKey = (m: ModelOption[] | undefined) => JSON.stringify(encodeModelList(m ?? []))
+  let hparams = await hparamsStamp(root, hub.runner.config)
   const stale =
     !hub.helper ||
     hub.helper.protocol !== HELPER_PROTOCOL ||
     hub.helper.version !== version ||
     !hub.helper.nonce ||
     modelsKey(hub.helper.codexModels) !== modelsKey(codexModels) ||
-    (dockerImages !== null && JSON.stringify(hub.helper.dockerImages ?? []) !== JSON.stringify(dockerImages))
+    (dockerImages !== null && JSON.stringify(hub.helper.dockerImages ?? []) !== JSON.stringify(dockerImages)) ||
+    JSON.stringify(hub.helper.hparams ?? null) !== JSON.stringify(hparams)
   if (!pending.length && !stale) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
+      continue
+    }
+    if (isHparams(r)) {
+      try {
+        const hp = r.hparams!
+        await store.writeHparams(root, hp.file, hp.edits, hp.mtime)
+        hparams = await hparamsStamp(root, hub.runner.config)
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof store.HparamsError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e)).slice(0, 500) })
+      }
       continue
     }
     if (isJob(r)) {
@@ -113,6 +137,7 @@ export async function helperPass(
       ...(codexModels.length ? { codexModels } : {})
     }
     if (images.length) h.helper.dockerImages = images
+    if (hparams) h.helper.hparams = hparams
   })
   return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }
 }

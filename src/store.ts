@@ -3,10 +3,11 @@
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
+import { applyHparams, cleanHpPath, hpFormat, HP_CANDIDATES, HP_DIRS, HP_MAX_BYTES, type HpFile } from './hparams'
 import { DOCKER_IMAGES_FORMAT, parseDockerImages, type DockerImage } from './runner'
 import {
   detailOf,
@@ -317,6 +318,78 @@ export async function dockerImages(): Promise<{ images: DockerImage[]; error: st
       else resolve({ images: parseDockerImages(`${stdout}`), error: '' })
     })
   })
+}
+
+// ------------------------------------------------------------------ hyperparameter config
+
+export class HparamsError extends Error {
+  constructor(
+    readonly code: 'bad-path' | 'missing' | 'too-big' | 'changed' | 'bad-values',
+    detail = ''
+  ) {
+    super(detail || code)
+  }
+}
+
+/** The config's real path, only if it is a YAML/JSON file inside the project (links followed). */
+async function hpPath(root: string, file: string): Promise<string> {
+  const clean = cleanHpPath(file)
+  if (!clean) throw new HparamsError('bad-path', file)
+  let real: string
+  let base: string
+  try {
+    real = await fs.realpath(join(root, clean))
+    base = await fs.realpath(root)
+  } catch {
+    throw new HparamsError('missing', clean)
+  }
+  const rel = relative(base, real)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new HparamsError('bad-path', clean)
+  return real
+}
+
+/** A config the note names none: the first of the usual names, else the first YAML/JSON in configs/. */
+export async function findHparams(root: string): Promise<string> {
+  for (const f of HP_CANDIDATES) if (await exists(join(root, f))) return f
+  for (const dir of HP_DIRS) {
+    let names: string[]
+    try {
+      names = (await fs.readdir(join(root, dir))).sort()
+    } catch {
+      continue
+    }
+    const hit = names.find((n) => hpFormat(n) && !n.startsWith('.'))
+    if (hit) return `${dir}/${hit}`
+  }
+  return ''
+}
+
+/** The project's hyperparameter config (`file`, or one found when that is ''), or null when none. */
+export async function readHparams(root: string, file = ''): Promise<HpFile | null> {
+  const name = file ? cleanHpPath(file) : await findHparams(root)
+  if (!name) {
+    if (file) throw new HparamsError('bad-path', file)
+    return null
+  }
+  const real = await hpPath(root, name)
+  const st = await fs.stat(real)
+  if (!st.isFile()) throw new HparamsError('missing', name)
+  if (st.size > HP_MAX_BYTES) throw new HparamsError('too-big', name)
+  return { file: name, text: await fs.readFile(real, 'utf8'), mtime: Math.round(st.mtimeMs), auto: !file }
+}
+
+/**
+ * Writes these values into the config, only if it is still as it was read (`mtime`); the file is
+ * changed in place (a link stays a link). Returns the file as written.
+ */
+export async function writeHparams(root: string, file: string, edits: Record<string, string>, mtime: number): Promise<HpFile> {
+  const cur = await readHparams(root, file)
+  if (!cur) throw new HparamsError('missing', file)
+  if (cur.mtime !== mtime) throw new HparamsError('changed', file)
+  const r = applyHparams(cur.text, hpFormat(cur.file)!, edits)
+  if (r.bad.length) throw new HparamsError('bad-values', r.bad.join(', '))
+  if (r.text !== cur.text) await fs.writeFile(await hpPath(root, cur.file), r.text, 'utf8')
+  return (await readHparams(root, cur.file))!
 }
 
 /** Pythons to try, in order: the first one that exists runs rnote.py. */

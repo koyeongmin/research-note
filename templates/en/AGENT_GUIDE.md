@@ -70,7 +70,34 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
 - The command follows `--`. With `--version`, the training code's `rnote.log(...)` attaches to that version, and the run is shown under it.
 - After starting, only check that it started well: a few minutes later, look at `job <id>` for errors in the output.
   Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.
+- To run somewhere other than the research note says, give it outright: `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
+  An environment given outright stays as the research note's run environment, so the person can run the same again with one button.
 - If you made a version, mark it `update <version> --status running` when training starts, and update it as below once the results are in.
+
+## Hyperparameters live in one config file
+
+So the person can see and change hyperparameters in the research note's Experiments tab before
+starting training, gather every value one might change between experiments (learning rate, batch
+size, epochs, model size, regularisation, seed and so on) into one config file.
+
+```yaml
+# configs/train.yaml
+seed: 0             # random seed
+epochs: 100         # training epochs
+optim:
+  lr: 3.0e-4        # learning rate
+  weight_decay: 0.01
+model:
+  hidden: 256       # hidden width
+```
+
+- YAML (.yaml/.yml) or JSON (.json), inside the project folder. Nest one level at most and give each value a one-line comment saying what it is.
+  Write exponents with a decimal point, like `3.0e-4` (PyYAML reads `3e-4` as a string).
+- The training code reads this file through a `--config` argument (defaulting to it), with no second copy of the values in the code.
+  Record the whole config it read with `rnote.log(hparams=...)`.
+- Register it in the research note: `python .rnote/rnote.py config configs/train.yaml` (see the current one: `python .rnote/rnote.py config`).
+  `run` keeps the config as it was at the start in the run's record.
+- Values the person changes in the Experiments tab are written into this file. When you edit the file, don't undo their changes.
 
 ## When the experiment has a result
 

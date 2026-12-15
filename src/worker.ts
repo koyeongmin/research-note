@@ -10,9 +10,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
-import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
+import { getLang, LANG_KEY, resolveLang, setLang, t, type MessageKey } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
-import { cleanJobStart, HUB_FILE, hubTemplate } from './hub'
+import { cleanHpEdit, cleanJobStart, HUB_FILE, hubTemplate } from './hub'
 import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
@@ -587,21 +587,49 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort, note }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }, note))
-  orca.panels.handle('job.start', async ({ command, title, version, gpu, note }) => {
+  orca.panels.handle('job.start', async ({ command, title, version, gpu, docker, note }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
     if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
     const other = await otherProject(project, note)
     if (other) return { ok: false, reason: other }
-    const job = cleanJobStart({ title, version, gpu })
-    if (!job || !String(command ?? '').trim()) return { ok: false, reason: t('w.job.bad') }
+    const job = cleanJobStart({ title, version, gpu, docker })
+    // a run script file on the server may start a run with no command of its own
+    if (!job || (!String(command ?? '').trim() && !job.docker?.scriptFile)) return { ok: false, reason: t('w.job.bad') }
     try {
-      const id = await store.startJob(project.root, String(command), job)
+      const id = await store.startJob(project.root, String(command ?? ''), job)
       log(`job ${id} started in ${project.root}`)
       return { ok: true, id }
     } catch (e) {
       const failed = e instanceof store.JobStartError && e.code === 'failed'
       return { ok: false, reason: failed ? (e as Error).message : jobError(e), ...(failed ? { failed } : {}) }
+    }
+  })
+  orca.panels.handle('hparams.read', async ({ file, note }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, note)
+    if (other) return { ok: false, reason: other }
+    try {
+      const hp = await store.readHparams(project.root, file ?? '')
+      return hp ? { ok: true, hparams: hp } : { ok: true }
+    } catch (e) {
+      return { ok: false, reason: hparamsError(e) }
+    }
+  })
+  orca.panels.handle('hparams.write', async ({ file, edits, mtime, note }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, note)
+    if (other) return { ok: false, reason: other }
+    const hp = cleanHpEdit({ file, edits, mtime })
+    if (!hp) return { ok: false, reason: t('w.hp.bad') }
+    try {
+      return { ok: true, hparams: await store.writeHparams(project.root, hp.file, hp.edits, hp.mtime) }
+    } catch (e) {
+      return { ok: false, reason: hparamsError(e), ...(e instanceof store.HparamsError && e.code === 'changed' ? { changed: true } : {}) }
     }
   })
   orca.panels.handle('docker.images', async () => {
@@ -715,6 +743,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
   }
 
+  function hparamsError(e: unknown): string {
+    if (e instanceof store.HparamsError) return t(`w.hp.${e.code}` as MessageKey, { file: e.message })
+    return message(e)
+  }
+
   function jobError(e: unknown): string {
     if (e instanceof store.JobStartError) {
       if (e.code === 'not-set-up') return t('w.job.notSetUp')
@@ -735,7 +768,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     for (const w of rows) {
       if ((w.hostId && w.hostId !== 'local') || !w.path || isWslPath(w.path)) continue
       seen.add(w.path)
-      if (helperWatches.has(w.path) || !(await store.hasDir(w.path))) continue
+      // a pass now and then also re-reads the config an agent may have changed
+      if (helperWatches.has(w.path)) {
+        helperSchedule(w.path, w.id)
+        continue
+      }
+      if (!(await store.hasDir(w.path))) continue
       try {
         const watcher = watch(join(w.path, store.DIR), (_event, file) => {
           if (String(file ?? '') === HUB_FILE) helperSchedule(w.path, w.id)

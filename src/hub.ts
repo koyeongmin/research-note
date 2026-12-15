@@ -9,6 +9,7 @@ import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
+import { cleanHpPath, HP_MAX_ENTRIES, HP_VALUE_MAX, normHpFile, type HpFile } from './hparams'
 import { cleanScriptPath, DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normDockerImages, normRunner, runnerIsDefault, type DockerImage, type Runner } from './runner'
 
 export const HUB_SCHEMA = 'rnote.project/1'
@@ -144,11 +145,14 @@ export type AgentRequest = {
   model?: string
   effort?: string
   /** The first turn of a design conversation (later turns reach its agent through the file); or
-   *  `job`: start a training run, `prompt` being its command (no agent involved). */
-  kind?: 'chat' | 'job'
+   *  `job`: start a training run, `prompt` being its command (no agent involved);
+   *  `hparams`: change values in the config file, `prompt` being its path. */
+  kind?: 'chat' | 'job' | 'hparams'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
+  /** For hparams: the values to write (only if the file is still as it was read). */
+  hparams?: HpEdit
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -207,7 +211,15 @@ export type Job = {
   image?: string
   /** Started by this run script on the server. */
   script?: string
+  /** Where it ran: on the server (host) or in docker with the default script, a written one, or a script file. */
+  use?: JobUse
+  /** The command it ran when that differs from `command` (which is how it is shown). */
+  runCommand?: string
+  /** The hyperparameter config it started with (a copy is in its .rnote/jobs record). */
+  config?: string
 }
+export const JOB_USES = ['host', 'default', 'text', 'file'] as const
+export type JobUse = (typeof JOB_USES)[number]
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
 export const JOB_SILENT_MS = 15 * 60 * 1000
 
@@ -235,6 +247,21 @@ export function cleanJobStart(v: unknown): JobStart | null {
   return { title, version, gpu, docker: { image, script: scriptFile ? '' : script, scriptFile } }
 }
 
+/** Values to write into the config file `file`, read when it had this mtime. */
+export type HpEdit = { file: string; mtime: number; edits: Record<string, string> }
+
+export function cleanHpEdit(v: unknown): HpEdit | null {
+  const o = obj(v)
+  const file = cleanHpPath(str(o.file))
+  const mtime = typeof o.mtime === 'number' && Number.isFinite(o.mtime) ? o.mtime : -1
+  const edits: Record<string, string> = {}
+  for (const [k, val] of Object.entries(obj(o.edits)).slice(0, HP_MAX_ENTRIES)) {
+    if (typeof val !== 'string' || !k || k.length > 200 || val.length > HP_VALUE_MAX || /[\n\r]/.test(val)) return null
+    edits[k] = val
+  }
+  return file && mtime >= 0 && Object.keys(edits).length ? { file, mtime, edits } : null
+}
+
 export type HelperInfo = {
   protocol: number
   version: string
@@ -244,6 +271,8 @@ export type HelperInfo = {
   codexModels?: ModelOption[]
   /** The docker images on the server, so the PC can offer them. */
   dockerImages?: DockerImage[]
+  /** The hyperparameter config on the server, so the PC can show and edit it. */
+  hparams?: HpFile
 }
 
 export type Hub = {
@@ -322,6 +351,11 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     const job = o.job && typeof o.job === 'object' ? cleanJobStart(o.job) : null
     if (job) r.job = job // a request without it is never run
   }
+  if (o.kind === 'hparams') {
+    r.kind = 'hparams'
+    const hp = o.hparams && typeof o.hparams === 'object' ? cleanHpEdit(o.hparams) : null
+    if (hp) r.hparams = hp
+  }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
 }
@@ -396,6 +430,8 @@ function normHelper(v: unknown): HelperInfo | null {
   if (models.length) info.codexModels = models
   const images = normDockerImages(o.dockerImages)
   if (images.length) info.dockerImages = images
+  const hp = normHpFile(o.hparams)
+  if (hp) info.hparams = hp
   return info
 }
 
@@ -407,7 +443,7 @@ function normListener(v: unknown): Listener | null {
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
-const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'script', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
+const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'script', 'runCommand', 'config', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
 
 function normJob(v: unknown): Job | null {
   const o = obj(v)
@@ -420,6 +456,7 @@ function normJob(v: unknown): Job | null {
     if (t) job[k] = t
   }
   if (typeof o.exitCode === 'number' && Number.isFinite(o.exitCode)) job.exitCode = o.exitCode
+  if (JOB_USES.includes(o.use as JobUse)) job.use = o.use as JobUse
   const metrics: Record<string, number | string> = {}
   for (const [k, m] of Object.entries(obj(o.metrics)).slice(0, 12)) {
     if (typeof m === 'number' && Number.isFinite(m)) metrics[k.slice(0, 40)] = m

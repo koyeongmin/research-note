@@ -3,11 +3,20 @@
 // `rnote.py run` use the same environment. rnote.py runs the container with a run script: its own
 // default (DOCKER_SCRIPT below, the same lines as in rnote.py), the person's text, or a script file
 // already on the server (run in place, with the command as its arguments).
+import { cleanHpPath } from './hparams'
 import type { Lang } from './i18n'
 
 export const SCRIPT_USES = ['default', 'text', 'file'] as const
 export type ScriptUse = (typeof SCRIPT_USES)[number]
-export type Runner = { docker: boolean; image: string; use: ScriptUse; script: string; scriptFile: string }
+export type Runner = {
+  docker: boolean
+  image: string
+  use: ScriptUse
+  script: string
+  scriptFile: string
+  /** The hyperparameter config the training reads (relative to the project; '' = look for one). */
+  config: string
+}
 
 /** A docker image on the server, as `docker images` lists it. */
 export type DockerImage = { ref: string; size: string; age: string }
@@ -78,7 +87,7 @@ export function dockerScriptTemplate(lang: Lang): string {
 }
 
 export function defaultRunner(): Runner {
-  return { docker: false, image: '', use: 'default', script: '', scriptFile: '' }
+  return { docker: false, image: '', use: 'default', script: '', scriptFile: '', config: '' }
 }
 
 export function normRunner(v: unknown): Runner {
@@ -88,11 +97,12 @@ export function normRunner(v: unknown): Runner {
   const scriptFile = typeof o.scriptFile === 'string' ? o.scriptFile.trim().slice(0, SCRIPT_PATH_MAX) : ''
   // before `use` existed, a written script meant using it
   const use = SCRIPT_USES.includes(o.use as ScriptUse) ? (o.use as ScriptUse) : script ? 'text' : 'default'
-  return { docker: o.docker === true, image, use, script, scriptFile }
+  const config = typeof o.config === 'string' ? cleanHpPath(o.config) : ''
+  return { docker: o.docker === true, image, use, script, scriptFile, config }
 }
 
 export function runnerIsDefault(r: Runner): boolean {
-  return !r.docker && !r.image && !r.script && !r.scriptFile && r.use === 'default'
+  return !r.docker && !r.image && !r.script && !r.scriptFile && r.use === 'default' && !r.config
 }
 
 /** A script path as it may be handed to rnote.py ('' when it can't be). */

@@ -141,6 +141,7 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
 | `tasks/references.md` | Find related work | runs an agent of its own |
 | `tasks/train.md` | Have the AI prepare and start training (Experiments tab) | sent in the chat |
+| `tasks/hparams.md` | Have the AI gather the hyperparameters (Experiments tab) | sent in the chat |
 
 ```markdown
 ---
@@ -254,6 +255,30 @@ Start training with a button, under **Start training** in the **Experiments** ta
 - **✦ Have the AI prepare and start training**: the conversation's AI checks and fixes the training code against the
   design, records a version, tries a very short run, then starts training. It does not wait for it to finish; it checks
   that it started well and says so in the conversation. A skill's `tasks/train.md` changes this request.
+- **Runs the AI started are one button away too**: when the AI starts training from the conversation, its command and
+  GPUs fill the start form (which follows the newest run until you type in it), and an environment the AI gave outright
+  (`--docker-image`, `--docker-script`, `--host`) stays as the note's run environment. **Load settings** on a run fills
+  the form with its command, title, version, GPUs and environment; **↻ Run again, same settings** starts it right away
+  after one confirmation.
+
+### Hyperparameters
+
+Under the start form, **Hyperparameters** shows the values of the config file (YAML/JSON) the training code reads, and
+lets you change them.
+
+- Each value has a row: its name (a dotted path such as `optim.lr`), the value, and the file's comment on it. Changed
+  values are marked; **Save** changes just those values in the file (comments, order and layout stay). Pressing
+  **▶ Start training** with unsaved changes saves them first.
+- The config as it was at the start is kept in the run's record (`.rnote/jobs/<id>.json`), so you can tell later which
+  values a run used.
+- The file is the one named in the note (`rnote.py config <path>`), else one in the usual places (`config.yaml`,
+  `configs/*.yaml`, ...). If there is none yet, press **✦ Have the AI gather the hyperparameters**: the AI gathers the
+  values worth changing between experiments into one config file (each with a comment), makes the training code read it
+  with `--config`, and registers it in the note. A skill's `tasks/hparams.md` changes this request.
+- Values that don't fit on one line (block lists, multi-line strings) are shown but changed in the file. Files outside
+  the project folder are neither read nor written.
+- When the PC uses a project on a server, the server helper reads the config file every 15 seconds or so for the PC and
+  saves for it too; if the file changed in the meantime, it doesn't write and says so.
 
 **Run environment** is "On the server" or "Docker container". It is saved in the research note file, so the button
 (from a PC or the server) and the AI starting runs with `rnote.py run` all use the same environment.

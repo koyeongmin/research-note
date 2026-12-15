@@ -189,6 +189,27 @@ textarea:disabled, input:disabled { opacity: .7; }
 .runform .row.wide, .runform p.wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; }
 .sec.train .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sec.train .notice { margin-top: 10px; }
+.hparams { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.hparams .sub h3 { margin: 0 0 2px; font-size: 13px; }
+.hparams .sub p { margin: 0; }
+.hparams p.note, .hparams p.muted { margin: 0; }
+.hparams .hpfile label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); flex: 1 1 260px; min-width: 0; }
+.hparams .hpfile input { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; }
+.hparams .hpfile { align-items: flex-end; }
+.hparams .hpfilter { max-width: 260px; }
+.hpgrid { display: flex; flex-direction: column; max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.hprow { display: grid; grid-template-columns: minmax(120px, 1.1fr) minmax(110px, 1fr) minmax(0, 1.6fr); gap: 8px; align-items: center; padding: 3px 8px; border-bottom: 1px solid var(--border); }
+.hprow:last-child { border-bottom: 0; }
+.hprow.head { position: sticky; top: 0; background: var(--card); padding-top: 5px; padding-bottom: 5px; }
+.hprow.changed { background: rgba(59, 130, 246, 0.10); }
+.hprow.changed .hpkey::after { content: ' •'; color: #3b82f6; }
+.hpkey { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hprow input.hpval { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; padding: 2px 6px; }
+.hprow input.hpval.number { text-align: right; }
+.hprow .hpval.ro { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hpnote { font-size: 11.5px; line-height: 1.35; }
+.jobacts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.jobacts .spacer { flex: 1; }
 .tabtag { align-self: flex-end; font-size: 10.5px; color: var(--muted-fg); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-bottom: 2px; }
 .msg.ai .tabtag { align-self: flex-start; }
 .composer .quick { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 6px; }

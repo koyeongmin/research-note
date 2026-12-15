@@ -32,8 +32,10 @@ import {
   type IdeaStatus,
   type Job,
   type JobStart,
-  type JobStatus
+  type JobStatus,
+  type JobUse
 } from '../src/hub'
+import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
 import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
@@ -131,10 +133,26 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean }>(),
-  /** The training start form (filled from the newest run the first time it shows). */
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean }>(),
+  /** The training start form, filled from the newest run (again when a newer one shows up, until edited). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
+  /** The run the form was filled from, and whether the person has typed in it since. */
+  jobFormFrom: '',
+  jobFormTouched: false,
   jobStarting: false,
+  /** A "run again" waiting for its confirmation (a run id). */
+  jobAgain: '',
+  /** The hyperparameter config: read here (`ui.hp`), or stamped by the server helper. */
+  hpFrom: null as null | 'here' | 'helper',
+  hp: null as null | HpFile,
+  hpLoading: false,
+  hpError: '',
+  /** Values typed but not saved yet, by key. */
+  hpEdits: new Map<string, string>(),
+  /** A config path typed but not applied yet. */
+  hpPath: null as null | string,
+  hpSaving: false,
+  hpFilter: '',
   /** The docker images where the project is: asked here, or stamped by the server helper. */
   images: null as null | { list: DockerImage[]; from: 'here' | 'helper'; error?: string; loading?: boolean },
   /** The run couldn't be started from here: the command to run in the project's terminal. */
@@ -196,6 +214,12 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     const mine = ui.queued.get(r.id)
     const was = before.requests.find((x) => x.id === r.id)
     if (!mine || r.status === 'pending' || was?.status === r.status) continue
+    if (mine.hparams) {
+      ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.hp.saved') } : { tone: 'error', text: t('h.hp.saveFailed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
     if (mine.job) {
       if (r.status === 'sent') ui.notice = { tone: 'info', text: t('h.run.startedHelper') }
       else ui.runManual = { reason: r.status === 'failed' ? r.error : t('h.run.expired'), command: mine.prompt }
@@ -1483,13 +1507,43 @@ function experimentStage(): HTMLElement {
 
 // ------------------------------------------------------------------ starting a run
 
-/** The form, first filled from the newest run (its command and GPUs). */
+/** The command a run ran (a run script file may have run without one). */
+function jobCommand(j: Job): string {
+  if (j.runCommand !== undefined) return j.runCommand
+  if (j.script && j.command === `bash ${j.script}`) return ''
+  return j.command
+}
+
+/** Where a run ran; runs recorded before this was kept are worked out from what they show. */
+function jobUse(j: Job): JobUse {
+  return j.use ?? (j.script ? 'file' : j.image === '(script)' ? 'text' : j.image ? 'default' : 'host')
+}
+
+/** The form, filled from the newest run (its command and GPUs), and again from a newer run (one an
+ *  agent started) as long as the person hasn't typed in it. The newest run's environment is already
+ *  the note's: rnote.py keeps an environment said outright as the note's run settings. */
 function jobForm(): NonNullable<typeof ui.jobForm> {
-  if (!ui.jobForm) {
-    const last = hub.jobs[hub.jobs.length - 1]
-    ui.jobForm = { command: last?.command ?? '', title: '', version: '', gpu: last?.gpu ?? '' }
+  const last = hub.jobs[hub.jobs.length - 1]
+  if (!ui.jobForm || (!ui.jobFormTouched && last && last.id !== ui.jobFormFrom)) {
+    ui.jobForm = { command: last ? jobCommand(last) : '', title: '', version: '', gpu: last?.gpu ?? '' }
+    ui.jobFormFrom = last?.id ?? ''
   }
   return ui.jobForm
+}
+
+/** Puts a run's settings into the form and the note's run settings. */
+function loadJob(j: Job): void {
+  ui.jobForm = { command: jobCommand(j), title: j.title ?? '', version: j.version ?? '', gpu: j.gpu ?? '' }
+  ui.jobFormFrom = j.id
+  ui.jobFormTouched = true
+  const use = jobUse(j)
+  update((d) => {
+    d.runner.docker = use !== 'host'
+    if (use === 'host') return
+    d.runner.use = use
+    d.runner.image = j.image && j.image !== '(script)' ? j.image : ''
+    if (use === 'file' && j.script) d.runner.scriptFile = j.script
+  })
 }
 
 /** What to type in the project's terminal when the note can't start the run itself. */
@@ -1539,15 +1593,23 @@ async function startTraining(): Promise<void> {
   ui.runManual = null
   ui.notice = null
   render()
+  // values typed into the hyperparameters go to the file first, so the run reads them
+  if (ui.hpEdits.size && !(await saveHparams())) {
+    ui.jobStarting = false
+    render()
+    return
+  }
   try {
     await session?.flush().catch(() => {})
     const r = await orca.plugin.request('job.start', { command, ...job, note: hub.createdAt })
     if (r.ok) {
       ui.notice = { tone: 'info', text: t('h.run.started', { id: r.id ?? '' }) }
       f.title = ''
+      ui.jobFormTouched = false
     } else if (r.remote && helperReady()) {
       queueJob(command, job)
       f.title = ''
+      ui.jobFormTouched = false
     } else if (r.failed) {
       ui.runManual = { reason: r.reason ?? '', command: '', failed: true }
     } else {
@@ -1690,12 +1752,187 @@ function envBlock(): HTMLElement {
   )
 }
 
+// ------------------------------------------------------------------ hyperparameters
+
+/** The config as read here, or as the server helper stamped it. */
+function hpNow(): HpFile | null {
+  if (ui.hpFrom === 'helper') return hub.helper?.hparams ?? null
+  return ui.hp
+}
+
+let hpParsed: { key: string; entries: HpEntry[]; error?: string } = { key: '', entries: [] }
+function hpEntries(f: HpFile): { entries: HpEntry[]; error?: string } {
+  const key = `${f.file}\n${f.text}`
+  if (hpParsed.key !== key) hpParsed = { key, ...parseHparams(f.text, hpFormat(f.file) ?? 'yaml') }
+  return hpParsed
+}
+
+/** Asks for the config where the project is (or learns the server helper has it). */
+async function loadHparams(): Promise<void> {
+  ui.hpLoading = true
+  render()
+  try {
+    const r = await orca.plugin.request('hparams.read', { file: hub.runner.config, note: hub.createdAt })
+    ui.hpFrom = r.remote ? 'helper' : 'here'
+    ui.hp = r.ok ? r.hparams ?? null : null
+    ui.hpError = r.ok || r.remote ? '' : r.reason ?? ''
+  } catch (e) {
+    ui.hpFrom = 'here'
+    ui.hpError = message(e)
+  }
+  ui.hpLoading = false
+  render()
+}
+
+function queueHparams(f: HpFile, edits: Record<string, string>): void {
+  const id = newId('q')
+  update((d) => {
+    d.requests.push({ id, agent: 'hparams', prompt: f.file, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'hparams', hparams: { file: f.file, mtime: f.mtime, edits } })
+    if (f.auto) d.runner.config = f.file
+  })
+  ui.queued.set(id, { agent: ui.agent, prompt: '', hparams: true })
+}
+
+/** Writes the typed values into the config (here, or through the server helper); false if it couldn't. */
+async function saveHparams(): Promise<boolean> {
+  const f = hpNow()
+  if (!f || !ui.hpEdits.size) return true
+  const edits = Object.fromEntries(ui.hpEdits)
+  if (ui.hpFrom === 'helper') {
+    if (!helperReady()) {
+      ui.notice = { tone: 'error', text: t('h.hp.saveFailed', { reason: t('h.run.noHelper') }) }
+      render()
+      return false
+    }
+    queueHparams(f, edits)
+    ui.hpEdits.clear()
+    ui.notice = { tone: 'info', text: t('h.hp.queued') }
+    render()
+    return true
+  }
+  ui.hpSaving = true
+  render()
+  try {
+    await session?.flush().catch(() => {})
+    const r = await orca.plugin.request('hparams.write', { file: f.file, edits, mtime: f.mtime, note: hub.createdAt })
+    if (r.ok && r.hparams) {
+      ui.hp = r.hparams
+      ui.hpEdits.clear()
+      if (f.auto) update((d) => { d.runner.config = f.file })
+      ui.notice = { tone: 'info', text: t('h.hp.saved') }
+      return true
+    }
+    if (r.changed) {
+      ui.hpSaving = false
+      await loadHparams()
+      ui.notice = { tone: 'error', text: t('h.hp.conflict') }
+      return false
+    }
+    ui.notice = { tone: 'error', text: t('h.hp.saveFailed', { reason: r.remote ? t('h.run.noHelper') : r.reason ?? '' }) }
+    return false
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.hp.saveFailed', { reason: message(e) }) }
+    return false
+  } finally {
+    ui.hpSaving = false
+    render()
+  }
+}
+
+function useHpPath(): void {
+  const raw = (ui.hpPath ?? '').trim()
+  const clean = raw ? cleanHpPath(raw) : ''
+  if (raw && !clean) {
+    ui.notice = { tone: 'error', text: t('w.hp.bad-path', { file: raw }) }
+    render()
+    return
+  }
+  ui.hpPath = null
+  ui.hpEdits.clear()
+  update((d) => { d.runner.config = clean })
+  void loadHparams()
+}
+
+/** The save bar follows typing without a re-render (which would cost the field its caret). */
+function hpBarUpdate(): void {
+  const save = app.querySelector<HTMLButtonElement>('#hp-save')
+  if (save) save.disabled = !ui.hpEdits.size || ui.hpSaving || !editable()
+  const revert = app.querySelector<HTMLButtonElement>('#hp-revert')
+  if (revert) revert.disabled = !ui.hpEdits.size
+  const count = app.querySelector<HTMLElement>('#hp-count')
+  if (count) count.textContent = ui.hpEdits.size ? t('h.hp.changed', { count: ui.hpEdits.size }) : ''
+}
+
+function hpRow(e: HpEntry): HTMLElement {
+  const typed = ui.hpEdits.get(e.key)
+  const row = h('div', { class: `hprow${typed !== undefined ? ' changed' : ''}` })
+  const value = e.editable
+    ? input(`hp:${e.key}`, typed ?? e.value, e.kind === 'null' ? 'null' : '', (v) => {
+        if (v.trim() === e.value.trim()) ui.hpEdits.delete(e.key)
+        else ui.hpEdits.set(e.key, v)
+        row.classList.toggle('changed', ui.hpEdits.has(e.key))
+        hpBarUpdate()
+      }, { class: `mono hpval ${e.kind}`, spellcheck: 'false', 'aria-label': e.key })
+    : h('span', { class: 'mono muted hpval ro', title: t('h.hp.readonly') }, e.value || '…')
+  row.append(h('span', { class: 'mono hpkey', title: e.key }, e.key), value, h('span', { class: 'muted small hpnote' }, e.comment))
+  return row
+}
+
+function hparamsBlock(): HTMLElement {
+  if (ui.hpFrom === null && !ui.hpLoading) queueMicrotask(() => void loadHparams())
+  const f = hpNow()
+  const named = hub.runner.config
+  const parsed = f ? hpEntries(f) : null
+  const filter = ui.hpFilter.trim().toLowerCase()
+  const shown = (parsed?.entries ?? []).filter((e) => !filter || e.key.toLowerCase().includes(filter) || e.comment.toLowerCase().includes(filter))
+  const pathValue = ui.hpPath ?? (f?.file || named)
+  let state: Child = null
+  if (ui.hpLoading && !f) state = h('p', { class: 'muted small' }, t('h.hp.loading'))
+  else if (ui.hpError) state = h('p', { class: 'note' }, ui.hpError)
+  else if (ui.hpFrom === 'helper' && !hub.helper) state = h('p', { class: 'note' }, t('h.run.noHelper'))
+  else if (named && (!f || f.file !== named)) state = h('p', { class: 'note' }, ui.hpFrom === 'helper' && !f ? t('h.hp.helperWait') : t('h.hp.missing', { file: named }))
+  else if (!f) state = h('p', { class: 'muted small' }, t('h.hp.none'))
+  else if (parsed?.error) state = h('p', { class: 'note' }, t('h.hp.parseError', { error: parsed.error }))
+  else if (!parsed?.entries.length) state = h('p', { class: 'muted small' }, t('h.hp.empty'))
+  return h(
+    'div',
+    { class: 'hparams' },
+    h('div', { class: 'sub' }, h('h3', null, t('h.hp.title')), h('p', { class: 'muted small' }, t('h.hp.desc'))),
+    h(
+      'div',
+      { class: 'row hpfile' },
+      h('label', { class: 'wide' }, h('span', null, t('h.hp.file')), input('hp:file', pathValue, t('h.hp.filePh'), (v) => { ui.hpPath = v }, { class: 'mono', spellcheck: 'false', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') useHpPath() } })),
+      ui.hpPath !== null && ui.hpPath.trim() !== (f?.file || named) ? button(t('h.hp.use'), useHpPath, 'btn small', { disabled: !editable() }) : null,
+      f?.auto ? h('span', { class: 'badge', title: t('h.hp.autoTip') }, t('h.hp.auto')) : null,
+      ui.hpFrom === 'helper' ? null : button(t('h.hp.reload'), () => { ui.hpEdits.clear(); void loadHparams() }, 'btn small ghost', { disabled: ui.hpLoading })
+    ),
+    state,
+    f && ui.hpFrom === 'helper' && hub.helper?.seenAt ? h('p', { class: 'muted small' }, t('h.hp.helperFrom', { at: when(hub.helper.seenAt) })) : null,
+    parsed && parsed.entries.length > 12 ? input('hp:filter', ui.hpFilter, t('h.hp.filter'), (v) => { ui.hpFilter = v; render() }, { class: 'hpfilter' }) : null,
+    shown.length
+      ? h('div', { class: 'hpgrid', role: 'table' }, h('div', { class: 'hprow head muted small' }, h('span', null, t('h.hp.key')), h('span', null, t('h.hp.value')), h('span', null, t('h.hp.note'))), shown.map(hpRow))
+      : null,
+    parsed?.entries.length
+      ? h(
+          'div',
+          { class: 'row' },
+          button(ui.hpSaving ? t('h.hp.saving') : t('h.hp.save'), () => void saveHparams(), 'btn small primary', { id: 'hp-save', disabled: !ui.hpEdits.size || ui.hpSaving || !editable() }),
+          button(t('h.hp.revert'), () => { ui.hpEdits.clear(); render() }, 'btn small ghost', { id: 'hp-revert', disabled: !ui.hpEdits.size }),
+          h('span', { class: 'muted small', id: 'hp-count' }, ui.hpEdits.size ? t('h.hp.changed', { count: ui.hpEdits.size }) : '')
+        )
+      : null,
+    !f || !parsed?.entries.length ? h('div', { class: 'row' }, taskButton('hparams')) : null
+  )
+}
+
 function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
   const f = jobForm()
   const rerender = () => {
     const b = app.querySelector<HTMLButtonElement>('#run-start')
     if (b) b.disabled = (!f.command.trim() && !scriptRuns()) || ui.jobStarting || !editable() || notSetUp
   }
+  // say so when an agent's run filled the form (the person didn't type it)
+  const fromJob = !ui.jobFormTouched ? hub.jobs.find((j) => j.id === ui.jobFormFrom && j.author && j.author !== 'user') : undefined
   const versionOptions: [string, string][] = [['', t('h.run.versionAuto')], ...[...versions].reverse().map((v): [string, string] => [v, v])]
   return h(
     'section',
@@ -1704,11 +1941,13 @@ function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
     h(
       'div',
       { class: 'runform' },
-      h('label', { class: 'wide' }, h('span', null, t(scriptRuns() ? 'h.run.commandOptional' : 'h.run.command')), input('run:command', f.command, 'python train.py --epochs 100', (v) => { f.command = v; rerender() }, { class: 'mono', spellcheck: 'false' })),
-      h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v })),
-      h('label', null, h('span', null, t('h.run.version')), select('run:version', f.version, versionOptions, (v) => { f.version = v }, t('h.run.version'))),
-      h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v }))
+      h('label', { class: 'wide' }, h('span', null, t(scriptRuns() ? 'h.run.commandOptional' : 'h.run.command')), input('run:command', f.command, 'python train.py --config configs/train.yaml', (v) => { f.command = v; ui.jobFormTouched = true; rerender() }, { class: 'mono', spellcheck: 'false' })),
+      h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v; ui.jobFormTouched = true })),
+      h('label', null, h('span', null, t('h.run.version')), select('run:version', f.version, versionOptions, (v) => { f.version = v; ui.jobFormTouched = true }, t('h.run.version'))),
+      h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v; ui.jobFormTouched = true }))
     ),
+    fromJob ? h('p', { class: 'muted small' }, t('h.run.fromJob', { who: authorName(fromJob.author ?? ''), at: when(fromJob.startedAt ?? fromJob.createdAt) })) : null,
+    hparamsBlock(),
     envBlock(),
     notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
     h(
@@ -1780,6 +2019,17 @@ function jobRow(j: Job): HTMLElement {
     )
   else if (live) stop = button(t('h.job.stop'), () => { ui.jobConfirm = j.id; render() }, 'btn small ghost reset', { disabled: !editable(), title: t('h.job.stopTip') })
   const metrics = Object.entries(j.metrics ?? {})
+  const again: Child =
+    ui.jobAgain === j.id
+      ? h(
+          'span',
+          { class: 'confirm', role: 'alert' },
+          h('span', null, t('h.job.againAsk')),
+          button(t('h.job.againYes'), () => { ui.jobAgain = ''; loadJob(j); void startTraining() }, 'btn small primary', { disabled: !editable() || ui.jobStarting }),
+          button(t('h.reset.no'), () => { ui.jobAgain = ''; render() }, 'btn small ghost')
+        )
+      : button(t('h.job.again'), () => { ui.jobAgain = j.id; render() }, 'btn small ghost', { disabled: !editable() || ui.jobStarting, title: t('h.job.againTip') })
+  const use = jobUse(j)
   return h(
     'li',
     { class: `job ${j.status}` },
@@ -1801,8 +2051,9 @@ function jobRow(j: Job): HTMLElement {
         took ? (live ? t('h.job.for', { d: took }) : t('h.job.took', { d: took })) : '',
         j.exitCode !== undefined && j.exitCode !== 0 && !live ? t('h.job.exit', { code: j.exitCode }) : '',
         j.gpu ? `GPU ${j.gpu}` : '',
-        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) : '',
+        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) : use === 'host' && j.use ? t('h.job.host') : '',
         j.script ? t('h.job.script', { path: j.script }) : '',
+        j.config ? t('h.job.config', { path: j.config }) : '',
         j.author ?? '',
         j.id
       ]
@@ -1811,14 +2062,15 @@ function jobRow(j: Job): HTMLElement {
     ),
     metrics.length ? h('div', { class: 'jobmetrics' }, metrics.map(([k, v]) => h('span', { class: 'chip static' }, `${k} ${metricText(v)}`))) : null,
     j.note ? h('p', { class: 'muted small' }, j.note) : null,
-    j.tail
-      ? h(
-          'div',
-          null,
-          button(open ? t('h.job.hideOut') : t('h.job.showOut'), () => { open ? ui.openJobs.delete(j.id) : ui.openJobs.add(j.id); render() }, 'btn small ghost'),
-          open ? h('pre', { class: 'jobtail' }, j.tail) : null
-        )
-      : null
+    h(
+      'div',
+      { class: 'row jobacts' },
+      j.tail ? button(open ? t('h.job.hideOut') : t('h.job.showOut'), () => { open ? ui.openJobs.delete(j.id) : ui.openJobs.add(j.id); render() }, 'btn small ghost') : null,
+      h('span', { class: 'spacer' }),
+      button(t('h.job.load'), () => { loadJob(j); ui.notice = { tone: 'info', text: t('h.run.loaded', { title: j.title || jobCommand(j) || j.id }) }; render(); app.querySelector('.sec.train')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 'btn small ghost', { disabled: !editable(), title: t('h.job.loadTip') }),
+      again
+    ),
+    open && j.tail ? h('pre', { class: 'jobtail' }, j.tail) : null
   )
 }
 

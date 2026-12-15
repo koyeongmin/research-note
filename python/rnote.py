@@ -40,7 +40,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 __version__ = "0.1.0"
 
@@ -1103,10 +1103,21 @@ def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
         entry["tail"] = job["tail"]
     if job.get("stopRequestedAt"):
         entry["stoppedAt"] = job["stopRequestedAt"]
+    run = str(job.get("runCommand") or "")
+    if run and run != entry["command"]:
+        entry["runCommand"] = run[:300]
     if isinstance(job.get("docker"), dict):
-        entry["image"] = job["docker"].get("image") or "(script)"
-        if job["docker"].get("scriptFile"):
-            entry["script"] = str(job["docker"]["scriptFile"])[:300]
+        dk = job["docker"]
+        entry["image"] = dk.get("image") or "(script)"
+        if dk.get("scriptFile"):
+            entry["script"] = str(dk["scriptFile"])[:300]
+            entry["use"] = "file"
+        else:
+            entry["use"] = "text" if dk.get("custom") else "default"
+    else:
+        entry["use"] = "host"
+    if isinstance(job.get("config"), dict) and job["config"].get("file"):
+        entry["config"] = str(job["config"]["file"])[:300]
     return entry
 
 
@@ -1122,10 +1133,10 @@ def _read_hub(root: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
-    """Puts these jobs' summaries into .rnote/project.rnote (only if the research note made it).
-    Keeps what the note wrote into an entry (a stop request); retried when the file changed while
-    it was being read, so an edit saved at the same moment isn't lost."""
+def _update_hub(root: str, change: Callable[[Dict[str, Any]], bool]) -> bool:
+    """Changes .rnote/project.rnote (only if the research note made it) with `change`, which says
+    whether it changed anything. Retried when the file changed while it was being read, so an edit
+    the note saved at the same moment isn't lost."""
     path = _hub_path(root)
     for _ in range(5):
         try:
@@ -1136,21 +1147,8 @@ def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
         if hub is None:
             time.sleep(0.3)
             continue
-        listed = [j for j in (hub.get("jobs") or []) if isinstance(j, dict) and JOB_ID_RE.match(str(j.get("id", "")))]
-        by_id = {j["id"]: j for j in listed}
-        for job in jobs:
-            entry = _hub_entry(job)
-            old = by_id.get(job["id"])
-            if old and old.get("stop"):
-                entry["stop"] = old["stop"]
-            by_id[job["id"]] = entry
-        ordered = sorted(by_id.values(), key=lambda j: j["id"])
-        running = [j for j in ordered if j.get("status") not in JOB_DONE]
-        done = [j for j in ordered if j.get("status") in JOB_DONE]
-        keep = done[-max(0, HUB_KEEP_JOBS - len(running)):] if HUB_KEEP_JOBS > len(running) else []
-        for j in keep[:-HUB_TAILS] if len(keep) > HUB_TAILS else []:
-            j.pop("tail", None)
-        hub["jobs"] = sorted(keep + running, key=lambda j: j["id"])
+        if not change(hub):
+            return False
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(hub, f, ensure_ascii=False, indent=2, default=_json_default)
@@ -1166,6 +1164,80 @@ def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
         os.replace(tmp, path)
         return True
     return False
+
+
+def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
+    """Puts these jobs' summaries into .rnote/project.rnote. Keeps what the note wrote into an
+    entry (a stop request)."""
+    def change(hub: Dict[str, Any]) -> bool:
+        listed = [j for j in (hub.get("jobs") or []) if isinstance(j, dict) and JOB_ID_RE.match(str(j.get("id", "")))]
+        by_id = {j["id"]: j for j in listed}
+        for job in jobs:
+            entry = _hub_entry(job)
+            old = by_id.get(job["id"])
+            if old and old.get("stop"):
+                entry["stop"] = old["stop"]
+            by_id[job["id"]] = entry
+        ordered = sorted(by_id.values(), key=lambda j: j["id"])
+        running = [j for j in ordered if j.get("status") not in JOB_DONE]
+        done = [j for j in ordered if j.get("status") in JOB_DONE]
+        keep = done[-max(0, HUB_KEEP_JOBS - len(running)):] if HUB_KEEP_JOBS > len(running) else []
+        for j in keep[:-HUB_TAILS] if len(keep) > HUB_TAILS else []:
+            j.pop("tail", None)
+        hub["jobs"] = sorted(keep + running, key=lambda j: j["id"])
+        return True
+
+    return _update_hub(root, change)
+
+
+def _remember_runner(root: str, docker: Optional[Dict[str, str]]) -> bool:
+    """A run started with its environment said outright (--docker-image, --docker-script, --host)
+    becomes the note's run settings, so the start button runs the next one the same way. What the
+    note keeps for the other choices (a script text, a path) stays."""
+    def change(hub: Dict[str, Any]) -> bool:
+        old = hub.get("runner") if isinstance(hub.get("runner"), dict) else {}
+        new = dict(old)
+        new["docker"] = bool(docker)
+        if docker:
+            new["image"] = docker["image"]
+            if docker["file"]:
+                new["use"], new["scriptFile"] = "file", docker["file"]
+            elif docker["script"]:
+                new["use"] = "text"
+                if str(old.get("script") or "").strip() != docker["script"]:
+                    new["script"] = docker["script"]
+            else:
+                new["use"] = "default"
+        if new == old:
+            return False
+        hub["runner"] = new
+        return True
+
+    return _update_hub(root, change)
+
+
+def _note_config(root: str) -> str:
+    """The hyperparameter config the research note names (relative to the project), or ''."""
+    path = str(note_runner(root).get("config") or "").strip()
+    return path if path and _config_problem(root, path) == "" else ""
+
+
+CONFIG_EXTS = (".yaml", ".yml", ".json")
+CONFIG_MAX = 64 * 1024
+
+
+def _config_problem(root: str, path: str) -> str:
+    """Why `path` can't be the config ('' when it can): a YAML/JSON file inside the project."""
+    if not path.lower().endswith(CONFIG_EXTS):
+        return _say("YAML(.yaml/.yml)이나 JSON(.json) 파일이어야 해요.", "It has to be a YAML (.yaml/.yml) or JSON (.json) file.")
+    full = os.path.realpath(os.path.join(root, path))
+    if os.path.isabs(path) or os.path.relpath(full, os.path.realpath(root)).startswith(".."):
+        return _say("프로젝트 폴더 안의 파일이어야 해요 (상대 경로).", "It has to be a file inside the project folder (a relative path).")
+    if not os.path.isfile(full):
+        return _say(f"파일이 없어요: {path}", f"No such file: {path}")
+    if os.path.getsize(full) > CONFIG_MAX:
+        return _say("파일이 너무 커요 (64KB까지).", "The file is too big (64 KB at most).")
+    return ""
 
 
 def _hub_stop(root: str, job_id: str) -> bool:
@@ -1291,6 +1363,14 @@ def start_job(
         "runs": [],
         "tail": "",
     }
+    config = _note_config(root)
+    if config:
+        # the hyperparameters as they were when it started (the file may change before the next run)
+        try:
+            with open(os.path.join(root, config), encoding="utf-8") as f:
+                job["config"] = {"file": config, "text": f.read(CONFIG_MAX)}
+        except (OSError, UnicodeDecodeError):
+            pass
     if docker and docker["file"]:
         # the person's own script, run where it is (it may use files beside it)
         job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": True, "scriptFile": docker["file"]}
@@ -1299,6 +1379,11 @@ def start_job(
         with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/usr/bin/env bash\n" + (docker["script"] or DOCKER_SCRIPT).rstrip() + "\n")
     _write_json(_job_path(root, job_id), job)
+    if host or docker_image is not None or docker_script is not None or docker_script_file is not None:
+        try:
+            _remember_runner(root, docker)
+        except Exception:
+            pass  # the run matters more than the note's settings
     log = open(_job_path(root, job_id, "log"), "ab")
     kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "cwd": root, "close_fds": True}
     if os.name == "nt":
@@ -1824,6 +1909,33 @@ def cmd_run(args: argparse.Namespace) -> None:
         f"  stop:   python .rnote/rnote.py stop {job['id']}"))
 
 
+def cmd_config(args: argparse.Namespace) -> None:
+    """Shows or sets the hyperparameter config the research note shows and edits."""
+    if args.clear or args.path:
+        path = "" if args.clear else args.path.strip().replace("\\", "/")
+        while path.startswith("./"):
+            path = path[2:]
+        if path:
+            problem = _config_problem(args.root, path)
+            if problem:
+                raise SystemExit(problem)
+        if not os.path.exists(_hub_path(args.root)):
+            raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                                  "There is no research note (.rnote/project.rnote) here; open the research note first."))
+
+        def change(hub: Dict[str, Any]) -> bool:
+            runner = hub.get("runner") if isinstance(hub.get("runner"), dict) else {}
+            if runner.get("config", "") == path:
+                return False
+            hub["runner"] = {**runner, "config": path}
+            return True
+
+        _update_hub(args.root, change)
+    current = str(note_runner(args.root).get("config") or "")
+    print(current or _say("(정해진 config 파일이 없어요: python .rnote/rnote.py config configs/train.yaml)",
+                          "(no config file set: python .rnote/rnote.py config configs/train.yaml)"))
+
+
 def cmd_jobs(args: argparse.Namespace) -> None:
     jobs = list_jobs(args.root)
     if not jobs:
@@ -1843,6 +1955,8 @@ def _print_job(root: str, job: Dict[str, Any], lines: int) -> None:
         dk = job["docker"]
         own = f", script {dk['scriptFile']}" if dk.get("scriptFile") else (", own script" if dk.get("custom") else "")
         print(f"  docker: {dk.get('image') or '-'} (container {dk.get('container')}{own})")
+    if isinstance(job.get("config"), dict) and job["config"].get("file"):
+        print(f"  config: {job['config']['file']} (as it was at the start: python .rnote/rnote.py job {job['id']} --json)")
     if job.get("runs"):
         print(f"  runs: {', '.join(job['runs'])}")
     tail = _tail(os.path.join(root, job.get("log") or ""), lines=lines, limit=20000) if lines else ""
@@ -1939,6 +2053,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("config", help="show or set the hyperparameter config file the research note edits")
+    sp.add_argument("path", nargs="?", help="YAML or JSON file, relative to the project")
+    sp.add_argument("--clear", action="store_true", help="name no config file")
+    sp.set_defaults(func=cmd_config)
 
     sp = sub.add_parser("jobs", help="runs started with `run`, one line each")
     sp.add_argument("--all", action="store_true", help="every job (default: the last 20)")

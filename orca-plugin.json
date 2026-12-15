@@ -3,7 +3,7 @@
   "id": "research-note",
   "name": "연구노트 · Research Note",
   "version": "0.4.0",
-  "description": "A research hub per project: design experiments with Claude/Codex (idea meeting, hypothesis, plan, references), then record each iteration as a version and visualize the architecture, data flow, hyperparameters and changes. Korean/English UI. / 프로젝트마다 연구 허브를 만들어 Claude·Codex와 함께 실험을 설계(아이디어 회의, 가설, 계획, 참고자료)하고, 버전별 신경망 구조·데이터 흐름·하이퍼파라미터·변경 내용을 기록하고 시각화합니다. 한국어/영어 지원.",
+  "description": "A research hub per project: design experiments in conversation with Claude/Codex along the data flow (dataset, preprocessing, model, loss, training, post-processing, evaluation), summarised as a dashboard, with your own skills if you like; then record each iteration as a version and visualize the architecture, data flow, hyperparameters and changes. Korean/English UI. / 프로젝트마다 연구 허브를 만들어 Claude·Codex와 대화하며 데이터 흐름(데이터셋, 전처리, 모델, 손실, 학습, 후처리, 평가)을 따라 실험을 설계하고 대시보드로 정리해요(내 스킬로 바꿀 수 있어요). 버전별 신경망 구조·데이터 흐름·하이퍼파라미터·변경 내용을 기록하고 시각화합니다. 한국어/영어 지원.",
   "engines": {
     "orca": ">=1.4.248"
   },

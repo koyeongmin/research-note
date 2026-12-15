@@ -5,26 +5,34 @@
 import '../src/protocol'
 import {
   DESIGN_FIELDS,
-  DESIGN_SECTIONS,
   HELPER_PROTOCOL,
   designProgress,
+  designSkill,
   emptyHub,
   encodeHub,
+  FLOW_STATUSES,
+  flowStages,
   IDEA_STATUSES,
   isPristine,
   mergeHub,
   newId,
   normalizeHub,
+  type ChatMessage,
   type DesignField,
+  type FlowStage,
+  type FlowStatus,
   type Hub,
   type Idea,
   type IdeaStatus
 } from '../src/hub'
+import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
+import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
+import { readZipTexts, ZIP_MAX_BYTES } from './zip'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
-import { AGENT_NAME, AGENTS, buildPrompt, type AgentId, type Task } from '../src/prompts'
-import { h, type Child } from './dom'
+import { AGENT_NAME, AGENTS, buildFollowUp, buildPrompt, type AgentId, type Task } from '../src/prompts'
+import { h, truncate, type Child } from './dom'
 import { hubCss } from './hub-style'
 
 type Stage = 'design' | 'experiment' | 'analysis' | 'paper'
@@ -34,6 +42,8 @@ const STAGES: [Stage, MessageKey][] = [
   ['analysis', 'h.stage.analysis'],
   ['paper', 'h.stage.paper']
 ]
+type Sub = 'chat' | 'summary'
+type ResetKind = 'ideas' | 'design' | 'chat'
 const AGENT_KEY = 'agent'
 const MODEL_KEY = 'agentModel'
 const CUSTOM = '__custom'
@@ -54,6 +64,15 @@ const ui = {
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
+  /** The design stage's view: the conversation, or the summary it builds (the dashboard). */
+  sub: 'chat' as Sub,
+  chatDraft: '',
+  /** The terminal each conversation's agent runs in, as far as this screen knows. */
+  chatTerminals: new Map<string, string>(),
+  /** A conversation turn was sent and its answer hasn't arrived. */
+  thinking: null as null | { agent: AgentId; at: number },
+  skillOpen: false,
+  dragOver: false,
   /** Past the start screen. Decided once when the file first loads (empty file: start screen), then
    *  only by the person's choice, so typing a title or a helper write never swaps the screen away. */
   started: false,
@@ -71,7 +90,7 @@ const ui = {
   codexLocal: [] as ModelOption[],
   notice: null as null | { tone: 'info' | 'error'; text: string; undo?: boolean },
   /** A reset waiting for "really?" (inline, since isolated frames may not show confirm()). */
-  confirm: null as null | 'ideas' | 'design',
+  confirm: null as null | ResetKind,
   /** What a reset removed, for its Undo (Orca keeps no undo history for custom editors). */
   undo: null as null | { design: Hub['design']; filledBy: Hub['filledBy']; started: boolean },
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
@@ -157,7 +176,12 @@ function applyDoc(doc: Doc, outside: boolean): void {
       ui.started = !isPristine(hub)
     }
     const told = outside && noticeHelperOutcomes(before, hub)
-    if (outside && ui.waiting && !told && !ui.queued.size) {
+    rememberTerminals()
+    // a new answer in the conversation ends the wait (the chat itself shows it)
+    const answers = (x: Hub) => x.design.chat.filter((m) => m.role !== 'me').length
+    const answered = outside && answers(hub) > answers(before)
+    if (answered) ui.thinking = null
+    if (outside && ui.waiting && !told && !ui.queued.size && !answered) {
       ui.notice = { tone: 'info', text: t('h.ask.arrived') }
       ui.waiting = false
     }
@@ -167,14 +191,20 @@ function applyDoc(doc: Doc, outside: boolean): void {
 
 const STALE_AFTER_MS = 45000
 
+/** Terminals the server helper reported for this conversation's turns. */
+function rememberTerminals(): void {
+  for (const r of hub.requests) if (r.kind === 'chat' && r.chat && r.terminalId) ui.chatTerminals.set(r.chat, r.terminalId)
+}
+
 /** Queues a request for the server helper; it runs once the file is saved. */
-function queueRequest(agent: AgentId, prompt: string, choice: ModelChoice): void {
+function queueRequest(agent: AgentId, prompt: string, choice: ModelChoice, chat?: { chat: string; followUp: string }): void {
   const id = newId('q')
   update((d) => {
     d.requests.push({
       id, agent, prompt, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '',
       ...(choice.model ? { model: choice.model } : {}),
-      ...(choice.effort ? { effort: choice.effort } : {})
+      ...(choice.effort ? { effort: choice.effort } : {}),
+      ...(chat ? { kind: 'chat' as const, chat: chat.chat, followUp: chat.followUp } : {})
     })
   })
   ui.queued.set(id, { agent, prompt })
@@ -221,6 +251,49 @@ async function ask(task: Task): Promise<void> {
     ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
   }
   render()
+}
+
+/** Sends the conversation's newest message to the agent (starting one when none runs). */
+async function chatTurn(): Promise<void> {
+  const agent = ui.agent
+  const name = AGENT_NAME[agent]
+  if (!hub.design.chatId) update((d) => { d.design.chatId = newId('c') })
+  const chat = hub.design.chatId
+  await session?.flush().catch(() => {})
+  const lang = getLang()
+  const prompt = buildPrompt({ kind: 'chat' }, hub, agent, lang)
+  const followUp = buildFollowUp(hub, agent, lang)
+  const choice = cleanChoice(agent, ui.models[agent])
+  const terminalId = ui.chatTerminals.get(chat)
+  ui.fallback = null
+  ui.notice = null
+  ui.thinking = { agent, at: Date.now() }
+  render()
+  try {
+    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, followUp, model: choice.model, effort: choice.effort, ...(terminalId ? { terminalId } : {}) })
+    if (r.ok) {
+      if (r.terminalId) ui.chatTerminals.set(chat, r.terminalId)
+    } else if (helperReady()) {
+      queueRequest(agent, prompt, choice, { chat, followUp })
+    } else {
+      ui.thinking = null
+      ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
+    }
+  } catch (e) {
+    ui.thinking = null
+    ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
+  }
+  render()
+}
+
+function sendChat(text: string): void {
+  const value = text.trim()
+  if (!value || !editable()) return
+  update((d) => {
+    d.design.chat.push({ id: newId('m'), role: 'me', text: value, createdAt: new Date().toISOString() })
+  })
+  ui.chatDraft = ''
+  void chatTurn()
 }
 
 function setAgent(agent: AgentId): void {
@@ -373,7 +446,6 @@ function authorName(author: string): string {
 
 function field(f: DesignField): HTMLElement {
   const by = hub.filledBy[`design.${f}`]
-  const filled = !!hub.design[f].trim()
   return h(
     'div',
     { class: 'field' },
@@ -382,8 +454,6 @@ function field(f: DesignField): HTMLElement {
       { class: 'flabel' },
       h('label', null, t(`h.f.${f}` as MessageKey)),
       by ? h('span', { class: 'badge ai' }, t('h.filledBy', { agent: authorName(by) })) : null,
-      h('span', { class: 'grow' }),
-      aiButton(filled ? t('h.ai.refine') : t('h.ai.write'), { kind: 'field', field: f })
     ),
     textarea(`f:${f}`, hub.design[f], t(`h.ph.${f}` as MessageKey), (v) =>
       update((d) => {
@@ -518,15 +588,24 @@ function refsSection(): HTMLElement {
 
 // ------------------------------------------------------------------ stages
 
+function skill(): Skill {
+  return designSkill(hub, getLang())
+}
+
 function startScreen(): HTMLElement {
   const name = AGENT_NAME[ui.agent]
-  const begin = (meeting: boolean) => {
+  const begin = (talk: boolean) => {
     const seed = ui.seed.trim()
-    if (seed) addIdea(seed)
     ui.seed = ''
     ui.started = true
-    if (meeting) void ask({ kind: 'kickoff' })
-    else render()
+    ui.sub = talk ? 'chat' : 'summary'
+    if (talk) {
+      if (seed) sendChat(seed)
+      else void chatTurn()
+    } else {
+      if (seed) addIdea(seed)
+      render()
+    }
   }
   return h(
     'div',
@@ -547,24 +626,356 @@ function startScreen(): HTMLElement {
       button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t('h.start.meeting', { agent: name })], () => begin(true), 'btn primary', { disabled: !editable() }),
       button(t('h.start.manual'), () => begin(false), 'btn', { disabled: !editable() })
     ),
-    h('p', { class: 'muted small' }, t('h.start.note', { agent: name }))
+    h('p', { class: 'muted small' }, t('h.start.note', { agent: name, skill: skill().title })),
+    skillLine()
+  )
+}
+
+// ------------------------------------------------------------------ skill
+
+/** "Skill: Data-flow design (built-in) · Change skill". */
+function skillLine(): HTMLElement {
+  const sk = skill()
+  return h(
+    'div',
+    { class: 'skillline' },
+    h('span', { class: 'muted small' }, t('h.skill.label')),
+    h('strong', { class: 'small' }, sk.title),
+    h('span', { class: `badge ${sk.source === 'custom' ? 'ai' : ''}` }, t(sk.source === 'custom' ? 'h.skill.custom' : 'h.skill.builtin')),
+    button(t('h.skill.change'), () => { ui.skillOpen = !ui.skillOpen; render() }, 'btn small ghost', { 'aria-expanded': ui.skillOpen ? 'true' : 'false' })
+  )
+}
+
+const MB = 1024 * 1024
+
+/** Reads a dropped or chosen file into a skill: Markdown as it is, a zip by its SKILL.md. */
+async function readSkillFile(file: File): Promise<Skill> {
+  const at = new Date().toISOString()
+  if (file.size > ZIP_MAX_BYTES) throw new Error(t('h.skill.tooBig', { mb: ZIP_MAX_BYTES / MB }))
+  if (/\.zip$/i.test(file.name)) {
+    const files = await readZipTexts(await file.arrayBuffer(), (p) => SKILL_TEXT_EXT.test(p))
+    try {
+      return skillFromFiles(files, at)
+    } catch {
+      throw new Error(t('h.skill.noMain'))
+    }
+  }
+  if (/\.(md|markdown|txt)$/i.test(file.name)) return parseSkill(await file.text(), [], 'custom', at)
+  throw new Error(t('h.skill.badType'))
+}
+
+function applySkill(next: Skill | null): void {
+  update((d) => {
+    if (next) d.skills = { ...d.skills, design: next }
+    else {
+      const { design: _gone, ...rest } = d.skills
+      d.skills = rest
+    }
+    // the agent learns a skill when it starts: a new conversation id makes the next turn start one
+    if (d.design.chatId) d.design.chatId = newId('c')
+  })
+  ui.notice = { tone: 'info', text: next ? t('h.skill.applied', { name: next.title }) : t('h.skill.restored') }
+  render()
+}
+
+async function takeSkillFiles(files: FileList | null | undefined): Promise<void> {
+  const file = files?.[0]
+  if (!file || !editable()) return
+  try {
+    applySkill(await readSkillFile(file))
+    ui.skillOpen = false
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.skill.bad', { error: message(e) }) }
+  }
+  render()
+}
+
+function skillPanel(): HTMLElement | null {
+  if (!ui.skillOpen) return null
+  const sk = skill()
+  const picker = h('input', { type: 'file', accept: '.md,.markdown,.txt,.zip', class: 'hidden', onchange: (e: Event) => void takeSkillFiles((e.target as HTMLInputElement).files) })
+  const drop = h(
+    'div',
+    {
+      class: `dropzone ${ui.dragOver ? 'over' : ''}`,
+      ondragover: (e: DragEvent) => {
+        e.preventDefault()
+        if (!ui.dragOver) { ui.dragOver = true; render() }
+      },
+      ondragleave: () => { ui.dragOver = false; render() },
+      ondrop: (e: DragEvent) => {
+        e.preventDefault()
+        ui.dragOver = false
+        void takeSkillFiles(e.dataTransfer?.files)
+      }
+    },
+    h('span', null, t('h.skill.drop')),
+    button(t('h.skill.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
+    picker
+  )
+  const download = () => {
+    const text = getLang() === 'ko' ? DATA_FLOW_KO : DATA_FLOW_EN
+    orca.files?.saveAs({ suggestedName: 'SKILL.md', mimeType: 'text/markdown', data: text }).catch(() => {})
+  }
+  return h(
+    'section',
+    { class: 'sec skillpanel' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, sk.title), h('p', { class: 'muted' }, sk.description || t('h.skill.desc'))),
+      h(
+        'div',
+        { class: 'actions' },
+        sk.source === 'custom' ? button(t('h.skill.reset'), () => applySkill(null), 'btn small', { disabled: !editable() }) : null,
+        button(t('h.skill.close'), () => { ui.skillOpen = false; render() }, 'btn small ghost')
+      )
+    ),
+    h('p', { class: 'muted small' }, t('h.skill.desc')),
+    h(
+      'div',
+      { class: 'skillsteps' },
+      h('span', { class: 'muted small' }, t('h.skill.sections')),
+      sk.sections.length ? sk.sections.map((x, i) => h('span', { class: 'chip static', title: x.hint }, `${i + 1}. ${x.title}`)) : h('span', { class: 'muted small' }, t('h.skill.sectionsAuto')),
+      sk.files.length ? h('span', { class: 'muted small' }, t('h.skill.files', { n: sk.files.length })) : null
+    ),
+    drop,
+    h('div', { class: 'skillfoot' }, button(t('h.skill.download'), download, 'btn small ghost', { disabled: !orca.files }), h('span', { class: 'muted small' }, t('h.skill.downloadHint'))),
+    h('p', { class: 'muted small' }, t('h.skill.soon'))
+  )
+}
+
+// ------------------------------------------------------------------ conversation
+
+/** `**bold**` and `code` in a message; everything else stays plain text. */
+function richText(text: string): Child[] {
+  const out: Child[] = []
+  let last = 0
+  for (const m of text.matchAll(/\*\*([^*\n]+)\*\*|`([^`\n]+)`/g)) {
+    const at = m.index ?? 0
+    if (at > last) out.push(text.slice(last, at))
+    out.push(m[1] !== undefined ? h('strong', null, m[1]) : h('code', null, m[2]))
+    last = at + m[0].length
+  }
+  out.push(text.slice(last))
+  return out
+}
+
+function chatMessage(m: ChatMessage): HTMLElement {
+  const mine = m.role === 'me'
+  return h(
+    'div',
+    { class: `msg ${mine ? 'me' : 'ai'}` },
+    mine ? null : h('span', { class: 'badge ai' }, authorName(m.role)),
+    h('div', { class: 'bubble' }, richText(m.text))
+  )
+}
+
+const THINKING_HINT_MS = 120000
+
+function chatLog(): HTMLElement {
+  // file order: an answer is merged in after the message it answers
+  const list = hub.design.chat
+  const name = AGENT_NAME[ui.agent]
+  // the dataset starter belongs to the built-in data-flow skill
+  const keys: MessageKey[] = skill().source === 'builtin' ? ['h.chat.starter1', 'h.chat.starter2', 'h.chat.starter3'] : ['h.chat.starter1', 'h.chat.starter3']
+  const starters = keys.map((k) => button(t(k), () => sendChat(t(k)), 'chip starter', { disabled: !editable() }))
+  const th = ui.thinking
+  return h(
+    'div',
+    { class: 'chatlog', dataset: { scroll: 'chat' } },
+    list.length
+      ? list.map(chatMessage)
+      : h('div', { class: 'chatempty' }, h('h3', null, t('h.chat.emptyTitle')), h('p', { class: 'muted' }, t('h.chat.emptyDesc', { agent: name, skill: skill().title })), h('div', { class: 'starters' }, starters)),
+    th
+      ? h(
+          'div',
+          { class: 'msg ai thinking', role: 'status' },
+          h('span', { class: 'badge ai' }, AGENT_NAME[th.agent]),
+          h(
+            'div',
+            { class: 'bubble' },
+            h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+            ' ',
+            t('h.chat.thinking', { agent: AGENT_NAME[th.agent] }),
+            h('div', { class: 'muted small' }, Date.now() - th.at > THINKING_HINT_MS ? t('h.chat.noReply', { agent: AGENT_NAME[th.agent] }) : t('h.chat.thinkingHint', { agent: AGENT_NAME[th.agent] })),
+            button(t('h.chat.stop'), () => { ui.thinking = null; render() }, 'btn small ghost')
+          )
+        )
+      : null
+  )
+}
+
+function composer(): HTMLElement {
+  const send = () => sendChat(ui.chatDraft)
+  const box = textarea('chat:draft', ui.chatDraft, t('h.chat.placeholder'), (v) => { ui.chatDraft = v }, 2)
+  box.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault()
+      send()
+    }
+  })
+  return h('div', { class: 'composer' }, box, button(t('h.chat.send'), send, 'btn primary', { disabled: !editable() }))
+}
+
+/** The flow's steps as small status dots beside the conversation. */
+function flowMini(): HTMLElement {
+  const stages = flowStages(hub, skill().sections)
+  return h(
+    'section',
+    { class: 'sec mini' },
+    h('div', { class: 'sechead' }, h('h2', null, t('h.chat.progress')), button(t('h.chat.openSummary'), () => { ui.sub = 'summary'; render() }, 'btn small ghost')),
+    stages.length
+      ? h('ol', { class: 'ministeps' }, stages.map((st) => h('li', { class: st.status, title: t(`h.flow.status.${st.status}` as MessageKey) }, h('span', { class: 'dot' }), st.title)))
+      : h('p', { class: 'muted small' }, t('h.skill.sectionsAuto'))
+  )
+}
+
+function chatView(): HTMLElement {
+  return h(
+    'div',
+    { class: 'chatgrid' },
+    h(
+      'section',
+      { class: 'sec chat' },
+      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.sub.chat'))), h('div', { class: 'actions' }, resetControl('chat'))),
+      chatLog(),
+      composer()
+    ),
+    h('div', { class: 'side' }, flowMini(), ideasSection())
+  )
+}
+
+// ------------------------------------------------------------------ summary (dashboard)
+
+/** Edits one step of the flow, adding it to the file the first time it is touched. */
+function editStage(id: string, fn: (st: FlowStage) => void, rerender = false): void {
+  update((d) => {
+    let st = d.design.flow.find((x) => x.id === id)
+    if (!st) {
+      const shown = flowStages(hub, skill().sections).find((x) => x.id === id)
+      if (!shown) return
+      st = structuredClone(shown)
+      d.design.flow.push(st)
+    }
+    fn(st)
+  }, rerender)
+}
+
+const splitLines = (v: string) => v.split('\n').map((x) => x.trim()).filter(Boolean)
+
+function discuss(st: FlowStage): void {
+  const q = st.open[0]
+  ui.chatDraft = q ? t('h.flow.discussMsgQ', { title: st.title, q }) : t('h.flow.discussMsg', { title: st.title })
+  ui.sub = 'chat'
+  render()
+  requestAnimationFrame(() => app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus())
+}
+
+/** The data flow as a row of steps; the arrow between two steps names what passes along it. */
+function flowDiagram(stages: FlowStage[]): HTMLElement {
+  const parts: Child[] = []
+  stages.forEach((st, i) => {
+    if (i > 0) {
+      const out = stages[i - 1].output.trim()
+      parts.push(h('div', { class: `farrow ${out ? '' : 'none'}`, title: out || t('h.flow.noOutput') }, h('span', { class: 'flabel2' }, out ? truncate(out, 40) : ''), h('span', { class: 'line' })))
+    }
+    parts.push(
+      button(
+        [h('span', { class: 'num' }, String(i + 1)), h('span', { class: 'ftitle' }, st.title), h('span', { class: 'fstat' }, t(`h.flow.status.${st.status}` as MessageKey))],
+        () => app.querySelector(`#stage-${CSS.escape(st.id)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+        `fnode ${st.status}`
+      )
+    )
+  })
+  return h('div', { class: 'flow', role: 'list' }, parts)
+}
+
+function stageCard(st: FlowStage, i: number): HTMLElement {
+  const hint = skill().sections.find((x) => x.id === st.id)?.hint ?? ''
+  const setStatus = (status: FlowStatus) => editStage(st.id, (x) => { x.status = status }, true)
+  return h(
+    'section',
+    { class: `sec stagecard ${st.status}`, id: `stage-${st.id}` },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, `${i + 1}. ${st.title}`), hint ? h('p', { class: 'muted small' }, hint) : null),
+      h(
+        'div',
+        { class: 'actions' },
+        h(
+          'div',
+          { class: 'chips', role: 'group' },
+          FLOW_STATUSES.map((s) => button(t(`h.flow.status.${s}` as MessageKey), () => setStatus(s), `chip fs-${s} ${st.status === s ? 'on' : ''}`, { disabled: !editable(), 'aria-pressed': st.status === s ? 'true' : 'false' }))
+        ),
+        button(t('h.flow.discuss'), () => discuss(st), 'btn small')
+      )
+    ),
+    h(
+      'div',
+      { class: 'fields' },
+      h('label', { class: 'fl' }, h('span', null, t('h.flow.summary')), textarea(`st:${st.id}:summary`, st.summary, hint, (v) => editStage(st.id, (x) => { x.summary = v }))),
+      h(
+        'div',
+        { class: 'fields two' },
+        h('label', { class: 'fl' }, h('span', null, t('h.flow.points')), textarea(`st:${st.id}:points`, st.points.join('\n'), t('h.flow.pointsPh'), (v) => editStage(st.id, (x) => { x.points = splitLines(v) }), 2)),
+        h('label', { class: 'fl' }, h('span', null, t('h.flow.open')), textarea(`st:${st.id}:open`, st.open.join('\n'), '', (v) => editStage(st.id, (x) => { x.open = splitLines(v) }), 2))
+      ),
+      h('label', { class: 'fl' }, h('span', null, t('h.flow.output')), input(`st:${st.id}:output`, st.output, t('h.flow.outputPh'), (v) => editStage(st.id, (x) => { x.output = v })))
+    )
+  )
+}
+
+function legacySection(): HTMLElement | null {
+  const filled = DESIGN_FIELDS.filter((f) => f !== 'background' && hub.design[f].trim())
+  if (!filled.length) return null
+  return h(
+    'details',
+    { class: 'sec legacy' },
+    h('summary', null, h('strong', null, t('h.flow.legacy')), ' ', h('span', { class: 'muted small' }, t('h.flow.legacyDesc'))),
+    h('div', { class: 'fields two' }, filled.map(field))
+  )
+}
+
+function summaryView(): HTMLElement {
+  const stages = flowStages(hub, skill().sections)
+  return h(
+    'div',
+    { class: 'stage' },
+    h(
+      'div',
+      { class: 'intro' },
+      h('p', { class: 'muted' }, t('h.flow.intro', { skill: skill().title })),
+      h('div', { class: 'actions' }, resetControl('design'), aiButton(t('h.flow.organize'), { kind: 'organize' }))
+    ),
+    stages.length ? flowDiagram(stages) : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto')),
+    stages.map(stageCard),
+    legacySection(),
+    refsSection()
   )
 }
 
 function designStage(): HTMLElement {
   if (!ui.started) return startScreen()
-  const sections = DESIGN_SECTIONS.map((s) => {
-    if (s.id === 'ideas') return ideasSection()
-    if (s.id === 'refs') return refsSection()
-    const title: MessageKey = s.id === 'question' ? 'h.sec.question' : 'h.sec.plan'
-    const desc: MessageKey = s.id === 'question' ? 'h.sec.question.desc' : 'h.sec.plan.desc'
-    return section(s.id, title, desc, null, h('div', { class: s.id === 'plan' ? 'fields two' : 'fields' }, s.fields.map(field)))
-  })
   return h(
     'div',
     { class: 'stage' },
-    h('div', { class: 'intro' }, h('p', { class: 'muted' }, t('h.optional')), h('div', { class: 'actions' }, resetControl('design'), aiButton(t('h.fillAll'), { kind: 'fill' }))),
-    sections
+    h(
+      'div',
+      { class: 'subbar' },
+      h(
+        'nav',
+        { class: 'subtabs', role: 'tablist' },
+        (['chat', 'summary'] as Sub[]).map((id) =>
+          button(t(id === 'chat' ? 'h.sub.chat' : 'h.sub.summary'), () => { ui.sub = id; render() }, ui.sub === id ? 'on' : '', { role: 'tab', 'aria-selected': ui.sub === id ? 'true' : 'false' })
+        )
+      ),
+      h('span', { class: 'grow' }),
+      skillLine()
+    ),
+    skillPanel(),
+    ui.sub === 'chat' ? chatView() : summaryView()
   )
 }
 
@@ -663,7 +1074,7 @@ function titleCandidates(): HTMLElement | null {
 }
 
 function header(): HTMLElement {
-  const prog = designProgress(hub)
+  const prog = designProgress(hub, skill().sections)
   return h(
     'header',
     { class: 'top' },
@@ -770,20 +1181,27 @@ function noticeBar(): HTMLElement | null {
 
 // ------------------------------------------------------------------ resets
 
-function doReset(kind: 'ideas' | 'design'): void {
+function doReset(kind: ResetKind): void {
   ui.undo = { design: structuredClone(hub.design), filledBy: { ...hub.filledBy }, started: ui.started }
   ui.confirm = null
   update((d) => {
-    d.design.ideas = []
+    if (kind !== 'chat') d.design.ideas = []
+    if (kind !== 'ideas') {
+      // a new conversation id: the next message starts a fresh agent
+      d.design.chat = []
+      d.design.chatId = ''
+    }
     if (kind === 'design') {
       for (const f of DESIGN_FIELDS) d.design[f] = ''
       d.design.references = []
+      d.design.flow = []
       for (const k of Object.keys(d.filledBy)) if (k.startsWith('design.')) delete d.filledBy[k]
     }
   })
-  // a reset design starts over from the idea meeting
+  ui.thinking = null
+  // a reset design starts over from the start screen
   if (kind === 'design') ui.started = false
-  ui.notice = { tone: 'info', text: t(kind === 'design' ? 'h.reset.doneDesign' : 'h.reset.doneIdeas'), undo: true }
+  ui.notice = { tone: 'info', text: t(kind === 'design' ? 'h.reset.doneDesign' : kind === 'chat' ? 'h.reset.doneChat' : 'h.reset.doneIdeas'), undo: true }
   render()
 }
 
@@ -800,20 +1218,21 @@ function undoReset(): void {
   render()
 }
 
-/** "Clear ideas" / "Reset design", asking once inline before it deletes anything. */
-function resetControl(kind: 'ideas' | 'design'): HTMLElement | null {
-  const empty = kind === 'ideas' ? !hub.design.ideas.length : isPristine({ ...hub, title: '' })
+/** "Clear ideas" / "Clear conversation" / "Reset design", asking once inline before it deletes anything. */
+function resetControl(kind: ResetKind): HTMLElement | null {
+  const empty = kind === 'ideas' ? !hub.design.ideas.length : kind === 'chat' ? !hub.design.chat.length : isPristine({ ...hub, title: '' })
   if (empty && ui.confirm !== kind) return null
+  const ask = kind === 'ideas' ? t('h.reset.confirmIdeas', { n: hub.design.ideas.length }) : kind === 'chat' ? t('h.reset.confirmChat', { n: hub.design.chat.length }) : t('h.reset.confirmDesign')
   if (ui.confirm === kind) {
     return h(
       'span',
       { class: 'confirm', role: 'alert' },
-      h('span', null, kind === 'ideas' ? t('h.reset.confirmIdeas', { n: hub.design.ideas.length }) : t('h.reset.confirmDesign')),
+      h('span', null, ask),
       button(t('h.reset.yes'), () => doReset(kind), 'btn small danger', { disabled: !editable() }),
       button(t('h.reset.no'), () => { ui.confirm = null; render() }, 'btn small ghost')
     )
   }
-  return button(t(kind === 'ideas' ? 'h.reset.ideas' : 'h.reset.design'), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
+  return button(t(kind === 'ideas' ? 'h.reset.ideas' : kind === 'chat' ? 'h.reset.chat' : 'h.reset.design'), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
 }
 
 function body(): HTMLElement {
@@ -826,6 +1245,7 @@ function body(): HTMLElement {
 }
 
 let composing = false
+let lastChatCount = -1
 let renderDeferred = false
 
 function render(): void {
@@ -839,12 +1259,21 @@ function render(): void {
   const focusKey = active?.dataset?.focus
   const sel = focusKey && 'selectionStart' in active! ? [active!.selectionStart, active!.selectionEnd] : null
   const scroll = app.querySelector('main')?.scrollTop ?? 0
+  // the conversation keeps its own scroll, and follows new messages when it was at the bottom
+  const log = app.querySelector<HTMLElement>('[data-scroll="chat"]')
+  const logTop = log?.scrollTop ?? 0
+  const logAtEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 40
+  const count = hub.design.chat.length + (ui.thinking ? 1 : 0)
+  const grew = count !== lastChatCount
+  lastChatCount = count
   app.replaceChildren(
     header(),
     h('main', null, h('div', { class: 'wrap' }, ui.readOnly ? h('p', { class: 'note' }, t('h.readOnly')) : null, noticeBar(), fallbackBox(), body()))
   )
   const main = app.querySelector('main')
   if (main) main.scrollTop = scroll
+  const nextLog = app.querySelector<HTMLElement>('[data-scroll="chat"]')
+  if (nextLog) nextLog.scrollTop = logAtEnd || grew ? nextLog.scrollHeight : logTop
   if (focusKey) {
     const el = app.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-focus="${CSS.escape(focusKey)}"]`)
     if (el) {
@@ -876,6 +1305,8 @@ async function boot(): Promise<void> {
   render()
   orca.plugin.request('agent.models').then((r) => { ui.codexLocal = r.codex; if (ui.modelOpen) render() }).catch(() => {})
   if (!AUTO_SIZE) window.addEventListener('resize', () => app.querySelectorAll('textarea').forEach(grow))
+  // a file dropped beside the skill drop zone must not replace the editor with the file
+  for (const ev of ['dragover', 'drop']) document.addEventListener(ev, (e) => e.preventDefault())
   orca.storage.onDidChange(({ key }) => {
     if (key === LANG_KEY) orca.storage.get(LANG_KEY).then((v) => { applyLang(v); render() }).catch(() => {})
     if (key === MODEL_KEY) orca.storage.get(MODEL_KEY).then((v) => { readModels(v); render() }).catch(() => {})

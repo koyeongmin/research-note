@@ -38,19 +38,60 @@ Press **Open Research Note** in the panel, **Research Note** in the status bar, 
 palette.
 
 - In a project opened for the first time it creates `.rnote/project.rnote` and shows **Start a new research**. Jot down
-  your first thought and press **Start an idea meeting with Claude**: Claude (or Codex) drafts a research question and
-  ideas right on the screen.
-- The start screen also takes a **working title** (optional, change it any time). Leave it empty and the idea meeting
-  suggests a few titles too.
-- **Suggest titles with AI** at the top writes 3–5 title ideas from what is in the note; click one to make it the title.
-- If the file exists, it opens as you left it. Each project keeps its own.
-- Design items: research question, goal, success criteria; idea cards (adopt, hold, drop); hypothesis, variables,
-  baseline, metrics, data, steps, resources, risks; related work and references. **Everything is optional**; each item
-  has **Write/Refine with AI**, and **Let AI fill the blanks** does the rest.
-- AI requests start Claude Code or Codex in an Orca terminal (pick at the top right). The agent edits
-  `.rnote/project.rnote` directly and the screen follows; items an agent wrote are marked "by Claude".
-- **Reset**: **Clear ideas** in the idea meeting, and **Reset design** above the design (clears items, ideas and
-  references and goes back to the start screen; the title stays). Both ask once and offer **Undo**.
+  your first thought and press **Start talking with Claude** to begin the design conversation. If the file exists, it
+  opens as you left it. Each project keeps its own.
+- The start screen also takes a **working title** (optional). Leave it empty and the first turn suggests a few titles;
+  **Suggest titles with AI** at the top writes new ones any time. Click one to make it the title.
+
+The design stage has two views.
+
+- **Talk with AI**: start from an idea and make the design concrete in conversation. The built-in skill is
+  **Data-flow design**: the AI walks problem → dataset → preprocessing & augmentation → model → loss → training →
+  post-processing & inference → evaluation, asking 1–3 questions at a time with options, and checks what goes in and
+  out of each step (tensor shapes, formats). Beside it are the summary so far and the **idea cards** (adopt, hold, drop);
+  new directions from the conversation show up as cards.
+- **Design summary**: what the conversation settles is summarised step by step as a dashboard. The flow at the top
+  labels each arrow with the data passing between steps. Each step card has a summary, decisions and settings, open
+  questions, the data it hands on, and a status (not yet, discussing, decided), all editable. **Continue in chat** picks
+  the conversation up at that step's open question; **Re-summarise from the conversation** rebuilds the summary.
+- Only the first message starts Claude Code or Codex; later messages are typed into that agent's terminal while it
+  runs, and a new agent starts if it has quit there. The typed line has shell characters swapped out, so it can never
+  run as a command if it lands in a shell. The agent writes its answer and the summary into `.rnote/project.rnote`.
+- Design fields written in earlier versions (research question, hypothesis…) stay under **Design fields from the
+  earlier layout** in the summary; **Re-summarise from the conversation** folds them into the flow.
+
+### Changing the skill
+
+Press **Change skill** and drop a skill file (`.md`, or a `.zip` holding `SKILL.md`): how the AI talks and which steps
+the summary shows follow that skill. Research skills other people made (`SKILL.md`) work as they are. The skill is
+kept in the research note file, so other computers and the server use the same one. **Back to the built-in skill**
+undoes it.
+
+A skill is Markdown with an optional front matter block. List `sections` and the summary uses those steps; without
+them the AI picks steps that fit the skill. See [`skills/data-flow/SKILL.md`](skills/data-flow/SKILL.md), also
+offered by **Download the built-in skill** in the skill panel.
+
+```markdown
+---
+name: my-skill
+title: Shown name
+description: One line
+sections:
+  - id: data
+    title: Dataset
+    hint: what to settle in this step
+---
+Instructions for the AI (how to talk, how to summarise)…
+```
+
+For now only the design stage takes a skill; the experiment, analysis and paper stages will take one the same way as
+they are built.
+
+### More
+
+- **Reset**: **Clear conversation** in the chat (the summary and ideas stay), **Clear ideas** on the idea cards, and
+  **Reset design** above the summary (clears the conversation, summary, ideas and references and goes back to the
+  start screen; the title and skill stay). Each asks once and offers **Undo**.
 - **Pick the model and reasoning effort**: the ⚙ button next to the agent picker chooses a model (e.g. Opus 5.5, Fable,
   GPT-6.2-Sol, or type one) and an effort (low to max). Default keeps what Claude Code or Codex is set to; a choice
   applies only to requests started from this screen (Claude Code gets `ANTHROPIC_MODEL` / `CLAUDE_CODE_EFFORT_LEVEL`,

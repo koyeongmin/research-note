@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
-import { helperPass, resetHelperState } from './helper'
+import { CHAT_ID_RE, helperPass, resetHelperState, type HelperChat } from './helper'
 import { HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
@@ -36,6 +36,14 @@ const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
 const HUB_PATH = `${store.DIR}/${HUB_FILE}`
 /** Set once the hub file is known to exist in a remote workspace, so later opens skip the terminal. */
 const HUB_KEY = (workspaceId: string) => `hub:${workspaceId}`
+/** The terminal a design conversation's agent runs in, on this computer. */
+const CHAT_KEY = (chat: string) => `chat:${chat}`
+
+/** The last non-empty lines of a terminal end in a shell prompt (`$`, `#`, `%` or `>`). */
+export function looksLikeShell(lines: string[]): boolean {
+  const last = [...lines].reverse().find((l) => l.trim())
+  return !!last && /[$#%>]\s*$/.test(last.trimEnd()) && !/[│╰╯─]/.test(last)
+}
 const HUB_READY = 'RNOTE_HUB_READY'
 const HUB_TIMEOUT_MS = 15000
 
@@ -204,12 +212,12 @@ export default function activate(orca: OrcaWorkerApi): void {
    * agent.launch.before hook, which adds them to this launch only (a person's own launches are
    * never touched).
    */
-  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice): Promise<void> {
+  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice): Promise<string> {
     const c = cleanChoice(agent, choice)
     const entry = { agent, choice: c, at: Date.now() }
     if (!isDefault(c)) pendingLaunches.push(entry)
     try {
-      await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+      return (await orca.host.call('agent.launch', { workspaceId, agent, prompt })).terminalId
     } finally {
       const i = pendingLaunches.indexOf(entry)
       if (i >= 0) pendingLaunches.splice(i, 1)
@@ -489,6 +497,63 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * Types a conversation's follow-up into the terminal its agent runs in. Refuses (false) when the
+   * terminal is gone or its last line looks like a shell prompt (the agent quit); the line itself is
+   * shell-safe either way (see shellSafe).
+   */
+  async function sendFollowUp(terminalId: string, text: string): Promise<boolean> {
+    if (!/^[\w:.@/-]{1,200}$/.test(terminalId)) return false
+    try {
+      if (orca.host.has('terminal.read')) {
+        const { lines } = await orca.host.call('terminal.read', { terminalId, maxLines: 12 })
+        if (looksLikeShell(lines)) {
+          log(`chat: terminal ${terminalId} shows a shell prompt; starting a new agent`)
+          return false
+        }
+      }
+      const r = await orca.host.call('terminal.sendText', { terminalId, text, enter: true })
+      return r.accepted
+    } catch (e) {
+      log(`chat: follow-up to ${terminalId}: ${message(e)}`)
+      return false
+    }
+  }
+
+  type ChatSend = { agent: AgentId; chat: string; prompt: string; followUp: string; terminalId?: string; model?: string; effort?: string }
+
+  /**
+   * A turn of the design conversation: the follow-up goes to the conversation's running agent
+   * (this computer's own record, else the terminal the hub names), else an agent starts with the
+   * whole context. A PC that can't reach the server's terminals fails here; the hub then queues it.
+   */
+  async function chatSend(input: ChatSend): Promise<{ ok: boolean; mode?: 'followUp' | 'launched'; terminalId?: string; reason?: string; detail?: string }> {
+    const { agent, chat } = input
+    if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
+    if (!CHAT_ID_RE.test(chat)) return { ok: false, reason: 'bad conversation id' }
+    const project = await current()
+    if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
+    const known = (await orca.storage.get(CHAT_KEY(chat))) as { terminalId?: string; agent?: string } | null
+    const candidates = [...new Set([known?.agent === agent ? known.terminalId : undefined, input.terminalId].filter((x): x is string => !!x))]
+    for (const terminalId of candidates) {
+      if (await sendFollowUp(terminalId, input.followUp)) {
+        await orca.storage.set(CHAT_KEY(chat), { terminalId, agent, at: Date.now() })
+        return { ok: true, mode: 'followUp', terminalId }
+      }
+    }
+    const attempts: Attempt[] = []
+    try {
+      const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }), attempts)
+      await orca.storage.set(CHAT_KEY(chat), { terminalId, agent, at: Date.now() })
+      return { ok: true, mode: 'launched', terminalId }
+    } catch (e) {
+      const reason = project.kind === 'remote' && project.guessed
+        ? t('h.ask.remoteManual', { agent: AGENT_NAME[agent] })
+        : t('h.ask.failed', { agent: AGENT_NAME[agent], error: message(e) })
+      return { ok: false, reason, detail: diagnostics(project, attempts) }
+    }
+  }
+
   /** Everything this computer's Orca tells the plugin about workspaces and projects, for support. */
   async function dumpDiagnostics(): Promise<string> {
     const safe = async <T>(f: () => Promise<T>): Promise<T | { error: string }> => {
@@ -536,6 +601,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }))
   orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))
+  orca.panels.handle('chat.send', async (input) => chatSend(input))
 
   orca.panels.handle('project.setup', async ({ agentFiles }) => {
     const project = await requireLocal()
@@ -603,6 +669,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Runs wherever this worker runs; it only matters on an Orca server used from another computer,
   // where it launches the agents the hub queued in each workspace's .rnote/project.rnote.
 
+  /** The helper's launch: a conversation turn first tries the conversation's running agent. */
+  async function helperLaunch(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, chat?: HelperChat): Promise<string> {
+    if (chat) {
+      const known = (await orca.storage.get(CHAT_KEY(chat.id))) as { terminalId?: string; agent?: string } | null
+      if (known?.terminalId && known.agent === agent && chat.followUp && (await sendFollowUp(known.terminalId, chat.followUp))) return known.terminalId
+    }
+    const terminalId = await launchAgent(workspaceId, agent, prompt, choice)
+    if (chat) await orca.storage.set(CHAT_KEY(chat.id), { terminalId, agent, at: Date.now() })
+    return terminalId
+  }
+
   function helperSchedule(root: string, workspaceId: string): void {
     const prev = helperDebounce.get(root)
     if (prev) clearTimeout(prev)
@@ -611,7 +688,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       setTimeout(() => {
         helperDebounce.delete(root)
         codexModels()
-          .then((models) => helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice), PLUGIN_VERSION, () => Date.now(), models))
+          .then((models) => helperPass(root, (agent, prompt, choice, chat) => helperLaunch(workspaceId, agent, prompt, choice, chat), PLUGIN_VERSION, () => Date.now(), models))
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
       }, 300)

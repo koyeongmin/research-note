@@ -87,13 +87,9 @@ test('prompts carry the task, the file rules and a snapshot, in either language'
   assert.ok(ko.includes('.rnote/project.rnote'))
   assert.ok(ko.includes('"author": "claude"'))
   assert.ok(ko.includes('Does X help?'))
-  const en = buildPrompt({ kind: 'fill' }, hub, 'codex', 'en')
+  const en = buildPrompt({ kind: 'references' }, hub, 'codex', 'en')
   assert.ok(en.startsWith('[Research Note request]'))
-  assert.ok(en.includes('goal (design.goal)'))
-  assert.ok(!en.includes('research question (design.question)')) // filled already
-  assert.ok(en.includes('filledBy["design.<field>"] = "codex"'))
-  const field = buildPrompt({ kind: 'field', field: 'question' }, hub, 'claude', 'en')
-  assert.ok(field.includes('Refine the "research question"'))
+  assert.ok(en.includes('"author": "codex"'))
   const setupKo = buildPrompt({ kind: 'setupRecording' }, hub, 'claude', 'ko')
   assert.ok(setupKo.includes('rnote.py install . --lang ko'))
 })
@@ -112,15 +108,15 @@ test('title candidates: tolerant read, stable write, merged like the title', () 
   assert.equal(merged.design.question, 'q')
 })
 
-test('the title prompt asks for candidates; kickoff asks too only while there is no title', () => {
+test('the title prompt asks for candidates; the first chat turn asks too only while there is no title', () => {
   const hub = emptyHub('t0')
   hub.design.question = 'Does X help?'
   const ko = buildPrompt({ kind: 'title' }, hub, 'claude', 'ko')
   const en = buildPrompt({ kind: 'title' }, hub, 'codex', 'en')
   for (const p of [ko, en]) assert.ok(p.includes('titleCandidates'))
-  assert.ok(buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'ko').includes('titleCandidates'))
-  assert.ok(buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'en').includes('titleCandidates'))
+  assert.ok(buildPrompt({ kind: 'chat' }, hub, 'claude', 'ko').includes('titleCandidates'))
+  assert.ok(buildPrompt({ kind: 'chat' }, hub, 'claude', 'en').includes('titleCandidates'))
   hub.title = 'My working title'
-  assert.ok(!buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'ko').includes('"titleCandidates"'))
-  assert.ok(!buildPrompt({ kind: 'kickoff' }, hub, 'claude', 'en').includes('"titleCandidates"'))
+  assert.ok(!buildPrompt({ kind: 'chat' }, hub, 'claude', 'ko').includes('"titleCandidates"'))
+  assert.ok(!buildPrompt({ kind: 'chat' }, hub, 'claude', 'en').includes('"titleCandidates"'))
 })

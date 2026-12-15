@@ -2,115 +2,172 @@
 // hub editor sees the write and merges it into the screen. Each prompt carries a snapshot of the
 // screen, because the person's latest typing may not be saved to the file yet. Korean and English
 // versions say the same thing; the UI language picks one (and the language the agent writes in).
-import { DESIGN_FIELDS, encodeHub, HUB_FILE, type DesignField, type Hub } from './hub'
+//
+// The design conversation follows the stage's skill (built-in: data-flow design). Its first turn
+// launches an agent with the whole context; later turns are typed into that agent's terminal as a
+// one-line follow-up while it still runs, so the agent keeps the conversation in its own memory.
+import { designSkill, encodeHub, flowStages, HUB_FILE, DESIGN_FIELDS, type Hub } from './hub'
 import type { Lang } from './i18n'
+import type { Skill } from './skills'
 
 export type AgentId = 'claude' | 'codex'
 export const AGENTS: AgentId[] = ['claude', 'codex']
 export const AGENT_NAME: Record<AgentId, string> = { claude: 'Claude', codex: 'Codex' }
 
 export type Task =
-  | { kind: 'kickoff' }
+  /** A turn of the design conversation, answering the newest message of design.chat. */
+  | { kind: 'chat' }
+  /** Rebuild the design summary (design.flow) from the whole conversation. */
+  | { kind: 'organize' }
   | { kind: 'title' }
   | { kind: 'meeting' }
-  | { kind: 'fill' }
-  | { kind: 'field'; field: DesignField }
   | { kind: 'references' }
   | { kind: 'setupRecording' }
 
 const PATH = `.rnote/${HUB_FILE}`
-const SNAPSHOT_MAX = 8000
+const SNAPSHOT_MAX = 12000
+const SKILL_IN_PROMPT_MAX = 12000
+const FOLLOW_UP_MAX = 2000
 
-function snapshot(hub: Hub): string {
-  // the helper's bookkeeping (queued requests, nonce) is not the agent's business
-  const text = encodeHub({ ...hub, requests: [], helper: null })
-  return text.length > SNAPSHOT_MAX ? `${text.slice(0, SNAPSHOT_MAX)}\n…(truncated; read ${PATH} for the rest)` : text
+/**
+ * The hub as the agent should see it: without the helper's bookkeeping and the skill (given
+ * separately); when too long, the oldest messages go first, then the text is cut.
+ */
+function snapshot(hub: Hub, lang: Lang): string {
+  const lean: Hub = { ...hub, requests: [], helper: null, skills: {} }
+  let text = encodeHub(lean)
+  let chat = hub.design.chat
+  while (text.length > SNAPSHOT_MAX && chat.length > 4) {
+    chat = chat.slice(Math.ceil(chat.length / 4))
+    text = encodeHub({ ...lean, design: { ...lean.design, chat } })
+  }
+  const dropped = hub.design.chat.length - chat.length
+  const note = dropped ? (lang === 'ko' ? `(앞선 대화 ${dropped}개는 생략했어요. 필요하면 ${PATH}에서 읽어 주세요.)\n` : `(${dropped} earlier messages left out; read ${PATH} if you need them.)\n`) : ''
+  if (text.length > SNAPSHOT_MAX) text = `${text.slice(0, SNAPSHOT_MAX)}\n…(${lang === 'ko' ? `잘렸어요. 나머지는 ${PATH}에서 읽어 주세요` : `truncated; read ${PATH} for the rest`})`
+  return note + text
 }
 
-const FIELD_KO: Record<DesignField, string> = {
-  question: '연구 질문',
-  goal: '목표',
-  success: '성공 기준',
-  background: '배경·관련 연구 메모',
-  hypothesis: '가설',
-  variables: '변수 (바꿀 것 / 고정할 것)',
-  baseline: '비교 기준 (베이스라인)',
-  metrics: '평가 지표',
-  data: '데이터',
-  plan: '진행 단계',
-  resources: '자원·일정',
-  risks: '예상 문제·대안'
-}
-const FIELD_EN: Record<DesignField, string> = {
-  question: 'research question',
-  goal: 'goal',
-  success: 'success criteria',
-  background: 'background / related-work notes',
-  hypothesis: 'hypothesis',
-  variables: 'variables (what changes / what stays fixed)',
-  baseline: 'baseline',
-  metrics: 'evaluation metrics',
-  data: 'data',
-  plan: 'steps',
-  resources: 'resources and schedule',
-  risks: 'risks and fallbacks'
+function skillBlock(skill: Skill, lang: Lang): string {
+  const ko = lang === 'ko'
+  let body = skill.body
+  if (body.length > SKILL_IN_PROMPT_MAX) body = `${body.slice(0, SKILL_IN_PROMPT_MAX)}\n…(${ko ? `잘렸어요. 전체는 ${PATH}의 skills.design.body에 있어요` : `truncated; the whole skill is in skills.design.body of ${PATH}`})`
+  const files = skill.files.length
+    ? (ko ? `이 스킬에 딸린 파일 ${skill.files.length}개(${skill.files.map((f) => f.path).slice(0, 12).join(', ')})는 ${PATH}의 skills.design.files에 있어요. 스킬이 가리키면 읽어 주세요.` : `This skill comes with ${skill.files.length} files (${skill.files.map((f) => f.path).slice(0, 12).join(', ')}) in skills.design.files of ${PATH}; read them when the skill refers to them.`)
+    : ''
+  const head = ko ? `--- 스킬: ${skill.title} ---` : `--- Skill: ${skill.title} ---`
+  return [head, body, files, ko ? '--- 스킬 끝 ---' : '--- end of skill ---'].filter(Boolean).join('\n')
 }
 
-function rulesKo(agent: string): string {
-  return [
-    `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
-    '규칙:',
-    '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요.',
-    `- 텍스트 필드(design.${DESIGN_FIELDS.join(', design.')})를 채우면 filledBy["design.<필드>"] = "${agent}"로 표시하세요.`,
-    `- 아이디어는 design.ideas에 {"id": "i-<임의 문자>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO 시간>"} 형식으로 추가해요.`,
-    `- 참고자료는 design.references에 {"id": "r-<임의 문자>", "title": "...", "url": "...", "note": "왜 관련 있는지", "author": "${agent}"} 형식으로 추가해요.`,
-    '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 내용은 한국어로, 짧고 구체적으로 써 주세요.',
-    '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 note에 "확인 필요"라고 적어 주세요.'
-  ].join('\n')
+/** Which steps design.flow holds: the skill's sections, or the agent picks them once. */
+function stepsBlock(hub: Hub, skill: Skill, lang: Lang): string {
+  const ko = lang === 'ko'
+  if (skill.sections.length) {
+    const list = flowStages(hub, skill.sections).map((s) => {
+      const hint = skill.sections.find((x) => x.id === s.id)?.hint
+      return `- ${s.id} (${s.title})${hint ? `: ${hint}` : ''}`
+    })
+    return [ko ? 'design.flow의 단계 (id와 title을 이대로 써 주세요):' : 'Steps of design.flow (use these ids and titles):', ...list].join('\n')
+  }
+  if (hub.design.flow.length) {
+    const list = hub.design.flow.map((s) => `- ${s.id} (${s.title})`)
+    return [ko ? 'design.flow의 단계 (이미 정한 id를 그대로 써 주세요):' : 'Steps of design.flow (keep the ids already chosen):', ...list].join('\n')
+  }
+  return ko
+    ? '이 스킬에 맞는 정리 단계 3~10개를 정해 design.flow에 만들어 주세요. 한 번 정한 단계 id는 바꾸지 마세요.'
+    : 'Choose 3–10 summary steps that fit this skill and create them in design.flow. Never change a step id once chosen.'
 }
 
-function rulesEn(agent: string): string {
-  return [
-    `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
-    'Rules:',
-    '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task.',
-    `- When you fill a text field (design.${DESIGN_FIELDS.join(', design.')}), set filledBy["design.<field>"] = "${agent}".`,
-    `- Add ideas to design.ideas as {"id": "i-<random>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO time>"}.`,
-    `- Add references to design.references as {"id": "r-<random>", "title": "...", "url": "...", "note": "why it is relevant", "author": "${agent}"}.`,
-    "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
-    '- Never invent facts (paper titles, numbers); if unsure, write "needs checking" in the note.'
-  ].join('\n')
+function flowFormat(agent: AgentId, lang: Lang): string {
+  return lang === 'ko'
+    ? `design.flow의 단계 형식: {"id": "...", "title": "...", "summary": "정해진 내용 한두 문장", "points": ["결정·설정 한 줄씩"], "output": "다음 단계로 넘기는 데이터", "open": ["아직 열린 질문"], "status": "todo" | "discussing" | "decided"}. 사람이 쓴 문장은 지우지 말고, 대화로 바뀐 부분만 고쳐 주세요. 새 아이디어는 design.ideas에 {"id": "i-<임의 문자>", "text": "...", "status": "new", "author": "${agent}", "note": "장점·위험", "createdAt": "<ISO 시간>"}로 추가해요.`
+    : `Format of a design.flow step: {"id": "...", "title": "...", "summary": "what is decided, a sentence or two", "points": ["one decision or setting each"], "output": "the data handed to the next step", "open": ["questions still open"], "status": "todo" | "discussing" | "decided"}. Do not remove what a person wrote; change only what the conversation changed. Add new ideas to design.ideas as {"id": "i-<random>", "text": "...", "status": "new", "author": "${agent}", "note": "upside and risk", "createdAt": "<ISO time>"}.`
+}
+
+function baseRules(lang: Lang): string {
+  return lang === 'ko'
+    ? [
+        `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
+        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills는 건드리지 마세요.',
+        '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 한국어로, 짧고 구체적으로 써 주세요.',
+        '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 "확인 필요"라고 적어 주세요.'
+      ].join('\n')
+    : [
+        `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
+        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper and skills alone.',
+        "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
+        '- Never invent facts (paper titles, numbers); if unsure, write "needs checking".'
+      ].join('\n')
+}
+
+function chatTurn(agent: AgentId, lang: Lang): string {
+  return lang === 'ko'
+    ? [
+        '매 턴 할 일:',
+        `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>"}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
+        '2. 대화로 정해지거나 바뀐 내용을 design.flow에 반영해요. 논의 중인 단계는 status를 "discussing"으로, 확정된 단계는 "decided"로 해요.',
+        '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남겨요. status는 사람이 정하니 바꾸지 마세요.',
+        '그다음 사람의 다음 메시지를 기다려요. 다음 메시지는 이 터미널로 "[연구노트 대화]"로 시작해 들어와요.'
+      ].join('\n')
+    : [
+        'Each turn:',
+        `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>"}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
+        '2. Reflect what the conversation decided or changed in design.flow. Set a step being discussed to "discussing" and a settled one to "decided".',
+        '3. When a new direction or alternative comes up, add it to design.ideas as a card. Leave status alone; people decide it.',
+        'Then wait for the next message. It arrives in this terminal, starting with "[Research Note chat]".'
+      ].join('\n')
 }
 
 const TITLE_KO =
-  '연구노트 내용(가제, 연구 질문, 채택한 아이디어, 가설)을 바탕으로 연구·논문 제목 후보 3~5개를 만들어, 최상위 키 "titleCandidates"에 문자열 배열로 넣어 주세요(기존 후보는 바꿔도 돼요). 짧고 구체적으로, 서로 다른 스타일(설명형, 질문형, 방법 강조형 등)로 써 주세요. "title"은 사람이 고르니 바꾸지 말고, filledBy["titleCandidates"]를 에이전트 이름으로 표시해 주세요.'
+  '연구노트 내용(가제, 대화, 정리된 설계, 채택한 아이디어)을 바탕으로 연구·논문 제목 후보 3~5개를 만들어, 최상위 키 "titleCandidates"에 문자열 배열로 넣어 주세요(기존 후보는 바꿔도 돼요). 짧고 구체적으로, 서로 다른 스타일(설명형, 질문형, 방법 강조형 등)로 써 주세요. "title"은 사람이 고르니 바꾸지 말고, filledBy["titleCandidates"]를 에이전트 이름으로 표시해 주세요.'
 const TITLE_EN =
-  'From the research note (working title, research question, adopted ideas, hypothesis), write 3–5 title ideas for the research or paper and put them in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Keep them short and specific, in different styles (descriptive, question, method-first…). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
-const TITLE_TAIL_KO = ' "title"이 비어 있으면 최상위 키 "titleCandidates"에 제목 후보 3개도 문자열 배열로 넣어 주세요("title"은 사람이 고르니 바꾸지 마세요).'
-const TITLE_TAIL_EN = ' If "title" is empty, also put 3 title ideas in the top-level key "titleCandidates" as an array of strings (leave "title" itself to the person).'
+  'From the research note (working title, conversation, design summary, adopted ideas), write 3–5 title ideas for the research or paper and put them in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Keep them short and specific, in different styles (descriptive, question, method-first…). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
+const TITLE_TAIL_KO = '\n첫 턴에는, "title"이 비어 있으니 최상위 키 "titleCandidates"에 제목 후보 3개도 문자열 배열로 넣어 주세요("title"은 사람이 고르니 바꾸지 마세요).'
+const TITLE_TAIL_EN = '\nOn this first turn, since "title" is empty, also put 3 title ideas in the top-level key "titleCandidates" as an array of strings (leave "title" itself to the person).'
 
-function taskKo(task: Task, hub: Hub): string {
+/** The newest message the person wrote in the conversation. */
+export function lastMine(hub: Hub): string {
+  for (let i = hub.design.chat.length - 1; i >= 0; i--) if (hub.design.chat[i].role === 'me') return hub.design.chat[i].text
+  return ''
+}
+
+/** Design fields from before the conversation, when any is filled (an agent can fold them in). */
+function legacyNote(hub: Hub, lang: Lang): string {
+  const filled = DESIGN_FIELDS.filter((f) => hub.design[f].trim())
+  if (!filled.length) return ''
+  return lang === 'ko'
+    ? `\n이전 방식으로 쓴 설계 항목(design.${filled.join(', design.')})이 있어요. 해당하는 단계에 그 내용을 반영해 주세요(원래 항목은 그대로 두세요).`
+    : `\nThere are design fields written the earlier way (design.${filled.join(', design.')}). Fold their content into the matching steps (leave the fields themselves as they are).`
+}
+
+function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
   switch (task.kind) {
-    case 'kickoff':
-      return '아이디어 회의를 시작해요. 아래 연구노트의 첫 생각(아이디어)과 가제를 바탕으로, 비어 있는 연구 질문·목표·성공 기준의 초안을 쓰고, 서로 다른 방향의 아이디어 3~5개를 design.ideas에 추가해 주세요. 각 아이디어의 note에는 장점·위험을 한두 줄로 적어 주세요.' + (hub.title.trim() ? '' : TITLE_TAIL_KO)
+    case 'chat':
+      return [
+        '[연구노트 대화] 연구자와 실험 설계를 함께 구체화하는 대화를 시작해요. 아래 스킬을 따라 대화해 주세요.',
+        '',
+        skillBlock(skill, 'ko'),
+        '',
+        chatTurn(agent, 'ko'),
+        flowFormat(agent, 'ko'),
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
+        '',
+        `사람의 새 메시지: ${lastMine(hub) || '(아직 없음: 아이디어를 함께 구체화하자고 첫 인사와 첫 질문을 해 주세요)'}`
+      ].join('\n')
+    case 'organize':
+      return [
+        '실험 설계 대화(design.chat)를 처음부터 읽고, 아래 스킬의 정리 방식대로 design.flow를 다시 정리해 주세요. design.chat에는 아무것도 쓰지 마세요.',
+        '',
+        skillBlock(skill, 'ko'),
+        '',
+        flowFormat(agent, 'ko'),
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko')
+      ].join('\n')
     case 'title':
       return TITLE_KO
     case 'meeting':
-      return '아이디어 회의 참가자로서 의견을 주세요. 연구 질문과 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[에이전트 이름] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) 빠진 관점의 새 아이디어 2~4개를 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.'
-    case 'fill': {
-      const empty = DESIGN_FIELDS.filter((f) => !hub.design[f].trim()).map((f) => `${FIELD_KO[f]}(design.${f})`)
-      return empty.length
-        ? `실험 설계의 빈 항목을 채워 주세요: ${empty.join(', ')}. 이미 채워진 항목은 그대로 두고, 채택(adopted)된 아이디어와 연구 질문에 맞춰 일관되게 써 주세요.`
-        : '실험 설계의 모든 항목이 채워져 있어요. 항목 사이에 모순이나 빠진 점이 있으면 해당 아이디어의 note나 design.risks에 짧게 지적해 주세요. 사람이 쓴 문장은 바꾸지 마세요.'
-    }
-    case 'field': {
-      const f = task.field
-      return hub.design[f].trim()
-        ? `"${FIELD_KO[f]}"(design.${f}) 항목을 다듬어 주세요. 지금 내용의 의도는 유지하면서 더 구체적이고 검증 가능하게 고쳐 써 주세요.`
-        : `"${FIELD_KO[f]}"(design.${f}) 항목을 써 주세요. 연구 질문, 아이디어, 다른 항목과 일관되게 작성해 주세요.`
-    }
+      return `아이디어 회의 참가자로서 의견을 주세요. 대화와 정리된 설계, 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[${AGENT_NAME[agent]}] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) 빠진 관점의 새 아이디어 2~4개를 design.ideas에 {"id": "i-<임의 문자>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO 시간>"} 형식으로 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.`
     case 'references':
-      return '이 연구와 관련된 선행 연구·자료를 3~6개 찾아 design.references에 추가해 주세요. 실제로 존재한다고 확신하는 것만 적고, note에 이 연구와의 관련성을 한 줄로 써 주세요. 웹 검색을 쓸 수 있으면 확인해 주세요. design.background에 관련 연구 흐름을 3~5줄로 요약해도 좋아요(비어 있을 때만).'
+      return `이 연구와 관련된 선행 연구·자료를 3~6개 찾아 design.references에 {"id": "r-<임의 문자>", "title": "...", "url": "...", "note": "이 연구와의 관련성 한 줄", "author": "${agent}"} 형식으로 추가해 주세요. 실제로 존재한다고 확신하는 것만 적고, 웹 검색을 쓸 수 있으면 확인해 주세요. design.background가 비어 있으면 관련 연구 흐름을 3~5줄로 요약해도 좋아요.`
     case 'setupRecording':
       return [
         '이 프로젝트에서 실험 버전 기록을 시작해 주세요.',
@@ -122,28 +179,35 @@ function taskKo(task: Task, hub: Hub): string {
   }
 }
 
-function taskEn(task: Task, hub: Hub): string {
+function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
   switch (task.kind) {
-    case 'kickoff':
-      return "Let's start an idea meeting. From the first thought (idea) and working title in the research note below, draft the empty research question, goal and success criteria, and add 3–5 ideas that take different directions to design.ideas. In each idea's note, give its upside and risk in a line or two." + (hub.title.trim() ? '' : TITLE_TAIL_EN)
+    case 'chat':
+      return [
+        '[Research Note chat] Start a conversation that makes the experiment design concrete together with the researcher. Follow the skill below.',
+        '',
+        skillBlock(skill, 'en'),
+        '',
+        chatTurn(agent, 'en'),
+        flowFormat(agent, 'en'),
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
+        '',
+        `The person's new message: ${lastMine(hub) || '(none yet: greet them and ask a first question to make the idea concrete together)'}`
+      ].join('\n')
+    case 'organize':
+      return [
+        'Read the design conversation (design.chat) from the start and rebuild design.flow the way the skill below summarises. Write nothing to design.chat.',
+        '',
+        skillBlock(skill, 'en'),
+        '',
+        flowFormat(agent, 'en'),
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en')
+      ].join('\n')
     case 'title':
       return TITLE_EN
     case 'meeting':
-      return 'Join the idea meeting. Review the research question and the ideas so far, then (1) append your view to the end of each idea\'s note as "[agent name] ..." with pros, cons and improvements, and (2) add 2–4 new ideas from angles that are missing. Leave status alone; people decide it.'
-    case 'fill': {
-      const empty = DESIGN_FIELDS.filter((f) => !hub.design[f].trim()).map((f) => `${FIELD_EN[f]} (design.${f})`)
-      return empty.length
-        ? `Fill in the empty parts of the experiment design: ${empty.join(', ')}. Leave filled parts as they are, and stay consistent with the research question and the adopted ideas.`
-        : 'Every part of the design is filled. If parts contradict each other or something is missing, point it out briefly in design.risks or the relevant idea\'s note. Do not rewrite what people wrote.'
-    }
-    case 'field': {
-      const f = task.field
-      return hub.design[f].trim()
-        ? `Refine the "${FIELD_EN[f]}" part (design.${f}). Keep its intent, and make it more concrete and testable.`
-        : `Write the "${FIELD_EN[f]}" part (design.${f}), consistent with the research question, the ideas and the other parts.`
-    }
+      return `Join the idea meeting. Review the conversation, the design summary and the ideas so far, then (1) append your view to the end of each idea's note as "[${AGENT_NAME[agent]}] ..." with pros, cons and improvements, and (2) add 2–4 new ideas from angles that are missing to design.ideas as {"id": "i-<random>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO time>"}. Leave status alone; people decide it.`
     case 'references':
-      return 'Find 3–6 prior works or resources related to this research and add them to design.references. Only list ones you are confident exist, with a one-line note on how each relates. Verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.'
+      return `Find 3–6 prior works or resources related to this research and add them to design.references as {"id": "r-<random>", "title": "...", "url": "...", "note": "how it relates, one line", "author": "${agent}"}. Only list ones you are confident exist; verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.`
     case 'setupRecording':
       return [
         'Start recording experiment versions in this project.',
@@ -156,21 +220,35 @@ function taskEn(task: Task, hub: Hub): string {
 }
 
 export function buildPrompt(task: Task, hub: Hub, agent: AgentId, lang: Lang): string {
-  if (task.kind === 'setupRecording') return lang === 'ko' ? taskKo(task, hub) : taskEn(task, hub)
+  const skill = designSkill(hub, lang)
+  const body = lang === 'ko' ? taskKo(task, hub, agent, skill) : taskEn(task, hub, agent, skill)
+  if (task.kind === 'setupRecording') return body
   const head = lang === 'ko' ? '[연구노트 요청]' : '[Research Note request]'
   const now = lang === 'ko' ? '지금 화면의 내용 (파일보다 최신일 수 있어요. 이 내용을 기준으로 파일에 반영해 주세요):' : 'What the screen shows now (may be newer than the file; write your changes on top of this):'
-  const body = (lang === 'ko' ? taskKo(task, hub) : taskEn(task, hub)).replace(/\[(에이전트 이름|agent name)\]/, `[${AGENT_NAME[agent]}]`)
-  return [
-    head,
-    body,
-    '',
-    lang === 'ko' ? rulesKo(agent) : rulesEn(agent),
-    '',
-    now,
-    snapshot(hub)
-  ].join('\n')
+  return [head, body, '', baseRules(lang), '', now, snapshot(hub, lang)].join('\n')
 }
 
-export function fieldLabel(field: DesignField, lang: Lang): string {
-  return (lang === 'ko' ? FIELD_KO : FIELD_EN)[field]
+/**
+ * Characters a shell gives meaning to, swapped for look-alikes. A follow-up is typed into the
+ * conversation's terminal; should the agent have quit there, the line reaches a shell and must do
+ * nothing but fail as an unknown command.
+ */
+const SHELL_SAFE: Record<string, string> = {
+  '`': '’', "'": '’', '"': '”', $: '＄', ';': '；', '|': '｜', '&': '＆', '>': '＞', '<': '＜', '(': '（', ')': '）', '\\': '＼', '{': '｛', '}': '｝'
+}
+export function shellSafe(text: string): string {
+  return text.replace(/\s*[\r\n]+\s*/g, ' / ').replace(/[`'"$;|&<>(){}\\]/g, (c) => SHELL_SAFE[c] ?? ' ')
+}
+
+/**
+ * A later turn, typed into the running agent's terminal: one shell-safe line (a newline would
+ * send it early), carrying the message itself since the file may not be saved yet.
+ */
+export function buildFollowUp(hub: Hub, agent: AgentId, lang: Lang): string {
+  let msg = lastMine(hub).trim()
+  if (msg.length > FOLLOW_UP_MAX) msg = `${msg.slice(0, FOLLOW_UP_MAX)}…`
+  const line = lang === 'ko'
+    ? `[연구노트 대화] 사람의 새 메시지: «${msg}» — 지난번처럼 답을 ${PATH} 의 design.chat 끝에 role ${agent} 로 추가하고, design.flow 정리와 아이디어도 갱신해 주세요. 원문은 design.chat 에 있어요.`
+    : `[Research Note chat] The person's new message: «${msg}» — as before, append your answer to design.chat in ${PATH} with role ${agent}, and update design.flow and the ideas. The exact text is in design.chat.`
+  return shellSafe(line)
 }

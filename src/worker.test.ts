@@ -4,7 +4,7 @@ import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { parseBundle, summarize } from './derive'
 import { makeProject, version } from './fixtures'
 import * as main from './worker'
-import { matchWorkspace } from './worker'
+import { looksLikeShell, matchWorkspace } from './worker'
 
 function hostFor(root: string, extra: { hostId?: string; noContext?: boolean; lang?: 'ko' | 'en' } = {}) {
   return mockHost({
@@ -337,4 +337,45 @@ test('a chosen model and effort reach only the launch this plugin started', asyn
   assert.equal(own.kind, 'continue')
   if (own.kind === 'continue') assert.deepEqual(own.event.env, { KEEP: '1' })
   await worker.deactivate()
+})
+
+test('a conversation turn: the first launches an agent, the next is typed into its terminal', async () => {
+  const root = await makeProject()
+  let shell = false
+  const host = mockHost({
+    storage: { lang: 'ko' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: 'local' }], truncated: false },
+      'statusBar.update': { ok: true },
+      'agent.launch': { terminalId: 'term-1' },
+      'terminal.read': () => ({ lines: shell ? ['done', 'me@box:~/proj$ '] : ['╭────╮', '│ >  │', '╰────╯', '  ? for shortcuts'], truncated: false }),
+      'terminal.sendText': { accepted: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const input = { agent: 'claude' as const, chat: 'c-abc123', prompt: 'FULL PROMPT', followUp: 'next line' }
+  assert.deepEqual(await worker.request('chat.send', input), { ok: true, mode: 'launched', terminalId: 'term-1' })
+  assert.equal((host.callsOf('agent.launch')[0] as { prompt: string }).prompt, 'FULL PROMPT')
+  assert.deepEqual(await worker.request('chat.send', input), { ok: true, mode: 'followUp', terminalId: 'term-1' })
+  assert.deepEqual(host.callsOf('terminal.sendText')[0], { terminalId: 'term-1', text: 'next line', enter: true })
+  // the agent quit and its terminal shows a shell: a new agent starts instead of typing into the shell
+  shell = true
+  const r = await worker.request('chat.send', input)
+  assert.equal(r.mode, 'launched')
+  assert.equal(host.callsOf('terminal.sendText').length, 1)
+  // another agent in the same conversation starts its own session
+  const codex = await worker.request('chat.send', { ...input, agent: 'codex' })
+  assert.equal(codex.mode, 'launched')
+  // malformed conversation ids never reach storage or a terminal
+  assert.equal((await worker.request('chat.send', { ...input, chat: 'x; rm' })).ok, false)
+  await worker.deactivate()
+})
+
+test('a shell prompt is told apart from an agent screen', () => {
+  assert.ok(looksLikeShell(['', 'user@host:~/p$ ', '']))
+  assert.ok(looksLikeShell(['root@box:/# ']))
+  assert.ok(!looksLikeShell(['│ > hello │', '╰──────╯']))
+  assert.ok(!looksLikeShell(['  ? for shortcuts']))
+  assert.ok(!looksLikeShell([]))
 })

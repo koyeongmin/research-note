@@ -6,6 +6,8 @@
 // (an agent, git, another editor) with unsaved edits in the tab.
 
 import { encodeModelList, normModelList, type ModelOption } from './models'
+import type { Lang } from './i18n'
+import { builtinSkill, encodeSkill, normSkills, type Skill, type SkillStage } from './skills'
 
 export const HUB_SCHEMA = 'rnote.project/1'
 export const HUB_FILE = 'project.rnote'
@@ -41,7 +43,36 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
   { id: 'refs', fields: ['background'] }
 ]
 
-export type Design = Record<DesignField, string> & { ideas: Idea[]; references: Reference[] }
+/** One message of the design conversation; `role` is 'me' or the agent that wrote it. */
+export type ChatMessage = { id: string; role: string; text: string; createdAt: string }
+
+export const FLOW_STATUSES = ['todo', 'discussing', 'decided'] as const
+export type FlowStatus = (typeof FLOW_STATUSES)[number]
+/**
+ * One step of the design summary (with the built-in skill, one step of the data flow: dataset,
+ * preprocessing, model…). The agent keeps these in step with the conversation; people edit too.
+ */
+export type FlowStage = {
+  id: string
+  title: string
+  summary: string
+  /** Concrete decisions and settings, one per entry. */
+  points: string[]
+  /** What this step hands to the next (shape, size, format). */
+  output: string
+  /** Questions not settled yet. */
+  open: string[]
+  status: FlowStatus
+}
+
+export type Design = Record<DesignField, string> & {
+  ideas: Idea[]
+  references: Reference[]
+  chat: ChatMessage[]
+  /** The conversation's id; a new one (after clearing) starts the agent afresh. */
+  chatId: string
+  flow: FlowStage[]
+}
 
 /**
  * The server helper: the same plugin installed on the Orca server that holds the project. A PC
@@ -69,6 +100,13 @@ export type AgentRequest = {
   /** Model and reasoning effort to run with; absent means the CLI's own setting. */
   model?: string
   effort?: string
+  /** A turn of the design conversation: the helper sends `followUp` to the conversation's agent
+   *  if it still runs, else launches one with `prompt` (the whole context). */
+  kind?: 'chat'
+  chat?: string
+  followUp?: string
+  /** The terminal the conversation's agent runs in, written by the helper once it sent. */
+  terminalId?: string
 }
 export type HelperInfo = {
   protocol: number
@@ -92,6 +130,8 @@ export type Hub = {
   requests: AgentRequest[]
   /** Written by the server helper when it watches this file; null when none has. */
   helper: HelperInfo | null
+  /** A person's own skill per stage; a stage without one uses the built-in skill. */
+  skills: Partial<Record<SkillStage, Skill>>
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -126,7 +166,41 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
   const r: AgentRequest = { id: str(o.id) || `q-${i}`, agent: str(o.agent), prompt: str(o.prompt), status, createdAt: str(o.createdAt), nonce: str(o.nonce), handledAt: str(o.handledAt), error: str(o.error) }
   if (str(o.model)) r.model = str(o.model)
   if (str(o.effort)) r.effort = str(o.effort)
+  if (o.kind === 'chat') {
+    r.kind = 'chat'
+    if (str(o.chat)) r.chat = str(o.chat)
+    if (str(o.followUp)) r.followUp = str(o.followUp)
+  }
+  if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
+}
+
+const lines = (v: unknown): string[] =>
+  (Array.isArray(v) ? v.map(str) : typeof v === 'string' ? v.split('\n') : []).map((x) => x.replace(/^\s*[-*•]\s+/, '').trim()).filter(Boolean)
+
+function normChat(v: unknown, i: number): ChatMessage | null {
+  const o = typeof v === 'string' ? { text: v } : obj(v)
+  const text = str(o.text ?? o.content ?? o.message)
+  if (!text.trim()) return null
+  const role = str(o.role ?? o.author ?? o.from).toLowerCase()
+  return { id: str(o.id) || `m-${i}`, role: !role || role === 'user' || role === 'person' ? 'me' : role, text, createdAt: str(o.createdAt ?? o.at) }
+}
+
+function normFlow(v: unknown, i: number): FlowStage | null {
+  const o = obj(v)
+  const id = str(o.id).trim()
+  const title = str(o.title ?? o.name).trim()
+  if (!id && !title) return null
+  const status = FLOW_STATUSES.includes(o.status as FlowStatus) ? (o.status as FlowStatus) : 'todo'
+  return {
+    id: id || `s${i + 1}`,
+    title: title || id,
+    summary: str(o.summary),
+    points: lines(o.points ?? o.decisions),
+    output: str(o.output ?? o.out),
+    open: lines(o.open ?? o.questions),
+    status
+  }
 }
 
 function normHelper(v: unknown): HelperInfo | null {
@@ -151,7 +225,18 @@ function uniqueIds<T extends { id: string }>(items: T[]): T[] {
 
 export function emptyHub(createdAt = new Date().toISOString()): Hub {
   const design = Object.fromEntries(DESIGN_FIELDS.map((f) => [f, ''])) as Record<DesignField, string>
-  return { schema: HUB_SCHEMA, title: '', titleCandidates: [], createdAt, design: { ...design, ideas: [], references: [] }, filledBy: {}, requests: [], helper: null, extra: {} }
+  return {
+    schema: HUB_SCHEMA,
+    title: '',
+    titleCandidates: [],
+    createdAt,
+    design: { ...design, ideas: [], references: [], chat: [], chatId: '', flow: [] },
+    filledBy: {},
+    requests: [],
+    helper: null,
+    skills: {},
+    extra: {}
+  }
 }
 
 /** Any JSON (or text) to a complete Hub; never throws. */
@@ -174,12 +259,16 @@ export function normalizeHub(input: unknown): Hub {
   for (const f of DESIGN_FIELDS) hub.design[f] = str(d[f])
   hub.design.ideas = uniqueIds((Array.isArray(d.ideas) ? d.ideas : []).map(normIdea).filter((x): x is Idea => !!x))
   hub.design.references = uniqueIds((Array.isArray(d.references) ? d.references : []).map(normRef).filter((x): x is Reference => !!x))
+  hub.design.chat = uniqueIds((Array.isArray(d.chat) ? d.chat : []).map(normChat).filter((x): x is ChatMessage => !!x))
+  hub.design.chatId = str(d.chatId)
+  hub.design.flow = uniqueIds((Array.isArray(d.flow) ? d.flow : []).map(normFlow).filter((x): x is FlowStage => !!x))
   for (const [k, v] of Object.entries(obj(o.filledBy))) if (typeof v === 'string' && v) hub.filledBy[k] = v
   hub.requests = uniqueIds((Array.isArray(o.requests) ? o.requests : []).map(normRequest).filter((x): x is AgentRequest => !!x))
   hub.helper = normHelper(o.helper)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper'].includes(k)) hub.extra[k] = v
+  hub.skills = normSkills(o.skills)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
-  const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references'])
+  const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
   if (Object.keys(extraDesign).length) hub.extra.__design = extraDesign
   return hub
@@ -188,8 +277,12 @@ export function normalizeHub(input: unknown): Hub {
 /** The file text: stable key order and indentation so agents and git diffs read it easily. */
 export function encodeHub(hub: Hub): string {
   const { __design, ...extra } = hub.extra as Record<string, unknown>
-  const design: Record<string, unknown> = { ...hub.design, ...(obj(__design)) }
+  const { chat, chatId, flow, ...fields } = hub.design
+  // the conversation and its summary first: they are what agents read and write most
+  const design: Record<string, unknown> = { flow, ...fields, chat, ...(chatId ? { chatId } : {}), ...(obj(__design)) }
   const tail: Record<string, unknown> = {}
+  const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
+  if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
   if (hub.requests.length) tail.requests = hub.requests
   if (hub.helper) {
     const { codexModels, ...helper } = hub.helper
@@ -207,14 +300,35 @@ export function hubTemplate(createdAt = new Date().toISOString()): string {
 
 /** Nothing written yet: the editor shows the start screen. */
 export function isPristine(hub: Hub): boolean {
-  return !hub.title.trim() && DESIGN_FIELDS.every((f) => !hub.design[f].trim()) && !hub.design.ideas.length && !hub.design.references.length
+  return (
+    !hub.title.trim() &&
+    DESIGN_FIELDS.every((f) => !hub.design[f].trim()) &&
+    !hub.design.ideas.length &&
+    !hub.design.references.length &&
+    !hub.design.chat.length &&
+    !hub.design.flow.some(stageHasContent)
+  )
 }
 
-/** How much of the design is filled, for the progress line. */
-export function designProgress(hub: Hub): { filled: number; total: number } {
-  const total = DESIGN_FIELDS.length + 2
-  const filled = DESIGN_FIELDS.filter((f) => hub.design[f].trim()).length + (hub.design.ideas.length ? 1 : 0) + (hub.design.references.length ? 1 : 0)
-  return { filled, total }
+export function stageHasContent(s: FlowStage): boolean {
+  return !!(s.summary.trim() || s.points.length || s.output.trim() || s.open.length)
+}
+
+/**
+ * The summary's steps in order: the skill's sections (filled from the file where it has them),
+ * then any step the file has beyond those (an agent may add one, or the skill changed).
+ */
+export function flowStages(hub: Hub, sections: { id: string; title: string }[]): FlowStage[] {
+  const byId = new Map(hub.design.flow.map((s) => [s.id, s]))
+  const out = sections.map((sec) => byId.get(sec.id) ?? { id: sec.id, title: sec.title, summary: '', points: [], output: '', open: [], status: 'todo' as const })
+  const known = new Set(sections.map((s) => s.id))
+  return [...out, ...hub.design.flow.filter((s) => !known.has(s.id))]
+}
+
+/** How many steps of the summary are decided, for the progress line. */
+export function designProgress(hub: Hub, sections: { id: string; title: string }[]): { filled: number; total: number } {
+  const stages = flowStages(hub, sections)
+  return { filled: stages.filter((s) => s.status === 'decided').length, total: stages.length }
 }
 
 // ------------------------------------------------------------------ merge
@@ -268,6 +382,9 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
   for (const f of DESIGN_FIELDS) design[f] = pick(base.design[f], outside.design[f], mine.design[f])
   design.ideas = mergeList(base.design.ideas, outside.design.ideas, mine.design.ideas)
   design.references = mergeList(base.design.references, outside.design.references, mine.design.references)
+  design.chat = mergeList(base.design.chat, outside.design.chat, mine.design.chat)
+  design.chatId = pick(base.design.chatId, outside.design.chatId, mine.design.chatId)
+  design.flow = mergeList(base.design.flow, outside.design.flow, mine.design.flow)
   return {
     schema: HUB_SCHEMA,
     title: pick(base.title, outside.title, mine.title),
@@ -277,6 +394,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     filledBy: pickObj(base.filledBy, outside.filledBy, mine.filledBy) as Record<string, string>,
     requests: mergeList(base.requests, outside.requests, mine.requests),
     helper: pick(base.helper, outside.helper, mine.helper),
+    skills: pickObj(base.skills, outside.skills, mine.skills) as Hub['skills'],
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }
@@ -297,3 +415,10 @@ export function newNonce(): string {
 
 /** Keep the last few handled requests (prompts dropped) so the file stays small. */
 export const KEEP_REQUESTS = 20
+
+// ------------------------------------------------------------------ skills
+
+/** The skill the design stage follows: the person's own, else the built-in data-flow skill. */
+export function designSkill(hub: Hub, lang: Lang): Skill {
+  return hub.skills.design ?? (builtinSkill('design', lang) as Skill)
+}

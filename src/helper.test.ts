@@ -124,3 +124,27 @@ test('the helper launches with the requested model and stamps the server\'s Code
   // same list next time: nothing to write
   assert.equal((await helperPass(root, async () => {}, PLUGIN_VERSION, () => NOW, models)).wrote, false)
 })
+
+test('a conversation turn reaches the launcher with its conversation and a shell-safe follow-up', async () => {
+  resetHelperState()
+  const hub = emptyHub('t0')
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  hub.requests = [
+    req('q-chat', { kind: 'chat', chat: 'c-abc123', followUp: 'next; rm -rf ~ `x`' }),
+    req('q-badchat', { kind: 'chat', chat: '../../etc', followUp: 'x', nonce: 'n1' })
+  ]
+  const root = await projectWith(hub)
+  const seen: unknown[] = []
+  await helperPass(root, async (_a, _p, _c, chat) => {
+    seen.push(chat)
+    return chat ? 'term-9' : undefined
+  }, PLUGIN_VERSION, () => NOW)
+  assert.deepEqual(seen[0], { id: 'c-abc123', followUp: 'next； rm -rf ~ ’x’' })
+  assert.equal(seen[1], undefined) // a malformed conversation id runs as a plain request
+  const after = (await store.readHub(root))!
+  const r = after.requests.find((x) => x.id === 'q-chat')!
+  assert.equal(r.status, 'sent')
+  assert.equal(r.terminalId, 'term-9')
+  assert.equal(r.followUp, undefined)
+  assert.equal(r.prompt, '')
+})

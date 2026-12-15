@@ -108,11 +108,26 @@ function baseRules(lang: Lang): string {
       ].join('\n')
 }
 
+/** A note's createdAt as it may appear in a command line (an ISO time). */
+const NOTE_RE = /^[0-9TZ:.-]{10,40}$/
+
+/**
+ * The note's identity check, first thing in every prompt: an agent that started in another
+ * project (whose note has another createdAt) stops before writing anything there.
+ */
+function noteGuard(hub: Hub, lang: Lang): string {
+  if (!hub.createdAt) return ''
+  return lang === 'ko'
+    ? `먼저 확인: 이 요청은 createdAt이 "${hub.createdAt}"인 연구노트에서 왔어요. 이 프로젝트의 ${PATH}에서 createdAt이 다르면(비어 있는 건 괜찮아요) 다른 프로젝트의 요청이니, 어떤 파일도 고치지 말고 "다른 프로젝트의 연구노트 요청이라 멈췄어요"라고만 알리고 끝내요. 파일이 아예 없을 때도 마찬가지예요.`
+    : `Check first: this request comes from the research note whose createdAt is "${hub.createdAt}". If ${PATH} in this project has a different createdAt (empty is fine), the request belongs to another project: change no file, just say "Stopped: this request is for another project's research note", and finish. Do the same if the file doesn't exist.`
+}
+
 /** The command the conversation's agent waits with; `after` is the message the launch answers. */
 export function waitCommand(hub: Hub, agent: AgentId, lang: Lang): string {
   const after = lastMineId(hub)
   // Claude Code waits in the background (no tokens meanwhile), so one run may last ~2 hours
-  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${after ? ` --after ${after}` : ''}${agent === 'claude' ? ' --minutes 110' : ''}`
+  const note = NOTE_RE.test(hub.createdAt) ? ` --note ${hub.createdAt}` : ''
+  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${note}${after ? ` --after ${after}` : ''}${agent === 'claude' ? ' --minutes 110' : ''}`
 }
 
 /** How to run the wait: in the background where the agent supports it, so waiting costs nothing. */
@@ -270,5 +285,6 @@ export function buildPrompt(task: Task, hub: Hub, agent: AgentId, lang: Lang): s
   if (task.kind === 'setupRecording') return body
   const head = lang === 'ko' ? '[연구노트 요청]' : '[Research Note request]'
   const now = lang === 'ko' ? '지금 화면의 내용 (파일보다 최신일 수 있어요. 이 내용을 기준으로 파일에 반영해 주세요):' : 'What the screen shows now (may be newer than the file; write your changes on top of this):'
-  return [head, body, '', baseRules(lang), '', now, snapshot(hub, lang)].join('\n')
+  const guard = noteGuard(hub, lang)
+  return [head, ...(guard ? [guard, ''] : []), body, '', baseRules(lang), '', now, snapshot(hub, lang)].join('\n')
 }

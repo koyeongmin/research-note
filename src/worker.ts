@@ -181,7 +181,7 @@ const helperDebounce = new Map<string, ReturnType<typeof setTimeout>>()
 let helperTimer: ReturnType<typeof setInterval> | null = null
 const HELPER_RESCAN_MS = 15000
 /** Launches this plugin started with a model/effort, waiting for their agent.launch.before hook. */
-const pendingLaunches: { agent: AgentId; choice: ModelChoice; at: number }[] = []
+const pendingLaunches: { agent: AgentId; workspaceId: string; choice: ModelChoice; at: number }[] = []
 const PENDING_LAUNCH_MS = 30000
 let codexCache: { at: number; models: ModelOption[] } | null = null
 
@@ -215,7 +215,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       prompt = promptPointer(await store.writePromptFile(root, prompt), prompt)
     }
     const c = cleanChoice(agent, choice)
-    const entry = { agent, choice: c, at: Date.now() }
+    const entry = { agent, workspaceId, choice: c, at: Date.now() }
     if (!isDefault(c)) pendingLaunches.push(entry)
     try {
       return (await orca.host.call('agent.launch', { workspaceId, agent, prompt })).terminalId
@@ -228,7 +228,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.hooks.on('agent.launch.before', (event, next) => {
     const now = Date.now()
     for (let i = pendingLaunches.length - 1; i >= 0; i--) if (now - pendingLaunches[i].at > PENDING_LAUNCH_MS) pendingLaunches.splice(i, 1)
-    const i = pendingLaunches.findIndex((p) => p.agent === event.agent)
+    // the same agent may be starting in two projects at once: each gets its own model
+    const i = pendingLaunches.findIndex((p) => p.agent === event.agent && (!event.workspaceId || p.workspaceId === event.workspaceId))
     if (i < 0) return
     const [p] = pendingLaunches.splice(i, 1)
     const changed = applyChoice(p.agent, p.choice, event)
@@ -482,10 +483,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   }
 
-  async function askAgent(agent: AgentId, prompt: string, choice: ModelChoice): Promise<{ ok: boolean; reason?: string; detail?: string }> {
+  /**
+   * The note the request came from is the focused project's own (same `createdAt`). The editor
+   * doesn't know its workspace, and an agent starts in the focused one: should they differ, the
+   * request must not run there. Only checkable on this computer's disk; remote prompts carry the
+   * same check for the agent to make.
+   */
+  async function otherProject(project: Project, note: string | undefined): Promise<string | null> {
+    if (project.kind !== 'ok' || !note) return null
+    const hub = await store.readHub(project.root)
+    return !hub || (hub.createdAt && hub.createdAt !== note) ? t('w.otherProject', { name: project.name }) : null
+  }
+
+  async function askAgent(agent: AgentId, prompt: string, choice: ModelChoice, note?: string): Promise<{ ok: boolean; reason?: string; detail?: string }> {
     if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, note)
+    if (other) return { ok: false, reason: other }
     const attempts: Attempt[] = []
     try {
       await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice, project.kind === 'ok' ? project.root : undefined), attempts)
@@ -498,7 +513,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  type ChatSend = { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string }
+  type ChatSend = { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string; note?: string }
 
   /**
    * The first turn of a design conversation: an agent starts with the whole context. Later turns
@@ -511,6 +526,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!CHAT_ID_RE.test(chat)) return { ok: false, reason: 'bad conversation id' }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, input.note)
+    if (other) return { ok: false, reason: other }
     const attempts: Attempt[] = []
     try {
       const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }, project.kind === 'ok' ? project.root : undefined), attempts)
@@ -568,7 +585,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true }
   })
 
-  orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }))
+  orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort, note }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }, note))
   orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))
   orca.panels.handle('chat.send', async (input) => chatSend(input))
 

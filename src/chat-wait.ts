@@ -47,6 +47,7 @@ TEXT = {
         'stop': '[연구노트 대화] STOP: {why} 더 기다리지 말고 대화를 마쳐 주세요.',
         'reset': '대화가 초기화됐어요.',
         'taken': '다른 에이전트가 이 대화를 이어받았어요.',
+        'other': '이 프로젝트의 연구노트가 아니에요(다른 프로젝트의 대화예요).',
         'nofile': '.rnote/project.rnote를 읽지 못했어요.',
     },
     'en': {
@@ -56,6 +57,7 @@ TEXT = {
         'stop': '[Research Note chat] STOP: {why} Do not wait any more; end the conversation.',
         'reset': 'The conversation was cleared.',
         'taken': 'Another agent took over this conversation.',
+        'other': "This is not this project's research note (the conversation belongs to another project).",
         'nofile': 'Could not read .rnote/project.rnote.',
     },
 }
@@ -118,7 +120,7 @@ def later(chat, x, y):
 
 
 def command(a, token, after):
-    extra = ' --minutes %g' % a.minutes if a.minutes != 8 else ''
+    extra = (' --note %s' % a.note if a.note else '') + (' --minutes %g' % a.minutes if a.minutes != 8 else '')
     return 'python3 .rnote/agent/chat_wait.py --chat %s --agent %s --lang %s --token %s --after %s%s' % (a.chat, a.agent, a.lang, token, after or '-', extra)
 
 
@@ -130,10 +132,11 @@ def main():
     p.add_argument('--token', default='')
     p.add_argument('--after', default='', help="first wait: the person's message the launch answered")
     p.add_argument('--minutes', type=float, default=8)
+    p.add_argument('--note', default='', help="the research note's createdAt: stop in any other project's note")
     a = p.parse_args()
     if a.after == '-':
         a.after = ''
-    for v in (a.chat, a.agent) + ((a.token,) if a.token else ()) + ((a.after,) if a.after else ()):
+    for v in (a.chat, a.agent) + tuple(x for x in (a.token, a.after, a.note) if x):
         if not ID_RE.match(v):
             sys.exit('bad argument: %r' % v)
     T = TEXT[a.lang]
@@ -144,12 +147,19 @@ def main():
         print(T['stop'].format(why=why))
         sys.exit(0)
 
+    def check(data):
+        if data is None:
+            stop(T['nofile'])
+        if a.note and data.get('createdAt') and data.get('createdAt') != a.note:
+            stop(T['other'])
+        chat_id, chat = chat_of(data)
+        # an empty id: the screen's first message may not be saved yet
+        if chat_id and chat_id != a.chat:
+            stop(T['reset'])
+        return chat
+
     data = load()
-    if data is None:
-        stop(T['nofile'])
-    chat_id, chat = chat_of(data)
-    if chat_id != a.chat:
-        stop(T['reset'])
+    chat = check(data)
     mine = data.get('listener') if isinstance(data.get('listener'), dict) else None
     if a.token:
         if mine and (mine.get('token') != a.token or mine.get('chat') != a.chat):
@@ -173,13 +183,10 @@ def main():
         if time.time() - beat > HEARTBEAT_S:
             beat = time.time()
             data = load()
-            if data is None:
-                stop(T['nofile'])
+            check(data)
             cur = data.get('listener') if isinstance(data.get('listener'), dict) else None
             if cur and cur.get('token') != token:
                 stop(T['taken'])
-            if chat_of(data)[0] != a.chat:
-                stop(T['reset'])
             data['listener'] = {
                 'chat': a.chat, 'agent': a.agent, 'token': token,
                 'until': iso(now() + timedelta(minutes=ALIVE_MIN)), 'busy': False, 'seen': seen,
@@ -192,11 +199,7 @@ def main():
         if mtime != last_mtime:
             last_mtime = mtime
             data = load()
-            if data is None:
-                stop(T['nofile'])
-            chat_id, chat = chat_of(data)
-            if chat_id != a.chat:
-                stop(T['reset'])
+            chat = check(data)
             cur = data.get('listener') if isinstance(data.get('listener'), dict) else None
             if cur and cur.get('token') != token:
                 stop(T['taken'])

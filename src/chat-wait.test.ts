@@ -101,3 +101,15 @@ test('chat_wait.py has no idle limit and keeps its heartbeat while it waits', as
   assert.ok(liveListener(h, 'claude'))
   await fs.rm(root, { recursive: true, force: true })
 })
+
+test("chat_wait.py stops in another project's note and waits for a first message not saved yet", async () => {
+  const hub = emptyHub('2026-12-15T06:40:01.132Z')
+  hub.design.chatId = '' // the screen's first message isn't saved yet
+  const root = await project(hub)
+  const base = ['--chat', 'c-abc123', '--agent', 'codex', '--lang', 'en', '--minutes', '0.02']
+  let r = await run(root, [...base, '--note', '2026-12-15T06:40:01.132Z'])
+  assert.ok(r.out.includes('No new message yet'), r.out)
+  r = await run(root, [...base, '--note', '2025-01-01T00:00:00.000Z'])
+  assert.ok(r.out.includes('STOP') && r.out.includes('another project'), r.out)
+  await fs.rm(root, { recursive: true, force: true })
+})

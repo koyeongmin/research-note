@@ -230,6 +230,8 @@ function update(fn: (draft: Hub) => void, rerender = false): void {
   if (ui.status !== 'ok' || ui.readOnly || !session) return
   const next = structuredClone(hub)
   fn(next)
+  // the note's identity: agents and the worker check it so work never lands in another project's note
+  if (!next.createdAt) next.createdAt = new Date().toISOString()
   hub = next
   session.change({ ok: true, hub })
   if (rerender) render()
@@ -249,7 +251,7 @@ async function ask(task: Task): Promise<void> {
   ui.fallback = null
   ui.notice = null
   try {
-    const r = await orca.plugin.request('agent.ask', { agent, prompt, model: choice.model, effort: choice.effort })
+    const r = await orca.plugin.request('agent.ask', { agent, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt })
     if (r.ok) ui.notice = { tone: 'info', text: t('h.ask.sent', { agent: name }) }
     else if (helperReady()) queueRequest(agent, prompt, choice)
     else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
@@ -285,7 +287,7 @@ async function chatTurn(fresh = false): Promise<void> {
   ui.thinking = { agent, at: Date.now() }
   render()
   try {
-    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, model: choice.model, effort: choice.effort })
+    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt })
     if (r.ok) {
       ui.launched.set(chat, { agent, at: Date.now() })
     } else if (helperReady()) {

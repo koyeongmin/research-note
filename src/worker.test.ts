@@ -385,3 +385,27 @@ test('a prompt longer than agent.launch takes goes through a file in the project
   assert.equal(await fs.readFile(join(root, '.rnote/agent/.gitignore'), 'utf8'), '*\n')
   await worker.deactivate()
 })
+
+test("a request from another project's note never starts an agent in the focused project", async () => {
+  const root = await makeProject()
+  await fs.mkdir(join(root, '.rnote'), { recursive: true })
+  await fs.writeFile(join(root, '.rnote/project.rnote'), JSON.stringify({ schema: 'rnote.project/1', createdAt: '2026-12-15T06:40:01.132Z' }))
+  const host = mockHost({
+    storage: { lang: 'ko' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: 'local' }], truncated: false },
+      'statusBar.update': { ok: true },
+      'agent.launch': { terminalId: 'term-1' }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const other = await worker.request('chat.send', { agent: 'claude' as const, chat: 'c-abc123', prompt: 'P', note: '2025-01-01T00:00:00.000Z' })
+  assert.equal(other.ok, false)
+  assert.ok(other.reason?.includes('demo'))
+  assert.equal((await worker.request('agent.ask', { agent: 'claude' as const, prompt: 'P', note: '2025-01-01T00:00:00.000Z' })).ok, false)
+  assert.equal(host.callsOf('agent.launch').length, 0)
+  assert.equal((await worker.request('chat.send', { agent: 'claude' as const, chat: 'c-abc123', prompt: 'P', note: '2026-12-15T06:40:01.132Z' })).ok, true)
+  assert.equal(host.callsOf('agent.launch').length, 1)
+  await worker.deactivate()
+})

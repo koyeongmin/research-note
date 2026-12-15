@@ -200,3 +200,19 @@ test('the waiting agent (listener) survives a round trip and is live only for it
   disk.listener = { ...hub.listener, seen: 'm-5' }
   assert.equal(mergeHub(hub, disk, hub).listener?.seen, 'm-5')
 })
+
+test("every agent prompt starts by checking it is in this note's own project", () => {
+  const hub = emptyHub('2026-12-15T06:40:01.132Z')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'hi')]
+  for (const lang of ['ko', 'en'] as const) {
+    for (const kind of ['chat', 'organize', 'title', 'meeting', 'references'] as const) {
+      const p = buildPrompt({ kind }, hub, 'claude', lang)
+      assert.ok(p.indexOf('2026-12-15T06:40:01.132Z') < p.indexOf(lang === 'ko' ? '연구노트 파일' : 'Research note file'), `${lang} ${kind}`)
+    }
+  }
+  assert.ok(waitCommand(hub, 'codex', 'en').includes('--note 2026-12-15T06:40:01.132Z'))
+  // a note without its time has no check (an older file); never a broken command line
+  assert.ok(!buildPrompt({ kind: 'chat' }, emptyHub(''), 'claude', 'en').includes('Check first'))
+  assert.ok(!waitCommand(emptyHub('x; rm -rf ~'), 'codex', 'en').includes('rm'))
+})

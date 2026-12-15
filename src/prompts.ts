@@ -47,7 +47,7 @@ export function promptPointer(path: string, prompt: string): string {
  * separately); when too long, the oldest messages go first, then the text is cut.
  */
 function snapshot(hub: Hub, lang: Lang): string {
-  const lean: Hub = { ...hub, requests: [], helper: null, skills: {}, listener: null }
+  const lean: Hub = { ...hub, requests: [], helper: null, skills: {}, listener: null, jobs: [] }
   let text = encodeHub(lean)
   let chat = hub.design.chat
   while (text.length > SNAPSHOT_MAX && chat.length > 4) {
@@ -166,13 +166,13 @@ function baseRules(lang: Lang): string {
   return lang === 'ko'
     ? [
         `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
-        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener는 건드리지 마세요.',
+        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener, jobs는 건드리지 마세요.',
         '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 한국어로, 짧고 구체적으로 써 주세요.',
         '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 "확인 필요"라고 적어 주세요.'
       ].join('\n')
     : [
         `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
-        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills and listener alone.',
+        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills, listener and jobs alone.',
         "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
         '- Never invent facts (paper titles, numbers); if unsure, write "needs checking".'
       ].join('\n')

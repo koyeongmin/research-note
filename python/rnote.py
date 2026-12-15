@@ -5,6 +5,7 @@ PyTorch is used only when you pass a model.
 Records live in `<project>/.rnote/`:
   versions/v001.json  one per idea -> change -> experiment iteration (written by agents/CLI)
   runs/<run-id>.json  one per training run (written by `rnote.log(...)` in training code)
+  jobs/<job-id>.json  one per command started with `rnote.py run` (a detached runner, see below)
 
 Training code:
     import sys; sys.path.insert(0, ".rnote"); import rnote
@@ -18,6 +19,12 @@ Agents / terminal:
     python .rnote/rnote.py show v003
     python .rnote/rnote.py new --title "..." --idea "..." --summary "..." --change "model.py: ..." --hparam lr=3e-4
     python .rnote/rnote.py update v003 --status failed --result "..." --metric val_acc=0.81
+
+Long training (hours or days) runs detached from the agent and the terminal:
+    python .rnote/rnote.py run --version v003 --title "..." -- python train.py --lr 3e-4
+    python .rnote/rnote.py jobs            # status of every run
+    python .rnote/rnote.py job <job-id>    # details and the end of its output
+    python .rnote/rnote.py stop <job-id>
 """
 
 from __future__ import annotations
@@ -66,7 +73,8 @@ def find_root(start: Optional[str] = None) -> str:
 
 def _dirs(root: str) -> Dict[str, str]:
     base = os.path.join(root, ".rnote")
-    return {"base": base, "versions": os.path.join(base, "versions"), "runs": os.path.join(base, "runs")}
+    return {"base": base, "versions": os.path.join(base, "versions"), "runs": os.path.join(base, "runs"),
+            "jobs": os.path.join(base, "jobs")}
 
 
 def _ensure(root: str) -> Dict[str, str]:
@@ -876,6 +884,9 @@ def log(
         "git": git_info(root),
         "host": {"python": sys.version.split()[0], "pid": os.getpid()},
     }
+    job = os.environ.get("RNOTE_JOB")
+    if job and JOB_ID_RE.match(job):
+        record["job"] = job
     try:
         import torch
 
@@ -902,6 +913,512 @@ def list_runs(root: Optional[str] = None, version: Optional[str] = None) -> List
             if want is None or run.get("version") == want:
                 out.append(run)
     return out
+
+
+# ---------------------------------------------------------------------------- jobs (detached runs)
+#
+# `rnote.py run -- python train.py ...` starts a small supervisor process that outlives the agent
+# and the terminal (its own session), and the supervisor starts the command. An agent's wait is
+# capped (Claude Code's background commands stop after two hours), but training can take days,
+# so nothing has to hold on to it: the record in .rnote/jobs/ says how it is going, and a copy
+# of the newest records goes into .rnote/project.rnote so the research note (also on a PC that
+# uses this machine remotely) shows them and can ask for a stop.
+
+JOB_SCHEMA = "rnote.job/1"
+JOB_ID_RE = re.compile(r"^j-\d{8}-\d{6}-[0-9a-f]{4,8}$")
+JOB_DONE = ("finished", "failed", "stopped", "lost")
+JOB_STATUSES = ("starting", "running") + JOB_DONE
+HUB_FILE = "project.rnote"
+HUB_KEEP_JOBS = 12        # job summaries kept in project.rnote
+HUB_TAILS = 3             # finished jobs that keep their last output lines there
+JOB_BEAT_S = 30           # the job record's heartbeat
+JOB_LOST_S = 180          # a running job whose supervisor is gone and silent this long is lost
+HUB_EVERY_S = 30          # at most this often into project.rnote while something changes
+HUB_BEAT_S = 300          # and at least this often while running
+STOP_GRACE_S = 30         # after a stop: this long to exit cleanly, then killed
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _job_path(root: str, job_id: str, ext: str = "json") -> str:
+    return os.path.join(_dirs(root)["jobs"], f"{job_id}.{ext}")
+
+
+def _check_job_id(job_id: str) -> str:
+    job_id = (job_id or "").strip()
+    if not JOB_ID_RE.match(job_id):
+        raise SystemExit(_say(f"작업 id가 올바르지 않아요: {job_id!r} (예: j-20250101-093000-1a2b)",
+                              f"Not a job id: {job_id!r} (like j-20250101-093000-1a2b)"))
+    return job_id
+
+
+def get_job(job_id: str, root: Optional[str] = None) -> Dict[str, Any]:
+    root = root or find_root()
+    path = _job_path(root, _check_job_id(job_id))
+    if not os.path.exists(path):
+        raise SystemExit(_say(f"작업 {job_id}을(를) 찾지 못했어요", f"No job {job_id}"))
+    return _read_json(path)
+
+
+def _pid_alive(pid: Any) -> Optional[bool]:
+    """True/False on POSIX; None where it can't be told cheaply (Windows)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _age_s(stamp: Any) -> float:
+    try:
+        return time.time() - _dt.datetime.fromisoformat(str(stamp)).timestamp()
+    except Exception:
+        return float("inf")
+
+
+def _check_lost(root: str, job: Dict[str, Any]) -> Dict[str, Any]:
+    """A running job whose supervisor died (a reboot, a kill) is marked lost, once."""
+    if job.get("status") not in ("starting", "running"):
+        return job
+    alive = _pid_alive(job.get("supervisorPid"))
+    if alive or _age_s(job.get("heartbeatAt") or job.get("createdAt")) < JOB_LOST_S:
+        return job
+    if alive is None and _age_s(job.get("heartbeatAt") or job.get("createdAt")) < 3 * JOB_LOST_S:
+        return job
+    job["status"] = "lost"
+    job["endedAt"] = job.get("endedAt") or _now()
+    job["note"] = _say("실행기가 응답하지 않아요 (재부팅되었거나 강제로 종료된 듯해요).",
+                       "The runner stopped answering (a reboot or a kill, it seems).")
+    try:
+        _write_json(_job_path(root, job["id"]), job)
+        _mirror_jobs(root, [job])
+    except Exception:
+        pass
+    return job
+
+
+def list_jobs(root: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every job, oldest first; running ones whose runner is gone are marked lost."""
+    root = root or find_root()
+    jdir = _dirs(root)["jobs"]
+    if not os.path.isdir(jdir):
+        return []
+    out = []
+    for name in sorted(os.listdir(jdir)):
+        if name.endswith(".json") and JOB_ID_RE.match(name[:-5]):
+            try:
+                out.append(_check_lost(root, _read_json(os.path.join(jdir, name))))
+            except Exception:
+                continue
+    return out
+
+
+def _tail(path: str, lines: int = 15, limit: int = 1500) -> str:
+    """The last lines of a log, progress bars (\\r) and colour codes folded away."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 16384))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    rows = []
+    for line in data.split("\n"):
+        pieces = [x for x in line.split("\r") if x.strip()]  # a progress bar redraws with \r
+        line = _ANSI.sub("", pieces[-1] if pieces else "").rstrip()
+        if line.strip():
+            rows.append(line[:300])
+    text = "\n".join(rows[-lines:])
+    return text[-limit:]
+
+
+def _job_runs(root: str, job: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Training runs (rnote.log) started by this job, read only from files written since it began."""
+    rdir = _dirs(root)["runs"]
+    if not os.path.isdir(rdir):
+        return []
+    try:
+        since = _dt.datetime.fromisoformat(job.get("createdAt")).timestamp() - 5
+    except Exception:
+        since = 0
+    out = []
+    for name in sorted(os.listdir(rdir)):
+        path = os.path.join(rdir, name)
+        try:
+            if not name.endswith(".json") or os.path.getmtime(path) < since:
+                continue
+            run = _read_json(path)
+        except Exception:
+            continue
+        if run.get("job") == job["id"]:
+            out.append(run)
+    return out
+
+
+def _run_metrics(run: Dict[str, Any]) -> Dict[str, Any]:
+    final = dict(run.get("final") or {})
+    series = run.get("metrics") or []
+    last = {k: v for k, v in (series[-1] if series else {}).items() if k != "t"}
+    return {**last, **final}
+
+
+def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
+    """The few fields of a job the research note shows."""
+    entry: Dict[str, Any] = {"id": job["id"], "status": job.get("status")}
+    for k in ("version", "title", "author", "gpu", "createdAt", "startedAt", "endedAt", "heartbeatAt", "note"):
+        if job.get(k):
+            entry[k] = job[k]
+    entry["command"] = str(job.get("commandLine") or "")[:300]
+    if job.get("exitCode") is not None:
+        entry["exitCode"] = job["exitCode"]
+    metrics = job.get("metrics") or {}
+    if metrics:
+        entry["metrics"] = {k: metrics[k] for k in list(metrics)[:8]}
+    if job.get("runs"):
+        entry["runs"] = job["runs"][-5:]
+    if job.get("tail"):
+        entry["tail"] = job["tail"]
+    if job.get("stopRequestedAt"):
+        entry["stoppedAt"] = job["stopRequestedAt"]
+    return entry
+
+
+def _hub_path(root: str) -> str:
+    return os.path.join(_dirs(root)["base"], HUB_FILE)
+
+
+def _read_hub(root: str) -> Optional[Dict[str, Any]]:
+    try:
+        data = _read_json(_hub_path(root))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _mirror_jobs(root: str, jobs: List[Dict[str, Any]]) -> bool:
+    """Puts these jobs' summaries into .rnote/project.rnote (only if the research note made it).
+    Keeps what the note wrote into an entry (a stop request); retried when the file changed while
+    it was being read, so an edit saved at the same moment isn't lost."""
+    path = _hub_path(root)
+    for _ in range(5):
+        try:
+            before = os.stat(path).st_mtime_ns
+        except OSError:
+            return False
+        hub = _read_hub(root)
+        if hub is None:
+            time.sleep(0.3)
+            continue
+        listed = [j for j in (hub.get("jobs") or []) if isinstance(j, dict) and JOB_ID_RE.match(str(j.get("id", "")))]
+        by_id = {j["id"]: j for j in listed}
+        for job in jobs:
+            entry = _hub_entry(job)
+            old = by_id.get(job["id"])
+            if old and old.get("stop"):
+                entry["stop"] = old["stop"]
+            by_id[job["id"]] = entry
+        ordered = sorted(by_id.values(), key=lambda j: j["id"])
+        running = [j for j in ordered if j.get("status") not in JOB_DONE]
+        done = [j for j in ordered if j.get("status") in JOB_DONE]
+        keep = done[-max(0, HUB_KEEP_JOBS - len(running)):] if HUB_KEEP_JOBS > len(running) else []
+        for j in keep[:-HUB_TAILS] if len(keep) > HUB_TAILS else []:
+            j.pop("tail", None)
+        hub["jobs"] = sorted(keep + running, key=lambda j: j["id"])
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(hub, f, ensure_ascii=False, indent=2, default=_json_default)
+            f.write("\n")
+        try:
+            if os.stat(path).st_mtime_ns != before:
+                os.remove(tmp)
+                time.sleep(0.2)
+                continue
+        except OSError:
+            os.remove(tmp)
+            return False
+        os.replace(tmp, path)
+        return True
+    return False
+
+
+def _hub_stop(root: str, job_id: str) -> bool:
+    hub = _read_hub(root) or {}
+    for j in hub.get("jobs") or []:
+        if isinstance(j, dict) and j.get("id") == job_id and j.get("stop"):
+            return True
+    return False
+
+
+def start_job(
+    command: List[str],
+    root: Optional[str] = None,
+    version: Optional[str] = None,
+    title: Optional[str] = None,
+    author: Optional[str] = None,
+    gpu: Optional[str] = None,
+    cwd: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Starts `command` under a detached supervisor and returns its job record."""
+    root = root or find_root()
+    d = _ensure(root)
+    os.makedirs(d["jobs"], exist_ok=True)
+    ignore = os.path.join(d["jobs"], ".gitignore")
+    if not os.path.exists(ignore):  # outputs can be large: git keeps the records, not the logs
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*.log\n*.stop\n*.tmp\n")
+    if not command:
+        raise SystemExit(_say("실행할 명령이 없어요: rnote.py run -- python train.py ...",
+                              "Nothing to run: rnote.py run -- python train.py ..."))
+    shell = len(command) == 1 and any(c.isspace() for c in command[0])
+    vid = version or os.environ.get("RNOTE_VERSION")
+    vid = normalize_id(vid) if vid else None
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    job_id = f"j-{stamp}-{uuid.uuid4().hex[:6]}"
+    try:
+        import shlex
+
+        line = command[0] if shell else shlex.join(command)
+    except Exception:
+        line = " ".join(command)
+    job: Dict[str, Any] = {
+        "schema": JOB_SCHEMA,
+        "id": job_id,
+        "status": "starting",
+        "version": vid,
+        "title": (title or "").strip()[:200],
+        "author": (author or "").strip()[:40],
+        "command": command,
+        "shell": shell,
+        "commandLine": line,
+        "cwd": os.path.abspath(cwd or os.getcwd()),
+        "gpu": (gpu or "").strip(),
+        "log": os.path.relpath(_job_path(root, job_id, "log"), root),
+        "createdAt": _now(),
+        "startedAt": None,
+        "endedAt": None,
+        "exitCode": None,
+        "pid": None,
+        "supervisorPid": None,
+        "heartbeatAt": _now(),
+        "metrics": {},
+        "runs": [],
+        "tail": "",
+    }
+    _write_json(_job_path(root, job_id), job)
+    log = open(_job_path(root, job_id, "log"), "ab")
+    kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "cwd": root, "close_fds": True}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+    else:
+        kwargs["start_new_session"] = True
+    me = os.path.abspath(__file__)
+    try:
+        sup = subprocess.Popen([sys.executable, me, "--root", root, "_supervise", job_id], **kwargs)
+    finally:
+        log.close()
+    job["supervisorPid"] = sup.pid
+    # the supervisor writes the record from here on; wait a moment to report how the start went
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            cur = _read_json(_job_path(root, job_id))
+            if cur.get("status") != "starting":
+                return cur
+        except Exception:
+            pass
+        if sup.poll() is not None:
+            break
+        time.sleep(0.2)
+    try:
+        return _read_json(_job_path(root, job_id))
+    except Exception:
+        return job
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill(proc: "subprocess.Popen[bytes]", hard: bool) -> None:
+    try:
+        if os.name == "nt":
+            if hard:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            else:
+                import signal
+
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            import signal
+
+            os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
+    except Exception:
+        try:
+            proc.kill() if hard else proc.terminate()
+        except Exception:
+            pass
+
+
+def supervise(job_id: str, root: Optional[str] = None) -> int:
+    """Runs a job's command to the end, keeping its record (and project.rnote) current."""
+    root = root or find_root()
+    path = _job_path(root, _check_job_id(job_id))
+    job = _read_json(path)
+    stop_file = _job_path(root, job_id, "stop")
+    env = dict(os.environ)
+    env.update({"RNOTE_JOB": job_id, "RNOTE_ROOT": root, "PYTHONUNBUFFERED": "1"})
+    if job.get("version"):
+        env["RNOTE_VERSION"] = job["version"]
+    if job.get("gpu"):
+        env["CUDA_VISIBLE_DEVICES"] = job["gpu"]
+    log = open(_job_path(root, job_id, "log"), "ab")
+    kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT,
+                              "cwd": job.get("cwd") or root, "env": env, "shell": bool(job.get("shell"))}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+    else:
+        kwargs["start_new_session"] = True  # its own group, so a stop reaches its workers too
+    job["supervisorPid"] = os.getpid()
+    try:
+        cmd = job["command"][0] if job.get("shell") else job["command"]
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception as exc:
+        log.close()
+        job.update(status="failed", endedAt=_now(), note=f"{type(exc).__name__}: {exc}"[:500], heartbeatAt=_now())
+        _write_json(path, job)
+        _mirror_jobs(root, [job])
+        return 1
+    log.close()
+    job.update(status="running", pid=proc.pid, startedAt=_now(), heartbeatAt=_now())
+    _write_json(path, job)
+    _mirror_jobs(root, [job])
+
+    hub_path = _hub_path(root)
+    hub_seen = None
+    stop_at: Optional[float] = None
+    killed = False
+    last_beat = last_hub = time.time()
+    shown: Any = (job["metrics"], job["tail"], None)
+    while True:
+        code = proc.poll()
+        if code is not None:
+            break
+        time.sleep(1.0)
+        now = time.time()
+        # a stop asked for: a file (rnote.py stop) or the research note (project.rnote)
+        if stop_at is None:
+            wanted = os.path.exists(stop_file)
+            try:
+                m = os.stat(hub_path).st_mtime_ns
+            except OSError:
+                m = None
+            if not wanted and m != hub_seen:
+                hub_seen = m
+                wanted = m is not None and _hub_stop(root, job_id)
+            if wanted:
+                stop_at = now
+                job["stopRequestedAt"] = _now()
+                _kill(proc, hard=False)
+                last_beat = 0
+        elif not killed and now - stop_at > STOP_GRACE_S:
+            killed = True
+            _kill(proc, hard=True)
+        if now - last_beat >= JOB_BEAT_S:
+            last_beat = now
+            runs = _job_runs(root, job)
+            job["runs"] = [r["id"] for r in runs]
+            job["metrics"] = _run_metrics(runs[-1]) if runs else {}
+            if runs and not job.get("version"):
+                job["version"] = runs[-1].get("version")
+            job["tail"] = _tail(_job_path(root, job_id, "log"))
+            job["heartbeatAt"] = _now()
+            _write_json(path, job)
+            view = (job["metrics"], job["tail"], job.get("stopRequestedAt"))
+            changed = view != shown
+            stop_news = shown is not None and view[2] != shown[2]
+            if (changed and now - last_hub >= HUB_EVERY_S) or stop_news or now - last_hub >= HUB_BEAT_S:
+                shown, last_hub = view, now
+                _mirror_jobs(root, [job])
+    # the command's own processes (a shell's child, data workers) may still be closing their records
+    if os.name != "nt":
+        limit = time.time() + (max(5.0, STOP_GRACE_S - (time.time() - stop_at)) if stop_at is not None else 10.0)
+        while _group_alive(proc.pid) and time.time() < limit:
+            time.sleep(0.3)
+        if stop_at is not None and _group_alive(proc.pid):
+            _kill(proc, hard=True)
+    runs = _job_runs(root, job)
+    status = "stopped" if stop_at is not None else ("finished" if code == 0 else "failed")
+    for run in runs:  # a run its process could not close (killed) is closed here
+        if run.get("status") == "running":
+            run["status"] = "interrupted" if status == "stopped" else ("unknown" if code == 0 else "failed")
+            run["endedAt"] = _now()
+            try:
+                _write_json(os.path.join(_dirs(root)["runs"], f"{run['id']}.json"), run)
+            except Exception:
+                pass
+    job.update(status=status, exitCode=code, endedAt=_now(), heartbeatAt=_now(),
+               runs=[r["id"] for r in runs], metrics=_run_metrics(runs[-1]) if runs else {},
+               tail=_tail(_job_path(root, job_id, "log")))
+    if runs and not job.get("version"):
+        job["version"] = runs[-1].get("version")
+    _write_json(path, job)
+    _mirror_jobs(root, [job])
+    if runs:
+        _refresh_bundle(root, force=True)
+    try:
+        os.remove(stop_file)
+    except OSError:
+        pass
+    return 0
+
+
+def stop_job(job_id: str, root: Optional[str] = None) -> Dict[str, Any]:
+    """Asks a running job to stop (its runner ends it: politely, then by force after a while)."""
+    root = root or find_root()
+    job = _check_lost(root, get_job(job_id, root))
+    if job.get("status") in JOB_DONE:
+        return job
+    with open(_job_path(root, job["id"], "stop"), "w", encoding="utf-8") as f:
+        f.write(_now() + "\n")
+    return job
+
+
+def wait_job(job_id: str, root: Optional[str] = None, minutes: float = 5.0) -> Dict[str, Any]:
+    """Waits up to `minutes` for a job to end; returns its record either way. For short checks:
+    a long run is followed by its record (or the research note), not by an agent waiting."""
+    root = root or find_root()
+    deadline = time.time() + max(0.0, minutes) * 60
+    while True:
+        job = _check_lost(root, get_job(job_id, root))
+        if job.get("status") in JOB_DONE or time.time() >= deadline:
+            return job
+        time.sleep(min(5.0, max(0.2, deadline - time.time())))
+
+
+def _job_line(job: Dict[str, Any]) -> str:
+    parts = [f"{job['id']} [{job.get('status')}]"]
+    if job.get("version"):
+        parts.append(job["version"])
+    if job.get("title"):
+        parts.append(job["title"])
+    line = " ".join(parts)
+    if job.get("metrics"):
+        line += f"  | {_fmt_metrics(job['metrics'])}"
+    elif job.get("status") in JOB_DONE and job.get("exitCode") not in (None, 0):
+        line += f"  | exit {job['exitCode']}"
+    return line
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -1154,6 +1671,85 @@ def cmd_bundle(args: argparse.Namespace) -> None:
     print(f"wrote {write_bundle(args.root)}")
 
 
+def _job_cmd(args: argparse.Namespace) -> List[str]:
+    cmd = list(args.command or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    return cmd
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu)
+    print(_job_line(job))
+    if job.get("status") in JOB_DONE:
+        tail = _tail(os.path.join(args.root, job["log"]), lines=20)
+        if tail:
+            print(tail)
+        sys.exit(1 if job.get("status") != "finished" else 0)
+    print(_say(
+        f"실행기가 따로 돌고 있어요 (이 터미널이나 에이전트가 끝나도 계속돼요).\n"
+        f"  상태:  python .rnote/rnote.py job {job['id']}\n"
+        f"  출력:  {job['log']}\n"
+        f"  중지:  python .rnote/rnote.py stop {job['id']}",
+        f"The runner is on its own (it carries on after this terminal or agent ends).\n"
+        f"  status: python .rnote/rnote.py job {job['id']}\n"
+        f"  output: {job['log']}\n"
+        f"  stop:   python .rnote/rnote.py stop {job['id']}"))
+
+
+def cmd_jobs(args: argparse.Namespace) -> None:
+    jobs = list_jobs(args.root)
+    if not jobs:
+        print(_say("(실행 기록이 없어요: python .rnote/rnote.py run -- python train.py ...)",
+                   "(no jobs yet: python .rnote/rnote.py run -- python train.py ...)"))
+        return
+    for job in jobs if args.all else jobs[-20:]:
+        print(_job_line(job))
+
+
+def _print_job(root: str, job: Dict[str, Any], lines: int) -> None:
+    print(_job_line(job))
+    for k in ("commandLine", "cwd", "gpu", "createdAt", "startedAt", "endedAt", "heartbeatAt", "exitCode", "note", "log"):
+        if job.get(k) not in (None, ""):
+            print(f"  {k}: {job[k]}")
+    if job.get("runs"):
+        print(f"  runs: {', '.join(job['runs'])}")
+    tail = _tail(os.path.join(root, job.get("log") or ""), lines=lines, limit=20000) if lines else ""
+    if tail:
+        print("---")
+        print(tail)
+
+
+def cmd_job(args: argparse.Namespace) -> None:
+    job = _check_lost(args.root, get_job(args.id, args.root))
+    if args.json:
+        print(json.dumps(job, ensure_ascii=False, indent=2))
+        return
+    _print_job(args.root, job, args.lines)
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    job = stop_job(args.id, args.root)
+    if job.get("status") in JOB_DONE:
+        print(_say(f"{job['id']}은(는) 이미 끝났어요 ({job.get('status')}).", f"{job['id']} has already ended ({job.get('status')})."))
+    else:
+        print(_say(f"{job['id']} 중지를 요청했어요. 곧 멈추고, {STOP_GRACE_S}초 안에 안 멈추면 강제로 끝내요.",
+                   f"Asked {job['id']} to stop. It ends shortly, or is killed after {STOP_GRACE_S} s."))
+
+
+def cmd_wait(args: argparse.Namespace) -> None:
+    job = wait_job(args.id, args.root, args.minutes)
+    _print_job(args.root, job, args.lines)
+    if job.get("status") not in JOB_DONE:
+        print(_say("(아직 실행 중이에요)", "(still running)"))
+        sys.exit(3)
+    sys.exit(0 if job.get("status") == "finished" else 1)
+
+
+def cmd_supervise(args: argparse.Namespace) -> None:
+    sys.exit(supervise(args.id, args.root))
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -1200,6 +1796,38 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("runs", help="training runs")
     sp.add_argument("--version")
     sp.set_defaults(func=cmd_runs)
+
+    sp = sub.add_parser("run", help="start a long command (training) detached, recorded in .rnote/jobs/")
+    sp.add_argument("--version", help="the version it tests (default: $RNOTE_VERSION; else rnote.log picks the newest)")
+    sp.add_argument("--title", help="what this run is for, in a few words")
+    sp.add_argument("--author", help="claude, codex, user ...")
+    sp.add_argument("--gpu", help="sets CUDA_VISIBLE_DEVICES, e.g. 0 or 0,1")
+    sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4")
+    sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("jobs", help="runs started with `run`, one line each")
+    sp.add_argument("--all", action="store_true", help="every job (default: the last 20)")
+    sp.set_defaults(func=cmd_jobs)
+
+    sp = sub.add_parser("job", help="one job: details and the end of its output")
+    sp.add_argument("id")
+    sp.add_argument("--lines", type=int, default=30)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_job)
+
+    sp = sub.add_parser("stop", help="stop a job")
+    sp.add_argument("id")
+    sp.set_defaults(func=cmd_stop)
+
+    sp = sub.add_parser("wait", help="wait a little for a job to end (exit 0 finished, 1 failed/stopped, 3 still running)")
+    sp.add_argument("id")
+    sp.add_argument("--minutes", type=float, default=5.0)
+    sp.add_argument("--lines", type=int, default=15)
+    sp.set_defaults(func=cmd_wait)
+
+    sp = sub.add_parser("_supervise", help=argparse.SUPPRESS)
+    sp.add_argument("id")
+    sp.set_defaults(func=cmd_supervise)
 
     sp = sub.add_parser("init", help="create .rnote/ here")
     sp.set_defaults(func=cmd_init)

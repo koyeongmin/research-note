@@ -694,6 +694,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       helperSchedule(w.path, w.id)
       store.refreshChatWait(w.path).then((done) => (done ? log(`helper: updated chat_wait.py in ${w.path}`) : undefined)).catch((e: unknown) => log(`chat_wait.py ${w.path}: ${message(e)}`))
+      store.refreshTools(w.path).then((files) => (files.length ? log(`helper: updated ${files.length} rnote file(s) in ${w.path}`) : undefined)).catch((e: unknown) => log(`rnote tools ${w.path}: ${message(e)}`))
     }
     for (const [root, watcher] of helperWatches) {
       if (seen.has(root)) continue

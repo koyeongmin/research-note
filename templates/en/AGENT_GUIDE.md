@@ -48,6 +48,28 @@ python .rnote/rnote.py new --author claude \
 - If you only designed an architecture without training code, you can write it directly:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
 
+## When you run training
+
+Start anything that takes more than a few minutes (training, a long evaluation) with `rnote.py run`
+instead of running it in the terminal or holding it as a background command. A detached runner
+runs the command, so it carries on after you or the terminal end, even for a day or two; its output,
+exit code and metrics are recorded in `.rnote/jobs/` and shown in the research note (the "Runs" list
+in the Experiment tab).
+
+```bash
+python .rnote/rnote.py run --version v003 --title "SE block, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py jobs                 # runs and their status (running, finished, failed, stopped, lost)
+python .rnote/rnote.py job j-20250101-093000-1a2b    # details and the last output
+python .rnote/rnote.py wait j-20250101-093000-1a2b --minutes 3   # short waits only (0 finished, 1 failed, 3 still running)
+python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, killed after 30 s)
+```
+
+- The command follows `--`. With `--version`, the training code's `rnote.log(...)` attaches to that version, and the run is shown under it.
+- After starting, only check that it started well: a few minutes later, look at `job <id>` for errors in the output.
+  Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.
+- If you made a version, mark it `update <version> --status running` when training starts, and update it as below once the results are in.
+
 ## When the experiment has a result
 
 Update the same version. Do not create a new one.
@@ -63,5 +85,6 @@ python .rnote/rnote.py update v003 --status failed \
 
 ## Don't
 
-- Delete `.rnote/versions/*.json` or `.rnote/runs/*.json`, or overwrite past versions.
+- Start training yourself with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
+- Delete `.rnote/versions/*.json`, `.rnote/runs/*.json` or `.rnote/jobs/`, or overwrite past versions.
 - Create a version for small changes without an experimental intent (bug fixes, refactoring): append them to the newest version with `update --change ...`.

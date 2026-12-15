@@ -212,6 +212,31 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
 기록은 `.rnote/versions/v001.json`, `.rnote/runs/<id>.json`에 평범한 JSON으로 저장되어 git으로 함께 관리할 수 있어요.
 `dashboard.rnote`는 기록에서 다시 만들어지는 파일이라 `.rnote/.gitignore`로 제외돼요.
 
+## 오래 걸리는 학습 실행 (실행 기록)
+
+학습이 하루 이틀 걸려도 에이전트가 그동안 붙잡고 기다릴 필요가 없도록, 학습은 **따로 떨어진 실행기**로 시작해요.
+에이전트의 기다림에는 시간 제한이 있어요(Claude Code의 백그라운드 명령은 2시간). 실행기는 에이전트·터미널과 분리된
+프로세스라 그것들이 끝나도 학습이 계속돼요.
+
+```bash
+python .rnote/rnote.py run --version v003 --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py jobs            # 실행 목록과 상태
+python .rnote/rnote.py job <id>        # 상세와 마지막 출력
+python .rnote/rnote.py stop <id>       # 정상 종료 요청, 30초 안에 안 끝나면 강제 종료
+python .rnote/rnote.py wait <id> --minutes 3   # 짧게 기다리기 (끝나면 0, 실패·중지 1, 아직이면 3)
+```
+
+- 실행마다 `.rnote/jobs/<id>.json`에 명령, 시작·종료 시각, 종료 코드, 상태(실행 중·완료·실패·중지됨·연락 끊김)가 남고,
+  출력은 `.rnote/jobs/<id>.log`에 쌓여요(로그는 git에서 제외). 학습 코드의 `rnote.log(...)` 기록은 그 실행에 연결되고,
+  `--version`을 주면 그 버전에 붙어요.
+- 연구노트 **실험** 탭의 **실행 기록**에 상태, 걸린 시간, 최근 지표, 마지막 출력이 올라오고, 실행 중인 학습은
+  **중지** 버튼으로 멈출 수 있어요. 서버에서 돌아가는 학습도 PC 화면에서 그대로 보이고 멈출 수 있어요.
+- 서버가 재부팅되는 등으로 실행기가 사라지면 "연락 끊김", 화면에 한동안 소식이 없으면 "응답 없음"으로 표시돼요.
+- 에이전트 안내문과 규칙에도 "학습은 `rnote.py run`으로 시작하고, 끝날 때까지 기다리지 말 것"이 들어 있어요.
+  이미 기록을 설정한 프로젝트는 서버 도우미가 `rnote.py`, 안내문, 규칙 구역을 새 버전으로 바꿔 줘요
+  (이 컴퓨터의 프로젝트는 패널의 **업데이트** 버튼).
+
 ## 데모
 
 ```bash

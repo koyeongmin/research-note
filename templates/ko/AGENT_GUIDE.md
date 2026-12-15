@@ -48,6 +48,27 @@ python .rnote/rnote.py new --author claude \
 - 학습 코드 없이 구조만 설계한 경우에는 구조를 직접 적을 수 있다:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
 
+## 학습을 실행할 때
+
+몇 분 넘게 걸리는 실행(학습, 긴 평가)은 터미널에서 바로 돌리거나 백그라운드 명령으로 붙잡고 있지 말고
+`rnote.py run`으로 시작한다. 따로 떨어진 실행기가 명령을 돌리므로 에이전트나 터미널이 끝나도,
+하루 이틀 걸려도 계속되고, 출력·종료 코드·지표가 `.rnote/jobs/`에 기록되며 연구노트 화면(실험 탭의
+"실행 기록")에도 나타난다.
+
+```bash
+python .rnote/rnote.py run --version v003 --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py jobs                 # 실행 목록과 상태 (실행 중·완료·실패·중지됨·연락 끊김)
+python .rnote/rnote.py job j-20250101-093000-1a2b    # 상세와 마지막 출력
+python .rnote/rnote.py wait j-20250101-093000-1a2b --minutes 3   # 짧게만 기다린다 (끝나면 0, 실패 1, 아직이면 3)
+python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 요청 → 30초 뒤 강제 종료)
+```
+
+- `--`뒤가 실행할 명령이다. `--version`을 주면 학습 코드의 `rnote.log(...)`가 그 버전에 붙고, 실행도 그 버전으로 표시된다.
+- 실행한 뒤에는 시작이 잘 됐는지만 확인한다: 몇 분 뒤 `job <id>`로 출력에 오류가 없는지 본다.
+  학습이 끝날 때까지 기다리지 않는다 (에이전트의 대기에는 시간 제한이 있다). 결과는 나중에 `job <id>`나 `runs`로 본다.
+- 버전을 만들었다면 학습을 시작할 때 `update <버전> --status running`, 끝나고 결과를 보면 아래처럼 갱신한다.
+
 ## 실험 결과가 나왔을 때
 
 같은 버전을 갱신한다. 새 버전을 만들지 않는다.
@@ -63,5 +84,6 @@ python .rnote/rnote.py update v003 --status failed \
 
 ## 하지 말 것
 
-- `.rnote/versions/*.json`, `.rnote/runs/*.json`을 지우거나 과거 버전을 덮어쓰지 않는다.
+- 학습을 `nohup`, `&`, 백그라운드 명령으로 직접 띄우지 않는다. `rnote.py run`을 써야 기록되고 화면에서 멈출 수 있다.
+- `.rnote/versions/*.json`, `.rnote/runs/*.json`, `.rnote/jobs/`를 지우거나 과거 버전을 덮어쓰지 않는다.
 - 버그 수정·리팩터링처럼 실험 의도가 없는 작은 변경은 새 버전 대신 최신 버전에 `update --change ...`로 덧붙인다.

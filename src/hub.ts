@@ -167,6 +167,41 @@ export type Listener = {
   /** Idea statuses already handed to the agent (id → status), so none is handed over twice. */
   ideas: Record<string, string>
 }
+/**
+ * A long command (training) started with `rnote.py run`: its detached runner keeps this summary
+ * current (the full record is .rnote/jobs/<id>.json). The note writes only `stop`.
+ */
+export const JOB_STATUSES = ['starting', 'running', 'finished', 'failed', 'stopped', 'lost'] as const
+export type JobStatus = (typeof JOB_STATUSES)[number]
+export const JOB_ID_RE = /^j-\d{8}-\d{6}-[0-9a-f]{4,8}$/
+export type Job = {
+  id: string
+  status: JobStatus
+  version?: string
+  title?: string
+  author?: string
+  gpu?: string
+  command: string
+  createdAt?: string
+  startedAt?: string
+  endedAt?: string
+  /** The runner writes at least every few minutes while it runs. */
+  heartbeatAt?: string
+  exitCode?: number
+  note?: string
+  /** The latest metrics of its rnote.log run (final ones win). */
+  metrics?: Record<string, number | string>
+  runs?: string[]
+  /** The last lines of its output. */
+  tail?: string
+  /** Set by the note: please stop (the runner checks the file). */
+  stop?: string
+  /** When the runner took the stop. */
+  stoppedAt?: string
+}
+/** A running job's runner writes the file at least this often; much longer means it may be gone. */
+export const JOB_SILENT_MS = 15 * 60 * 1000
+
 export type HelperInfo = {
   protocol: number
   version: string
@@ -193,6 +228,8 @@ export type Hub = {
   skills: Partial<Record<SkillStage, Skill>>
   /** The conversation's agent waiting for the next message; only chat_wait.py writes it. */
   listener: Listener | null
+  /** Runs started with `rnote.py run`, oldest first; their runner writes them. */
+  jobs: Job[]
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -325,6 +362,37 @@ function normListener(v: unknown): Listener | null {
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
+const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
+
+function normJob(v: unknown): Job | null {
+  const o = obj(v)
+  const id = str(o.id)
+  if (!JOB_ID_RE.test(id)) return null
+  const status = JOB_STATUSES.includes(o.status as JobStatus) ? (o.status as JobStatus) : 'lost'
+  const job: Job = { id, status, command: str(o.command).slice(0, 300) }
+  for (const k of JOB_TEXT) {
+    const t = str(o[k]).slice(0, k === 'tail' ? 4000 : 300)
+    if (t) job[k] = t
+  }
+  if (typeof o.exitCode === 'number' && Number.isFinite(o.exitCode)) job.exitCode = o.exitCode
+  const metrics: Record<string, number | string> = {}
+  for (const [k, m] of Object.entries(obj(o.metrics)).slice(0, 12)) {
+    if (typeof m === 'number' && Number.isFinite(m)) metrics[k.slice(0, 40)] = m
+    else if (typeof m === 'string') metrics[k.slice(0, 40)] = m.slice(0, 40)
+  }
+  if (Object.keys(metrics).length) job.metrics = metrics
+  const runs = (Array.isArray(o.runs) ? o.runs : []).map(str).filter(Boolean).slice(-5)
+  if (runs.length) job.runs = runs
+  return job
+}
+
+/** Started or running, but its runner hasn't written in a long while (the server may be down). */
+export function jobSilent(job: Job, now = Date.now()): boolean {
+  if (job.status !== 'running' && job.status !== 'starting') return false
+  const at = Date.parse(job.heartbeatAt ?? job.startedAt ?? job.createdAt ?? '')
+  return !Number.isFinite(at) || now - at > JOB_SILENT_MS
+}
+
 /** The agent waiting in this conversation, if it is still there. */
 export function liveListener(hub: Hub, agent: string, now = Date.now()): Listener | null {
   const l = hub.listener
@@ -356,6 +424,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     helper: null,
     skills: {},
     listener: null,
+    jobs: [],
     extra: {}
   }
 }
@@ -390,7 +459,8 @@ export function normalizeHub(input: unknown): Hub {
   hub.helper = normHelper(o.helper)
   hub.skills = normSkills(o.skills)
   hub.listener = normListener(o.listener)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener'].includes(k)) hub.extra[k] = v
+  hub.jobs = uniqueIds((Array.isArray(o.jobs) ? o.jobs : []).map(normJob).filter((x): x is Job => !!x)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -409,6 +479,7 @@ export function encodeHub(hub: Hub): string {
   const tail: Record<string, unknown> = {}
   const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
   if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
+  if (hub.jobs.length) tail.jobs = hub.jobs
   if (hub.requests.length) tail.requests = hub.requests
   if (hub.listener) {
     const { ideas, ...listener } = hub.listener
@@ -535,6 +606,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     helper: pick(base.helper, outside.helper, mine.helper),
     skills: pickObj(base.skills, outside.skills, mine.skills) as Hub['skills'],
     listener: pick(base.listener, outside.listener, mine.listener),
+    jobs: mergeList(base.jobs, outside.jobs, mine.jobs).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

@@ -272,6 +272,41 @@ export async function setup(root: string, opts: { agentFiles: boolean; lang?: La
   }
 }
 
+const isKo = (text: string) => /[\uac00-\ud7a3]/.test(text)
+
+/**
+ * In a project already set up: brings .rnote/rnote.py, the agent guide and the marked rules block
+ * in CLAUDE.md / AGENTS.md up to this plugin's (each in the language it was written in). The
+ * server helper runs it, since a PC using the server can't press the panel's update button.
+ * Returns the files rewritten.
+ */
+export async function refreshTools(root: string): Promise<string[]> {
+  const p = paths(root)
+  const done: string[] = []
+  const rewrite = async (file: string, next: (current: string) => string): Promise<void> => {
+    let current: string
+    try {
+      current = await fs.readFile(file, 'utf8')
+    } catch {
+      return
+    }
+    const text = next(current)
+    if (text === current) return
+    await writeAtomic(file, text)
+    done.push(file)
+  }
+  await rewrite(p.helper, () => rnotePy)
+  await rewrite(p.guide, (cur) => TEMPLATES[isKo(cur) ? 'ko' : 'en'].guide)
+  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+    await rewrite(join(root, name), (cur) => {
+      const start = cur.indexOf(RULES_START)
+      const end = cur.indexOf(RULES_END)
+      return start !== -1 && end > start ? withRules(cur, isKo(cur.slice(start, end)) ? 'ko' : 'en') : cur
+    })
+  }
+  return done
+}
+
 function nowIso(): string {
   const d = new Date()
   const off = -d.getTimezoneOffset()

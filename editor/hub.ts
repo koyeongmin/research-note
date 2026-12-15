@@ -14,6 +14,7 @@ import {
   flowStages,
   IDEA_STATUSES,
   isPristine,
+  jobSilent,
   LEGACY_FIELDS,
   legacyFields,
   ideaPending,
@@ -27,7 +28,9 @@ import {
   type FlowStatus,
   type Hub,
   type Idea,
-  type IdeaStatus
+  type IdeaStatus,
+  type Job,
+  type JobStatus
 } from '../src/hub'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
@@ -77,6 +80,10 @@ const ui = {
   selEdge: null as null | { from: string; to: string },
   /** A node waiting for "really delete?". */
   nodeConfirm: '',
+  /** A job waiting for "really stop?". */
+  jobConfirm: '',
+  /** Jobs whose last output lines are shown. */
+  openJobs: new Set<string>(),
   /** The kind the "+ Node" button adds. */
   newKind: '',
   /** The graph's scale, and whether it fills the whole window. */
@@ -1425,12 +1432,116 @@ function experimentStage(): HTMLElement {
         ? h('div', { class: 'setup' }, h('p', null, t('h.exp.setupDesc')), aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' }))
         : null
     ),
+    jobsSection(),
     h(
       'section',
       { class: 'sec' },
       h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.adopted')))),
       adopted.length ? h('ul', { class: 'adoptedlist' }, adopted.map((i) => h('li', null, i.text))) : h('p', { class: 'muted empty' }, t('h.exp.adoptedNone'))
     )
+  )
+}
+
+// ------------------------------------------------------------------ jobs
+
+const JOB_BADGE: Record<JobStatus, string> = { starting: 'run', running: 'run', finished: 'ok', failed: 'bad', stopped: 'hold', lost: 'bad' }
+
+function stopJob(id: string): void {
+  update((d) => {
+    const j = d.jobs.find((x) => x.id === id)
+    if (j && !j.stop) j.stop = new Date().toISOString()
+  })
+  ui.jobConfirm = ''
+  render()
+}
+
+function duration(ms: number): string {
+  const m = Math.max(0, Math.round(ms / 60000))
+  if (m < 60) return t('h.job.min', { m })
+  const hr = Math.floor(m / 60)
+  return hr < 48 ? t('h.job.hr', { h: hr, m: m % 60 }) : t('h.job.day', { d: Math.floor(hr / 24), h: hr % 24 })
+}
+
+function when(iso: string | undefined): string {
+  const at = Date.parse(iso ?? '')
+  if (!Number.isFinite(at)) return ''
+  const d = new Date(at)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function metricText(v: number | string): string {
+  if (typeof v !== 'number') return v
+  return Number.isInteger(v) ? String(v) : Math.abs(v) >= 1000 || Math.abs(v) < 0.001 ? v.toExponential(2) : String(Number(v.toPrecision(4)))
+}
+
+function jobRow(j: Job): HTMLElement {
+  const live = j.status === 'running' || j.status === 'starting'
+  const silent = jobSilent(j)
+  const start = Date.parse(j.startedAt ?? j.createdAt ?? '')
+  const end = live ? Date.now() : Date.parse(j.endedAt ?? '')
+  const took = Number.isFinite(start) && Number.isFinite(end) ? duration(end - start) : ''
+  const open = ui.openJobs.has(j.id)
+  const status = h('span', { class: `badge job ${silent ? 'bad' : JOB_BADGE[j.status]}` }, silent ? t('h.job.silent') : t(`h.job.s.${j.status}` as MessageKey))
+  let stop: Child = null
+  if (live && j.stop) stop = h('span', { class: 'muted small' }, t('h.job.stopping'))
+  else if (live && ui.jobConfirm === j.id)
+    stop = h(
+      'span',
+      { class: 'confirm', role: 'alert' },
+      h('span', null, t('h.job.stopAsk')),
+      button(t('h.job.stopYes'), () => stopJob(j.id), 'btn small danger', { disabled: !editable() }),
+      button(t('h.reset.no'), () => { ui.jobConfirm = ''; render() }, 'btn small ghost')
+    )
+  else if (live) stop = button(t('h.job.stop'), () => { ui.jobConfirm = j.id; render() }, 'btn small ghost reset', { disabled: !editable(), title: t('h.job.stopTip') })
+  const metrics = Object.entries(j.metrics ?? {})
+  return h(
+    'li',
+    { class: `job ${j.status}` },
+    h(
+      'div',
+      { class: 'jobhead' },
+      status,
+      j.version ? h('span', { class: 'mono' }, j.version) : null,
+      h('strong', null, j.title || j.command),
+      h('span', { class: 'spacer' }),
+      stop
+    ),
+    j.title ? h('div', { class: 'mono jobcmd' }, j.command) : null,
+    h(
+      'div',
+      { class: 'muted small jobmeta' },
+      [
+        when(j.startedAt ?? j.createdAt) ? t('h.job.started', { at: when(j.startedAt ?? j.createdAt) }) : '',
+        took ? (live ? t('h.job.for', { d: took }) : t('h.job.took', { d: took })) : '',
+        j.exitCode !== undefined && j.exitCode !== 0 && !live ? t('h.job.exit', { code: j.exitCode }) : '',
+        j.gpu ? `GPU ${j.gpu}` : '',
+        j.author ?? '',
+        j.id
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    ),
+    metrics.length ? h('div', { class: 'jobmetrics' }, metrics.map(([k, v]) => h('span', { class: 'chip static' }, `${k} ${metricText(v)}`))) : null,
+    j.note ? h('p', { class: 'muted small' }, j.note) : null,
+    j.tail
+      ? h(
+          'div',
+          null,
+          button(open ? t('h.job.hideOut') : t('h.job.showOut'), () => { open ? ui.openJobs.delete(j.id) : ui.openJobs.add(j.id); render() }, 'btn small ghost'),
+          open ? h('pre', { class: 'jobtail' }, j.tail) : null
+        )
+      : null
+  )
+}
+
+function jobsSection(): HTMLElement {
+  const jobs = [...hub.jobs].reverse()
+  return h(
+    'section',
+    { class: 'sec' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.job.title')), h('p', { class: 'muted' }, t('h.job.desc')))),
+    jobs.length ? h('ul', { class: 'jobs' }, jobs.map(jobRow)) : h('p', { class: 'muted empty' }, t('h.job.none'), ' ', h('code', null, 'python .rnote/rnote.py run -- python train.py'))
   )
 }
 

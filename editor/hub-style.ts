@@ -170,6 +170,22 @@ textarea:disabled, input:disabled { opacity: .7; }
 .empty { padding: 6px 0; }
 .setup { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .vlist, .adoptedlist { margin: 6px 0 0; padding-left: 18px; }
+.jobs { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.jobs li.job { border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); }
+.jobs li.job.running, .jobs li.job.starting { border-left-color: #3b82f6; }
+.jobs li.job.finished { border-left-color: var(--ok); }
+.jobs li.job.failed, .jobs li.job.lost { border-left-color: var(--err); }
+.jobs li.job.stopped { border-left-color: var(--hold); }
+.jobhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jobhead .spacer { flex: 1; }
+.jobcmd, .jobtail { font-variant-ligatures: none; }
+.jobcmd { margin-top: 3px; color: var(--muted-fg); word-break: break-all; }
+.jobmeta { margin-top: 3px; }
+.jobmetrics { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+.jobtail { margin: 6px 0 0; max-height: 260px; overflow: auto; padding: 8px; border-radius: 6px; background: var(--muted); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
+.badge.job.run { background: color-mix(in srgb, #3b82f6 14%, var(--card)); color: #3b82f6; }
+.badge.job.bad { background: var(--err-bg); color: var(--err); }
+.badge.job.hold { background: var(--hold-bg); color: var(--hold); }
 .vlist li, .adoptedlist li { margin: 2px 0; }
 .soon { text-align: center; padding: 40px 20px; }
 .soon h2 { font-size: 15px; margin: 0 0 6px; }

@@ -234,6 +234,31 @@ language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is 
 Records are plain JSON in `.rnote/versions/v001.json` and `.rnote/runs/<id>.json`, so they can live in git with your code.
 `dashboard.rnote` is rebuilt from them and is ignored through `.rnote/.gitignore`.
 
+## Long training runs (Runs)
+
+So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's
+waits are time-limited (Claude Code's background commands stop after two hours); the runner is a process of its own, so
+training carries on after the agent or the terminal ends.
+
+```bash
+python .rnote/rnote.py run --version v003 --title "SE block, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py jobs            # runs and their status
+python .rnote/rnote.py job <id>        # details and the last output
+python .rnote/rnote.py stop <id>       # asks it to exit, killed after 30 seconds
+python .rnote/rnote.py wait <id> --minutes 3   # a short wait (0 finished, 1 failed or stopped, 3 still running)
+```
+
+- Each run leaves `.rnote/jobs/<id>.json` (command, start and end times, exit code, status: running, finished, failed,
+  stopped or lost) and its output in `.rnote/jobs/<id>.log` (logs are kept out of git). The training code's
+  `rnote.log(...)` records are linked to the run, and with `--version` to that version.
+- **Runs** in Research Note's **Experiments** tab shows status, time taken, latest metrics and the last output, and a
+  **Stop** button for a run in progress. Training on the server shows, and can be stopped, from the PC too.
+- A run whose runner is gone (a server reboot, say) shows as "Lost"; one not heard from in a while as "Not responding".
+- The agent guide and rules say to start training with `rnote.py run` and not to wait for it to finish. In projects
+  already set up, the server helper brings `rnote.py`, the guide and the rules section up to date (for a project on
+  this computer, the panel's **Update** button).
+
 ## Demo
 
 ```bash

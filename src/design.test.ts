@@ -5,6 +5,7 @@ import { designProgress, designSkill, emptyHub, encodeHub, flowStages, ideaPendi
 import { buildPrompt, lastMine, waitCommand } from './prompts'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import { builtinSkill, parseSkill, readFrontMatter, skillFromFiles } from './skills'
+import { BUILTIN_TASKS, DEFAULT_TASKS, defaultTaskFile, skillTasks } from './skill-tasks'
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const msg = (id: string, role: string, text: string): ChatMessage => ({ id, role, text, createdAt: '' })
@@ -288,11 +289,73 @@ test('design fields from the earlier layout are asked about, never folded in una
   assert.ok(!buildPrompt({ kind: 'chat' }, empty, 'claude', 'en').includes('earlier layout'))
 })
 
-test('the polish request is a button request with its own text in both languages', () => {
-  const hub = normalizeHub({ design: { chat: [{ id: 'm-1', role: 'me', text: '[Polish request] ...', task: 'tidy' }] } })
+test('the polish request is a button request in both languages', () => {
+  const hub = normalizeHub({ design: { chat: [{ id: 'm-1', role: 'me', text: '[Polish] ...', task: 'tidy' }, { id: 'm-2', role: 'me', text: 'x', task: 'my-check' }, { id: 'm-3', role: 'me', text: 'x', task: 'Bad Id' }] } })
   assert.equal(hub.design.chat[0].task, 'tidy')
+  assert.equal(hub.design.chat[1].task, 'my-check')
+  assert.equal(hub.design.chat[2].task, undefined)
+  for (const lang of ['ko', 'en'] as const) {
+    const tidy = skillTasks(builtinSkill('design', lang)!, lang).find((x) => x.id === 'tidy')!
+    assert.equal(tidy.mode, 'chat')
+    assert.ok(tidy.body.includes('open'))
+  }
   const ko = read('src/i18n-hub.ts')
-  for (const key of ['h.task.tidy', 'h.task.tidy.button', 'h.task.tidy.tip', 'h.task.tidy.msg', 'h.reset.legacy', 'h.reset.confirmLegacy', 'h.reset.doneLegacy']) {
+  for (const key of ['h.reset.legacy', 'h.reset.confirmLegacy', 'h.reset.doneLegacy', 'h.skill.tasks']) {
     assert.equal(ko.split(`'${key}':`).length - 1, 2, key)
   }
+})
+
+test('the shipped tasks/ files of the built-in skill are its default buttons', () => {
+  for (const id of BUILTIN_TASKS) {
+    assert.equal(read(`skills/data-flow/tasks/${id}.md`), defaultTaskFile(id, 'en'))
+    assert.equal(read(`skills/data-flow/tasks/${id}.ko.md`), defaultTaskFile(id, 'ko'))
+  }
+  // the files as a skill carries them change nothing
+  const files = BUILTIN_TASKS.flatMap((id) => [{ path: `tasks/${id}.md`, text: defaultTaskFile(id, 'en') }, { path: `tasks/${id}.ko.md`, text: defaultTaskFile(id, 'ko') }])
+  for (const lang of ['ko', 'en'] as const) {
+    const sk = skillFromFiles([{ path: 'SKILL.md', text: DATA_FLOW_EN }, ...files])
+    const list = skillTasks(sk, lang)
+    assert.deepEqual(list.map((x) => x.id), [...BUILTIN_TASKS])
+    assert.ok(list.every((x) => x.origin === 'builtin' && !x.hidden))
+    assert.deepEqual(list.map((x) => x.body), BUILTIN_TASKS.map((id) => DEFAULT_TASKS[lang][id].body))
+  }
+})
+
+test('a skill changes, hides and adds AI buttons with its tasks/ files', () => {
+  const sk = skillFromFiles([
+    { path: 'my/SKILL.md', text: '---\nname: mine\n---\nTalk.' },
+    { path: 'my/tasks/tidy.md', text: '---\ntitle: Clean up\n---\nFix typos only.' },
+    { path: 'my/tasks/tidy.ko.md', text: '---\ntitle: 오타만\n---\n오타만 고쳐 줘.' },
+    { path: 'my/tasks/meeting.md', text: '---\nhidden: true\n---\n' },
+    { path: 'my/tasks/title.md', text: '---\ntitle: Name it\nmode: chat\n---\nOne title only, for {agent}.' },
+    { path: 'my/tasks/stats.md', text: '---\ntitle: Stats check\ntip: seeds and tests\nmode: agent\nwhere: ideas\n---\nCheck the statistics.' },
+    { path: 'my/tasks/ask-me.md', text: '---\ntitle: Ask me\n---\nAsk me one question.' },
+    { path: 'my/tasks/README.md', text: 'how to write buttons' },
+    { path: 'my/tasks/Bad_Name.md', text: 'x' },
+    { path: 'my/tasks/empty.md', text: '---\ntitle: Nothing\n---\n' }
+  ])
+  const en = skillTasks(sk, 'en')
+  const by = (id: string) => en.find((x) => x.id === id)
+  assert.equal(by('tidy')!.title, 'Clean up')
+  assert.equal(by('tidy')!.origin, 'changed')
+  assert.equal(skillTasks(sk, 'ko').find((x) => x.id === 'tidy')!.body, '오타만 고쳐 줘.')
+  assert.ok(by('meeting')!.hidden)
+  assert.equal(by('meeting')!.body, DEFAULT_TASKS.en.meeting.body)
+  // a built-in button keeps how it runs
+  assert.equal(by('title')!.mode, 'agent')
+  assert.deepEqual([by('stats')!.mode, by('stats')!.where, by('stats')!.origin, by('stats')!.tip], ['agent', 'ideas', 'added', 'seeds and tests'])
+  assert.deepEqual([by('ask-me')!.mode, by('ask-me')!.where], ['chat', 'summary'])
+  for (const id of ['readme', 'README', 'Bad_Name', 'empty']) assert.equal(by(id), undefined)
+  // button files are not handed to the agent as reading
+  const hub = normalizeHub({ skills: { design: sk } })
+  const chat = buildPrompt({ kind: 'chat' }, hub, 'claude', 'en')
+  assert.ok(!chat.includes('tasks/tidy.md'))
+  // an agent button: the skill's request, then the format the note needs, always
+  const title = buildPrompt({ kind: 'title' }, hub, 'claude', 'en')
+  assert.ok(title.includes('One title only, for Claude.'))
+  assert.ok(title.includes('"titleCandidates"'))
+  const stats = buildPrompt({ kind: 'task', id: 'stats' }, hub, 'codex', 'ko')
+  assert.ok(stats.includes('Check the statistics.'))
+  assert.ok(stats.includes('design.flow의 단계 형식'))
+  assert.ok(stats.includes('먼저 확인') || !hub.createdAt)
 })

@@ -1,0 +1,209 @@
+// The AI buttons of the design stage and the requests they send, which a skill can change.
+//
+// Each button is a task: a title (the button), a tip (its tooltip) and a body (the request). A
+// "chat" task goes to the conversation's agent as a message; an "agent" task starts an agent of its
+// own. The built-in tasks below are the defaults; a skill bundle (zip) changes them with files in
+// its tasks/ folder, one Markdown file per button:
+//
+//   tasks/tidy.md          (or tidy.ko.md / tidy.en.md for one language)
+//   ---
+//   title: Polish the design
+//   tip: What the button does, shown on hover
+//   mode: chat | agent      (new buttons only; built-in buttons keep theirs)
+//   where: summary | ideas | refs   (new buttons only: where the button sits)
+//   hidden: true            (hides the button)
+//   ---
+//   The request itself. {agent} becomes the agent's name.
+//
+// A file named like a built-in task (organize, fill, tidy, title, meeting, references) replaces
+// that button's text; any other name adds a button. What makes the note work (the conversation's
+// wait, the file format, the note check) is not part of a task: prompts.ts always adds it.
+
+import type { Lang } from './i18n'
+import { readFrontMatter, type Skill, type SkillFile } from './skills'
+
+export const BUILTIN_TASKS = ['organize', 'fill', 'tidy', 'title', 'meeting', 'references'] as const
+export type BuiltinTask = (typeof BUILTIN_TASKS)[number]
+export type TaskMode = 'chat' | 'agent'
+export const TASK_PLACES = ['summary', 'ideas', 'refs'] as const
+export type TaskPlace = (typeof TASK_PLACES)[number]
+
+export type SkillTask = {
+  id: string
+  title: string
+  tip: string
+  body: string
+  mode: TaskMode
+  /** Where a skill's own button sits; built-in buttons keep their places. */
+  where: TaskPlace
+  /** builtin: the default; changed: a skill rewrote it; added: a skill's own button. */
+  origin: 'builtin' | 'changed' | 'added'
+  hidden: boolean
+}
+
+/** A task id: what a file under tasks/ may be called (and what a chat message records). */
+export const TASK_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
+export const TASKS_ADDED_MAX = 12
+export const TASK_BODY_MAX = 8000
+const TITLE_MAX = 40
+const TIP_MAX = 300
+
+const BUILTIN_MODE: Record<BuiltinTask, TaskMode> = { organize: 'chat', fill: 'chat', tidy: 'chat', title: 'agent', meeting: 'agent', references: 'agent' }
+
+type TaskText = { title: string; tip: string; body: string }
+
+/** The built-in buttons' text, which skills/data-flow/tasks/ ships as files (a test keeps them equal). */
+export const DEFAULT_TASKS: Record<Lang, Record<BuiltinTask, TaskText>> = {
+  ko: {
+    organize: {
+      title: `대화로 다시 정리`,
+      tip: `{agent}가 지금까지의 대화를 다시 읽고 설계 정리를 고쳐요. 채택한 아이디어는 넣고 나머지는 빼요.`,
+      body: `지금까지의 대화를 처음부터 다시 읽고 설계 정리(design.flow)를 다시 맞춰 줘. 채택한 아이디어는 해당 단계에 넣고, 채택하지 않은 아이디어로 들어간 내용은 빼 줘. 아이디어 카드의 세부 내용(detail)과 구현 방법(how), 관련 단계(stage)가 비어 있으면 대화를 바탕으로 채워 줘. 대화에서 정해지지 않은 것을 지어내지는 말고, 대화창에는 무엇을 바꿨는지만 짧게 알려 줘.`
+    },
+    fill: {
+      title: `빈 설계 채우기`,
+      tip: `{agent}가 지금까지의 대화와 채택한 아이디어를 바탕으로 비어 있는 단계를 제안으로 채워요. 제안은 "논의 중"으로 표시돼요.`,
+      body: `지금까지의 대화와 채택한 아이디어를 바탕으로 설계 정리(design.flow)에서 비어 있는 단계와 칸(summary, points, output, open)을 모두 채워 줘. 대화에서 정해지지 않은 내용은 지금 연구 맥락과 스킬에 맞는 구체적인 제안으로 채우고, 그런 단계는 status를 "discussing"으로 두고 summary 앞에 "[제안]"을 붙이고, 확인이 필요한 점은 open에 남겨 줘. 이미 "decided"인 단계와 사람이 쓴 내용은 바꾸지 마. 단계마다 다음 단계로 넘기는 데이터(output)가 앞뒤로 맞는지도 확인해 줘. 대화창에는 무엇을 채웠는지 짧게 알려 주고, 가장 먼저 정해야 할 질문 하나를 물어봐 줘.`
+    },
+    tidy: {
+      title: `설계 다듬기`,
+      tip: `{agent}가 설계 정리에 지금 적힌 내용을 기준으로 오타·맞춤법·표기를 고치고, 서로 맞지 않는 내용을 찾아 맞추거나 열린 질문으로 남겨요. 내용은 바꾸지 않아요.`,
+      body: `설계 정리(design.flow)에 지금 적힌 내용을 최종본으로 보고 한번 갈무리해 줘. 기준은 대화가 아니라 지금 적힌 내용이고, 사람이 직접 고친 부분이 우선이야. (1) 맞춤법·오타·띄어쓰기를 고치고, 용어와 표기(단위, 숫자, 하이퍼파라미터·변수 이름, 영어/한국어 표기)를 하나로 통일해 줘. (2) 한 단계 안이나 단계 사이에서 서로 맞지 않는 내용을 찾아 줘. 예를 들어 같은 설정이 두 곳에서 다른 값이거나, 앞 단계의 output과 다음 단계가 받는 입력이 다른 경우야. 어느 쪽이 맞는지 적힌 내용으로 분명하면 맞추고, 분명하지 않으면 고치지 말고 해당 단계의 open에 질문으로 남겨 줘. (3) 중복된 줄은 합치고, summary는 points와 맞게 한두 문장으로 다듬어 줘. 결정한 내용의 의미는 바꾸지 말고 새 내용을 지어내지 마. status도 바꾸지 마. 채택한 아이디어 카드의 제목·detail·how도 같은 기준으로 오타와 표기만 고쳐 줘. 대화창에는 고친 것을 종류별로 짧게 알려 주고, 상충되어 open에 남긴 점은 목록으로 보여 줘.`
+    },
+    title: {
+      title: `AI로 제목 제안`,
+      tip: `{agent}가 연구노트 내용을 바탕으로 제목 후보를 3~5개 만들어요. 제목은 직접 골라요.`,
+      body: `연구노트 내용(가제, 대화, 정리된 설계, 채택한 아이디어)을 바탕으로 연구·논문 제목 후보 3~5개를 만들어 주세요. 짧고 구체적으로, 서로 다른 스타일(설명형, 질문형, 방법 강조형 등)로 써 주세요.`
+    },
+    meeting: {
+      title: `{agent}에게 의견 받기`,
+      tip: `{agent}가 아이디어마다 장단점과 보완점을 달고, 비어 있는 세부 내용을 채우고, 빠진 관점의 새 아이디어를 더해요.`,
+      body: `아이디어 회의 참가자로서 의견을 주세요. 대화와 정리된 설계, 지금까지의 아이디어를 검토해서, (1) 각 아이디어에 장단점·보완점 의견을 남기고, (2) detail(무엇·왜)이나 how(구현 방법)가 비어 있는 아이디어는 채우고, (3) 빠진 관점의 새 아이디어 2~4개를 추가해 주세요.`
+    },
+    references: {
+      title: `{agent}로 관련 연구 찾기`,
+      tip: `{agent}가 이 연구와 관련된 선행 연구·자료를 찾아 참고자료에 더해요.`,
+      body: `이 연구와 관련된 선행 연구·자료를 3~6개 찾아 주세요. 실제로 존재한다고 확신하는 것만 적고, 웹 검색을 쓸 수 있으면 확인해 주세요. design.background가 비어 있으면 관련 연구 흐름을 3~5줄로 요약해도 좋아요.`
+    }
+  },
+  en: {
+    organize: {
+      title: `Re-summarise from the conversation`,
+      tip: `{agent} reads the conversation again and brings the design summary up to date: adopted ideas in, the rest out.`,
+      body: `Read the conversation from the start again and bring the design summary (design.flow) up to date. Put adopted ideas into their steps and take out what ideas that are not adopted put in. Where an idea card lacks its detail, how or stage, fill them in from the conversation. Do not invent what the conversation did not settle; in the chat, just say briefly what you changed.`
+    },
+    fill: {
+      title: `Fill the empty design`,
+      tip: `{agent} fills the empty steps with proposals from the conversation and adopted ideas, marked "discussing".`,
+      body: `From the conversation so far and the adopted ideas, fill every empty step and field of the design summary (design.flow: summary, points, output, open). Where the conversation settled nothing, propose something concrete that fits this research and the skill; set such steps to "discussing", start their summary with "[Proposal]" and put what needs confirming in open. Leave "decided" steps and anything a person wrote alone. Check that each step's output matches what the next step takes in. In the chat, say briefly what you filled and ask the one question to settle first.`
+    },
+    tidy: {
+      title: `Polish the design`,
+      tip: `{agent} goes over the design summary as it is written now: fixes typos, spelling and notation, and finds what contradicts itself, making it agree or leaving it as an open question. The content stays the same.`,
+      body: `Take the design summary (design.flow) as it is written now as the final version and tidy it up once. What is written now is the reference, not the conversation, and what a person edited by hand comes first. (1) Fix spelling, typos and spacing, and make terms and notation consistent (units, numbers, hyperparameter and variable names, how names are written). (2) Find what does not agree, within a step or between steps: the same setting with two different values, or a step's output that differs from what the next step takes in. Where what is written makes clear which side is right, make them agree; where it does not, change nothing and put the question in that step's open. (3) Merge duplicate lines and tighten each summary to a sentence or two that matches its points. Do not change what a decision means and do not invent anything; leave status alone. Fix only typos and notation in the adopted idea cards' title, detail and how in the same way. In the chat, say briefly what you fixed by kind, and list the contradictions you left in open.`
+    },
+    title: {
+      title: `Suggest titles with AI`,
+      tip: `{agent} writes 3–5 title ideas from the research note; you pick the title.`,
+      body: `From the research note (working title, conversation, design summary, adopted ideas), write 3–5 title ideas for the research or paper. Keep them short and specific, in different styles (descriptive, question, method-first…).`
+    },
+    meeting: {
+      title: `Ask {agent} for opinions`,
+      tip: `{agent} notes pros, cons and improvements on each idea, fills in missing details and adds ideas from angles that are missing.`,
+      body: `Join the idea meeting. Review the conversation, the design summary and the ideas so far, then (1) give your view on each idea with pros, cons and improvements, (2) fill in detail (what and why) or how (how to build it) where an idea lacks them, and (3) add 2–4 new ideas from angles that are missing.`
+    },
+    references: {
+      title: `Find related work with {agent}`,
+      tip: `{agent} finds prior work and resources related to this research and adds them to the references.`,
+      body: `Find 3–6 prior works or resources related to this research. Only list ones you are confident exist; verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.`
+    }
+  }}
+
+const isBuiltin = (id: string): id is BuiltinTask => (BUILTIN_TASKS as readonly string[]).includes(id)
+const yes = (v: string | undefined) => /^(true|yes|1)$/i.test((v ?? '').trim())
+
+/** A task file of a skill: tasks/<id>.md, tasks/<id>.ko.md or tasks/<id>.en.md (lowercase names only). */
+function taskFile(path: string): { id: string; lang: Lang | '' } | null {
+  const m = /^tasks\/([a-z0-9][a-z0-9-]{0,31})(?:\.(ko|en))?\.md$/.exec(path)
+  return m ? { id: m[1], lang: (m[2] as Lang | undefined) ?? '' } : null
+}
+
+/** Whether a skill file is one of its buttons (those are not handed to the agent as reading). */
+export const isTaskFile = (path: string): boolean => taskFile(path) !== null
+
+/** The skill's file for each task id, in the language asked for when it has one. */
+function filesByTask(files: SkillFile[], lang: Lang): Map<string, SkillFile> {
+  const rank = (l: Lang | '') => (l === lang ? 0 : l === '' ? 1 : 2)
+  const best = new Map<string, { file: SkillFile; rank: number }>()
+  for (const f of files) {
+    const tf = taskFile(f.path)
+    if (!tf) continue
+    const r = rank(tf.lang)
+    const was = best.get(tf.id)
+    if (!was || r < was.rank) best.set(tf.id, { file: f, rank: r })
+  }
+  return new Map([...best].map(([id, v]) => [id, v.file]))
+}
+
+/** A one-line field (title, tip): whitespace folded, cut to its limit. */
+const clip = (s: string, max: number) => s.trim().replace(/\s+/g, ' ').slice(0, max)
+
+/**
+ * The buttons a skill gives, in the language asked for: the built-in ones (as the skill changed
+ * them) first, then the skill's own. Anything a file gets wrong is left out, never an error.
+ */
+export function skillTasks(skill: Skill, lang: Lang): SkillTask[] {
+  const files = filesByTask(skill.files, lang)
+  const out: SkillTask[] = []
+  for (const id of BUILTIN_TASKS) {
+    const base = DEFAULT_TASKS[lang][id]
+    const f = files.get(id)
+    const task: SkillTask = { id, ...base, mode: BUILTIN_MODE[id], where: 'summary', origin: 'builtin', hidden: false }
+    if (f) {
+      const fm = readFrontMatter(f.text)
+      const title = clip(fm.meta.title ?? '', TITLE_MAX)
+      const tip = clip(fm.meta.tip ?? '', TIP_MAX)
+      const body = fm.body.slice(0, TASK_BODY_MAX).trim()
+      if (title) task.title = title
+      if (tip) task.tip = tip
+      if (body) task.body = body
+      task.hidden = yes(fm.meta.hidden)
+      if (task.hidden || task.title !== base.title || task.tip !== base.tip || task.body !== base.body) task.origin = 'changed'
+    }
+    out.push(task)
+  }
+  for (const [id, f] of files) {
+    if (isBuiltin(id) || out.length - BUILTIN_TASKS.length >= TASKS_ADDED_MAX) continue
+    const fm = readFrontMatter(f.text)
+    const body = fm.body.slice(0, TASK_BODY_MAX).trim()
+    if (!body) continue
+    const where = (TASK_PLACES as readonly string[]).includes(fm.meta.where ?? '') ? (fm.meta.where as TaskPlace) : 'summary'
+    out.push({
+      id,
+      title: clip(fm.meta.title ?? '', TITLE_MAX) || id,
+      tip: clip(fm.meta.tip ?? fm.meta.description ?? '', TIP_MAX),
+      body,
+      mode: fm.meta.mode === 'agent' ? 'agent' : 'chat',
+      where,
+      origin: 'added',
+      hidden: yes(fm.meta.hidden)
+    })
+  }
+  return out
+}
+
+/** One task of a skill, or undefined. */
+export function findTask(skill: Skill, lang: Lang, id: string): SkillTask | undefined {
+  return skillTasks(skill, lang).find((t) => t.id === id)
+}
+
+/** Fills {agent} in a task's text. */
+export function fillAgent(text: string, agent: string): string {
+  return text.replace(/\{agent\}/g, agent)
+}
+
+/** A built-in task as the file a skill would carry to change it (the shipped tasks/ files). */
+export function defaultTaskFile(id: BuiltinTask, lang: Lang): string {
+  const d = DEFAULT_TASKS[lang][id]
+  return `---\ntitle: ${d.title}\ntip: ${d.tip}\n---\n${d.body}\n`
+}

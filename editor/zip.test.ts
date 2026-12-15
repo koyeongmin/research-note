@@ -1,7 +1,7 @@
 import { deflateRawSync } from 'node:zlib'
 import { assert, test } from 'orca/testing'
 import { SKILL_TEXT_EXT, skillFromFiles } from '../src/skills'
-import { readZipTexts } from './zip'
+import { readZipTexts, writeZip } from './zip'
 
 /** A zip written the plain way: local headers, then the central directory, then its end record. */
 function makeZip(entries: { path: string; text: string; store?: boolean; encrypted?: boolean }[]): ArrayBuffer {
@@ -67,4 +67,10 @@ test('a skill zip: text files inflated, binaries, encrypted and escaping entries
 
 test('something that is not a zip is refused', async () => {
   await assert.rejects(readZipTexts(new TextEncoder().encode('just text, no zip').buffer as ArrayBuffer, () => true))
+})
+
+test('a written zip reads back, Korean names and text included', async () => {
+  const files = [{ path: 'data-flow/SKILL.md', text: '---\nname: x\n---\n본문' }, { path: 'data-flow/tasks/정리.md', text: '' }, { path: 'a.txt', text: 'abc' }]
+  const back = await readZipTexts(writeZip(files), () => true)
+  assert.deepEqual(back, files)
 })

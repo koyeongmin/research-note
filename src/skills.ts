@@ -16,6 +16,7 @@
 //   ---
 //   Instructions for the AI…
 // Other people's skills (a plain SKILL.md with only name and description) work as they are.
+// A bundle may also carry tasks/*.md: the requests of the AI buttons (see skill-tasks.ts).
 
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import type { Lang } from './i18n'

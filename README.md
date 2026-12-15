@@ -93,8 +93,8 @@ kept in the research note file, so other computers and the server use the same o
 undoes it.
 
 A skill is Markdown with an optional front matter block. List `sections` and the summary uses those steps; without
-them the AI picks steps that fit the skill. See [`skills/data-flow/SKILL.md`](skills/data-flow/SKILL.md), also
-offered by **Download the built-in skill** in the skill panel.
+them the AI picks steps that fit the skill. See [`skills/data-flow/`](skills/data-flow/), also offered as a zip by
+**Download the built-in skill (zip)** in the skill panel.
 
 ```markdown
 ---
@@ -108,6 +108,41 @@ sections:
 ---
 Instructions for the AI (how to talk, how to summarise)…
 ```
+
+#### AI buttons
+
+What each AI button asks for is part of the skill too. A skill zip may carry a `tasks/` folder with one Markdown file
+per button; the skill panel lists the buttons and marks what the skill changed, added or hid.
+
+| File | Button | How it runs |
+|---|---|---|
+| `tasks/organize.md` | Re-summarise from the conversation | sent in the chat |
+| `tasks/fill.md` | Fill the empty design | sent in the chat |
+| `tasks/tidy.md` | Polish the design | sent in the chat |
+| `tasks/title.md` | Suggest titles with AI | runs an agent of its own |
+| `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
+| `tasks/references.md` | Find related work | runs an agent of its own |
+
+```markdown
+---
+title: Stats check
+tip: Shown on hover
+mode: agent        # new buttons only: chat (default) or agent
+where: summary     # new buttons only: summary (default), ideas or refs
+hidden: true       # hides the button
+---
+The request itself. {agent} becomes the agent's name.
+```
+
+- A file named like a built-in button replaces its title, tip and request; it keeps how it runs and where it sits.
+  Any other lowercase name (`a-z`, `0-9`, `-`) adds a button, up to 12.
+- `tidy.ko.md` / `tidy.en.md` are used for that screen language, ahead of `tidy.md`.
+- "Sent in the chat" buttons go to the agent of the conversation as a message; "runs an agent of its own" buttons start
+  an agent with the request.
+- What keeps the note working is not part of a button and always comes along: the conversation's wait, the note file
+  format a result must use (title candidates, idea cards, references), the check that the note belongs to this
+  project, and the idea rules. A skill adds to these and cannot turn them off.
+- The defaults are in [`skills/data-flow/tasks/`](skills/data-flow/tasks/): copy that folder to start your own.
 
 For now only the design stage takes a skill; the experiment, analysis and paper stages will take one the same way as
 they are built.

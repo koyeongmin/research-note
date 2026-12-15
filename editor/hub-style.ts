@@ -184,6 +184,8 @@ textarea:disabled, input:disabled { opacity: .7; }
 .skillpanel { border-color: color-mix(in srgb, var(--ai) 35%, var(--border)); }
 .skillsteps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 10px 0; }
 .chip.static { cursor: default; color: var(--fg); background: var(--bg); }
+.chip.task.changed, .chip.task.added { border-color: var(--ai); }
+.chip.task.off { opacity: 0.55; }
 .dropzone { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 18px; border: 1.5px dashed var(--border); border-radius: 8px; color: var(--muted-fg); background: var(--bg); }
 .dropzone.over { border-color: var(--ai); background: var(--ai-bg); color: var(--ai); }
 .hidden { display: none; }

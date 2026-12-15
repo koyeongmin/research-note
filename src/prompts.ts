@@ -10,6 +10,7 @@
 import { designSkill, encodeHub, flowStages, HUB_FILE, ideaPending, legacyFields, type Hub } from './hub'
 import type { Lang } from './i18n'
 import type { Skill } from './skills'
+import { fillAgent, findTask, isTaskFile } from './skill-tasks'
 
 export type AgentId = 'claude' | 'codex'
 export const AGENTS: AgentId[] = ['claude', 'codex']
@@ -20,9 +21,12 @@ export type Task =
   | { kind: 'chat' }
   /** Rebuild the design summary (design.flow) from the whole conversation. */
   | { kind: 'organize' }
+  /** A button that starts an agent of its own: the built-in title / meeting / references, or a
+   *  skill's own button (`task`). Its request comes from the skill (skill-tasks.ts). */
   | { kind: 'title' }
   | { kind: 'meeting' }
   | { kind: 'references' }
+  | { kind: 'task'; id: string }
   | { kind: 'setupRecording' }
 
 const PATH = `.rnote/${HUB_FILE}`
@@ -60,8 +64,10 @@ function skillBlock(skill: Skill, lang: Lang): string {
   const ko = lang === 'ko'
   let body = skill.body
   if (body.length > SKILL_IN_PROMPT_MAX) body = `${body.slice(0, SKILL_IN_PROMPT_MAX)}\n…(${ko ? `잘렸어요. 전체는 ${PATH}의 skills.design.body에 있어요` : `truncated; the whole skill is in skills.design.body of ${PATH}`})`
-  const files = skill.files.length
-    ? (ko ? `이 스킬에 딸린 파일 ${skill.files.length}개(${skill.files.map((f) => f.path).slice(0, 12).join(', ')})는 ${PATH}의 skills.design.files에 있어요. 스킬이 가리키면 읽어 주세요.` : `This skill comes with ${skill.files.length} files (${skill.files.map((f) => f.path).slice(0, 12).join(', ')}) in skills.design.files of ${PATH}; read them when the skill refers to them.`)
+  // the button files (tasks/) are requests, not reading for the agent
+  const reading = skill.files.filter((f) => !isTaskFile(f.path))
+  const files = reading.length
+    ? (ko ? `이 스킬에 딸린 파일 ${reading.length}개(${reading.map((f) => f.path).slice(0, 12).join(', ')})는 ${PATH}의 skills.design.files에 있어요. 스킬이 가리키면 읽어 주세요.` : `This skill comes with ${reading.length} files (${reading.map((f) => f.path).slice(0, 12).join(', ')}) in skills.design.files of ${PATH}; read them when the skill refers to them.`)
     : ''
   const head = ko ? `--- 스킬: ${skill.title} ---` : `--- Skill: ${skill.title} ---`
   return [head, body, files, ko ? '--- 스킬 끝 ---' : '--- end of skill ---'].filter(Boolean).join('\n')
@@ -210,10 +216,46 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
       ].join('\n')
 }
 
-const TITLE_KO =
-  '연구노트 내용(가제, 대화, 정리된 설계, 채택한 아이디어)을 바탕으로 연구·논문 제목 후보 3~5개를 만들어, 최상위 키 "titleCandidates"에 문자열 배열로 넣어 주세요(기존 후보는 바꿔도 돼요). 짧고 구체적으로, 서로 다른 스타일(설명형, 질문형, 방법 강조형 등)로 써 주세요. "title"은 사람이 고르니 바꾸지 말고, filledBy["titleCandidates"]를 에이전트 이름으로 표시해 주세요.'
-const TITLE_EN =
-  'From the research note (working title, conversation, design summary, adopted ideas), write 3–5 title ideas for the research or paper and put them in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Keep them short and specific, in different styles (descriptive, question, method-first…). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
+/**
+ * What a button's result must look like, after its request (which a skill may rewrite): the file
+ * format is the note's, not the skill's, so it always comes along.
+ */
+function taskFormat(id: string, hub: Hub, agent: AgentId, skill: Skill, lang: Lang): string {
+  const ko = lang === 'ko'
+  const refFormat = `{"id": "r-<${ko ? '임의 문자' : 'random'}>", "title": "...", "url": "...", "note": "${ko ? '이 연구와의 관련성 한 줄' : 'how it relates, one line'}", "author": "${agent}"}`
+  switch (id) {
+    case 'title':
+      return ko
+        ? '결과 형식: 제목 후보는 최상위 키 "titleCandidates"에 문자열 배열로 넣어 주세요(기존 후보는 바꿔도 돼요). "title"은 사람이 고르니 바꾸지 말고, filledBy["titleCandidates"]를 에이전트 이름으로 표시해 주세요.'
+        : 'Result format: put the title ideas in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
+    case 'meeting':
+      return ko
+        ? `결과 형식: 아이디어에 대한 의견은 그 아이디어의 note 끝에 "[${AGENT_NAME[agent]}] 의견" 형식으로 덧붙여요. 새 아이디어는 design.ideas에 ${ideaFormat(agent, 'ko')} 형식으로 추가해요. status는 사람이 정하니 바꾸지 마세요.`
+        : `Result format: append your view on an idea to the end of its note as "[${AGENT_NAME[agent]}] ...". Add new ideas to design.ideas as ${ideaFormat(agent, 'en')}. Leave status alone; people decide it.`
+    case 'references':
+      return ko
+        ? `결과 형식: 찾은 자료는 design.references에 ${refFormat} 형식으로 추가해요.`
+        : `Result format: add what you find to design.references as ${refFormat}.`
+    default:
+      return [
+        ko
+          ? `이 요청은 스킬 "${skill.title}"의 버튼에서 왔어요. 스킬 전체는 ${PATH}의 skills.design에 있으니 필요하면 읽어 주세요. 결과는 연구노트 파일에 남기고, 연구자에게 할 말은 터미널에 써 주세요.`
+          : `This request comes from a button of the skill "${skill.title}"; the whole skill is in skills.design of ${PATH} if you need it. Leave the result in the note file and say anything for the researcher in the terminal.`,
+        flowFormat(agent, lang),
+        ideaRules(lang),
+        ko ? `참고자료는 design.references에 ${refFormat} 형식으로 추가해요.` : `References go in design.references as ${refFormat}.`,
+        stepsBlock(hub, skill, lang)
+      ].join('\n')
+  }
+}
+
+/** A button that starts its own agent: the request (the skill's, or the default) and its result format. */
+function agentTask(id: string, hub: Hub, agent: AgentId, skill: Skill, lang: Lang): string {
+  const task = findTask(skill, lang, id)
+  const request = task ? fillAgent(task.body, AGENT_NAME[agent]) : ''
+  return [request, '', taskFormat(id, hub, agent, skill, lang)].join('\n')
+}
+
 const TITLE_TAIL_KO = '\n첫 턴에는, "title"이 비어 있으니 최상위 키 "titleCandidates"에 제목 후보 3개도 문자열 배열로 넣어 주세요("title"은 사람이 고르니 바꾸지 마세요).'
 const TITLE_TAIL_EN = '\nOn this first turn, since "title" is empty, also put 3 title ideas in the top-level key "titleCandidates" as an array of strings (leave "title" itself to the person).'
 
@@ -284,11 +326,11 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko', 'organize') + pendingIdeas(hub, 'ko')
       ].join('\n')
     case 'title':
-      return TITLE_KO
     case 'meeting':
-      return `아이디어 회의 참가자로서 의견을 주세요. 대화와 정리된 설계, 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[${AGENT_NAME[agent]}] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) detail(무엇·왜)이나 how(구현 방법)가 비어 있는 아이디어는 채우고, (3) 빠진 관점의 새 아이디어 2~4개를 design.ideas에 ${ideaFormat(agent, 'ko')} 형식으로 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.`
     case 'references':
-      return `이 연구와 관련된 선행 연구·자료를 3~6개 찾아 design.references에 {"id": "r-<임의 문자>", "title": "...", "url": "...", "note": "이 연구와의 관련성 한 줄", "author": "${agent}"} 형식으로 추가해 주세요. 실제로 존재한다고 확신하는 것만 적고, 웹 검색을 쓸 수 있으면 확인해 주세요. design.background가 비어 있으면 관련 연구 흐름을 3~5줄로 요약해도 좋아요.`
+      return agentTask(task.kind, hub, agent, skill, 'ko')
+    case 'task':
+      return agentTask(task.id, hub, agent, skill, 'ko')
     case 'setupRecording':
       return [
         '이 프로젝트에서 실험 버전 기록을 시작해 주세요.',
@@ -326,11 +368,11 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en', 'organize') + pendingIdeas(hub, 'en')
       ].join('\n')
     case 'title':
-      return TITLE_EN
     case 'meeting':
-      return `Join the idea meeting. Review the conversation, the design summary and the ideas so far, then (1) append your view to the end of each idea's note as "[${AGENT_NAME[agent]}] ..." with pros, cons and improvements, (2) fill in detail (what and why) or how (how to build it) where an idea lacks them, and (3) add 2–4 new ideas from angles that are missing to design.ideas as ${ideaFormat(agent, 'en')}. Leave status alone; people decide it.`
     case 'references':
-      return `Find 3–6 prior works or resources related to this research and add them to design.references as {"id": "r-<random>", "title": "...", "url": "...", "note": "how it relates, one line", "author": "${agent}"}. Only list ones you are confident exist; verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.`
+      return agentTask(task.kind, hub, agent, skill, 'en')
+    case 'task':
+      return agentTask(task.id, hub, agent, skill, 'en')
     case 'setupRecording':
       return [
         'Start recording experiment versions in this project.',

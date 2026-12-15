@@ -8,6 +8,7 @@
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, type Skill, type SkillStage } from './skills'
+import { TASK_ID_RE } from './skill-tasks'
 
 export const HUB_SCHEMA = 'rnote.project/1'
 export const HUB_FILE = 'project.rnote'
@@ -73,12 +74,12 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
   { id: 'refs', fields: ['background'] }
 ]
 
-/** One message of the design conversation; `role` is 'me' or the agent that wrote it. */
-/** A request from a button rather than typed (re-summarise, fill the empty design, polish), sent to the
- *  conversation's agent like a message; the screen shows it as a small label. */
-export const CHAT_TASKS = ['organize', 'fill', 'tidy'] as const
-export type ChatTask = (typeof CHAT_TASKS)[number]
-export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: ChatTask }
+/**
+ * One message of the design conversation; `role` is 'me' or the agent that wrote it. `task`: the
+ * button that sent it rather than typing (re-summarise, polish, a skill's own button), sent to the
+ * conversation's agent like a message; the screen shows it as a small label.
+ */
+export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: string }
 
 export const FLOW_STATUSES = ['todo', 'discussing', 'decided'] as const
 export type FlowStatus = (typeof FLOW_STATUSES)[number]
@@ -249,7 +250,7 @@ function normChat(v: unknown, i: number): ChatMessage | null {
   if (!text.trim()) return null
   const role = str(o.role ?? o.author ?? o.from).toLowerCase()
   const m: ChatMessage = { id: str(o.id) || `m-${i}`, role: !role || role === 'user' || role === 'person' ? 'me' : role, text, createdAt: str(o.createdAt ?? o.at) }
-  if (CHAT_TASKS.includes(o.task as ChatTask)) m.task = o.task as ChatTask
+  if (typeof o.task === 'string' && TASK_ID_RE.test(o.task)) m.task = o.task
   return m
 }
 

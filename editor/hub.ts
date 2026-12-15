@@ -22,7 +22,6 @@ import {
   newId,
   normalizeHub,
   type ChatMessage,
-  type ChatTask,
   type DesignField,
   type FlowStage,
   type FlowStatus,
@@ -32,7 +31,8 @@ import {
 } from '../src/hub'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
-import { readZipTexts, ZIP_MAX_BYTES } from './zip'
+import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
+import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
@@ -309,15 +309,21 @@ async function chatTurn(fresh = false): Promise<void> {
   render()
 }
 
+/** The skill's AI buttons in the screen's language (built-in ones as the skill changed them). */
+function tasks(): SkillTask[] {
+  return skillTasks(skill(), getLang())
+}
+
 /**
- * A button's request (re-summarise, fill the empty design) goes to the conversation's agent like a
- * message: it already knows the conversation, so nothing is sent again; with no agent waiting, the
- * request starts the conversation's agent.
+ * A "chat" button's request (re-summarise, polish, a skill's own) goes to the conversation's agent
+ * like a message: it already knows the conversation, so nothing is sent again; with no agent
+ * waiting, the request starts the conversation's agent.
  */
-function sendTask(task: ChatTask): void {
+function sendTask(task: SkillTask): void {
   if (!editable()) return
+  const text = `[${fillAgent(task.title, AGENT_NAME[ui.agent])}] ${fillAgent(task.body, AGENT_NAME[ui.agent])}`
   update((d) => {
-    d.design.chat.push({ id: newId('m'), role: 'me', text: t(`h.task.${task}.msg` as MessageKey), createdAt: new Date().toISOString(), task })
+    d.design.chat.push({ id: newId('m'), role: 'me', text, createdAt: new Date().toISOString(), task: task.id })
   })
   void chatTurn().then(() => {
     if (ui.sub !== 'chat' && !ui.fallback) {
@@ -327,11 +333,21 @@ function sendTask(task: ChatTask): void {
   })
 }
 
-function taskButton(task: ChatTask, extra = ''): HTMLButtonElement {
-  return button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t(`h.task.${task}.button` as MessageKey)], () => sendTask(task), `btn ai ${extra}`, {
-    disabled: !editable(),
-    title: t(`h.task.${task}.tip` as MessageKey, { agent: AGENT_NAME[ui.agent] })
+/** A skill's AI button; "agent" buttons start an agent of their own. Hidden ones are not shown. */
+function taskButton(id: string, extra = ''): HTMLButtonElement | null {
+  const task = tasks().find((x) => x.id === id)
+  if (!task || task.hidden) return null
+  const agent = AGENT_NAME[ui.agent]
+  const run = task.mode === 'chat' ? () => sendTask(task) : () => void ask({ kind: 'task', id: task.id })
+  return button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), fillAgent(task.title, agent)], run, `btn ai ${extra}`, {
+    disabled: task.mode === 'chat' ? !editable() : ui.status !== 'ok',
+    title: fillAgent(task.tip, agent) || undefined
   })
+}
+
+/** The buttons a skill added at one place of the screen. */
+function addedButtons(where: TaskPlace, extra = ''): (HTMLButtonElement | null)[] {
+  return tasks().filter((x) => x.origin === 'added' && x.where === where).map((x) => taskButton(x.id, extra))
 }
 
 function sendChat(text: string): void {
@@ -484,6 +500,7 @@ function button(label: Child, onClick: () => void, cls = 'btn', extra: Record<st
   return h('button', { class: cls, type: 'button', onclick: onClick, ...extra }, label)
 }
 
+/** An AI button outside the skill's buttons (setting up recording in the experiment tab). */
 function aiButton(label: string, task: Task): HTMLButtonElement {
   return button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), label], () => void ask(task), 'btn ai', { disabled: ui.status !== 'ok' })
 }
@@ -631,7 +648,7 @@ function ideasSection(): HTMLElement {
     'ideas',
     'h.sec.ideas',
     'h.sec.ideas.desc',
-    [resetControl('ideas'), taskButton('organize', 'small'), aiButton(t('h.idea.ask', { agent: AGENT_NAME[ui.agent] }), { kind: 'meeting' })],
+    [resetControl('ideas'), taskButton('organize', 'small'), taskButton('meeting'), ...addedButtons('ideas')],
     h('div', { class: 'addrow' }, box, button(t('h.idea.add'), add, 'btn', { disabled: !editable() })),
     sorted.length ? h('div', { class: 'ideas' }, sorted.map(ideaCard)) : h('p', { class: 'muted empty' }, t('h.idea.empty'))
   )
@@ -650,7 +667,7 @@ function refsSection(): HTMLElement {
     'refs',
     'h.sec.refs',
     'h.sec.refs.desc',
-    aiButton(t('h.ref.find', { agent: AGENT_NAME[ui.agent] }), { kind: 'references' }),
+    [taskButton('references'), ...addedButtons('refs')],
     field('background'),
     refs.length
       ? h(
@@ -809,10 +826,20 @@ function skillPanel(): HTMLElement | null {
     button(t('h.skill.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
     picker
   )
+  // the built-in skill as a bundle to start from: SKILL.md and one file per AI button
   const download = () => {
-    const text = getLang() === 'ko' ? DATA_FLOW_KO : DATA_FLOW_EN
-    orca.files?.saveAs({ suggestedName: 'SKILL.md', mimeType: 'text/markdown', data: text }).catch(() => {})
+    const lang = getLang()
+    const files = [{ path: 'data-flow/SKILL.md', text: lang === 'ko' ? DATA_FLOW_KO : DATA_FLOW_EN }, ...BUILTIN_TASKS.map((id) => ({ path: `data-flow/tasks/${id}.md`, text: defaultTaskFile(id, lang) }))]
+    orca.files?.saveAs({ suggestedName: 'data-flow-skill.zip', mimeType: 'application/zip', data: writeZip(files) }).catch(() => {})
   }
+  const agent = AGENT_NAME[ui.agent]
+  const taskChip = (x: SkillTask) =>
+    h(
+      'span',
+      { class: `chip static task ${x.origin} ${x.hidden ? 'off' : ''}`, title: `${t(x.mode === 'chat' ? 'h.skill.task.chat' : 'h.skill.task.agent')}\n\n${fillAgent(x.body, agent).slice(0, 400)}` },
+      fillAgent(x.title, agent),
+      x.origin !== 'builtin' || x.hidden ? h('span', { class: 'muted small' }, ` · ${t(x.hidden ? 'h.skill.task.hidden' : x.origin === 'added' ? 'h.skill.task.added' : 'h.skill.task.changed')}`) : null
+    )
   return h(
     'section',
     { class: 'sec skillpanel' },
@@ -835,6 +862,7 @@ function skillPanel(): HTMLElement | null {
       sk.sections.length ? sk.sections.map((x, i) => h('span', { class: 'chip static', title: x.hint }, `${i + 1}. ${x.title}`)) : h('span', { class: 'muted small' }, t('h.skill.sectionsAuto')),
       sk.files.length ? h('span', { class: 'muted small' }, t('h.skill.files', { n: sk.files.length })) : null
     ),
+    h('div', { class: 'skillsteps' }, h('span', { class: 'muted small' }, t('h.skill.tasks')), tasks().map(taskChip)),
     drop,
     h('div', { class: 'skillfoot' }, button(t('h.skill.download'), download, 'btn small ghost', { disabled: !orca.files }), h('span', { class: 'muted small' }, t('h.skill.downloadHint'))),
     h('p', { class: 'muted small' }, t('h.skill.soon'))
@@ -860,7 +888,8 @@ function richText(text: string): Child[] {
 function chatMessage(m: ChatMessage): HTMLElement {
   const mine = m.role === 'me'
   if (mine && m.task) {
-    return h('div', { class: 'msg me task' }, h('span', { class: 'taskpill', title: m.text }, '✦ ', t(`h.task.${m.task}` as MessageKey)))
+    const task = tasks().find((x) => x.id === m.task)
+    return h('div', { class: 'msg me task' }, h('span', { class: 'taskpill', title: m.text }, '✦ ', task ? fillAgent(task.title, AGENT_NAME[ui.agent]) : m.task))
   }
   return h(
     'div',
@@ -1090,7 +1119,7 @@ function summaryView(): HTMLElement {
       'div',
       { class: 'intro' },
       h('p', { class: 'muted' }, t('h.flow.intro', { skill: skill().title })),
-      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'), taskButton('tidy'))
+      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'), taskButton('tidy'), ...addedButtons('summary'))
     ),
     stages.length ? flowDiagram(stages) : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto')),
     stages.map(stageCard),
@@ -1227,7 +1256,7 @@ function header(): HTMLElement {
       ui.started
         ? input('title', hub.title, t('h.titlePlaceholder'), (v) => update((d) => { d.title = v }), { class: 'title', 'aria-label': t('h.titlePlaceholder') })
         : h('div', { class: 'title appname' }, t('h.title')),
-      ui.started ? aiButton(t('h.title.suggest'), { kind: 'title' }) : null,
+      ui.started ? taskButton('title') : null,
       h(
         'div',
         { class: 'agentpick', role: 'group', 'aria-label': t('h.agentPick') },

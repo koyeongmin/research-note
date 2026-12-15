@@ -7,7 +7,7 @@
 // launches an agent with the whole context; after each answer the agent waits for the next message
 // itself (.rnote/agent/chat_wait.py, see chat-wait.ts), so it stays in one terminal and keeps the
 // conversation in its own memory: later turns send nothing but the message, through the file.
-import { designSkill, encodeHub, flowStages, HUB_FILE, DESIGN_FIELDS, type Hub } from './hub'
+import { designSkill, encodeHub, flowStages, HUB_FILE, DESIGN_FIELDS, ideaPending, type Hub } from './hub'
 import type { Lang } from './i18n'
 import type { Skill } from './skills'
 
@@ -86,10 +86,47 @@ function stepsBlock(hub: Hub, skill: Skill, lang: Lang): string {
     : 'Choose 3–10 summary steps that fit this skill and create them in design.flow. Never change a step id once chosen.'
 }
 
+/** An idea card as agents write it: a short title plus what it is and how to build it. */
+function ideaFormat(agent: AgentId, lang: Lang): string {
+  return lang === 'ko'
+    ? `{"id": "i-<임의 문자>", "text": "짧은 제목(한 줄)", "detail": "어떤 아이디어인지, 왜 필요한지 2~4문장", "how": "구현 방법: 어느 단계에서 무엇을 어떻게 바꾸는지, 설정값, 코드 위치", "stage": "<관련 design.flow 단계 id>", "status": "new", "author": "${agent}", "note": "장점·위험", "createdAt": "<ISO 시간>"}`
+    : `{"id": "i-<random>", "text": "short title (one line)", "detail": "what the idea is and why, 2–4 sentences", "how": "how to build it: which step changes what and how, settings, where in the code", "stage": "<the design.flow step id it touches>", "status": "new", "author": "${agent}", "note": "upside and risk", "createdAt": "<ISO time>"}`
+}
+
+/** What an idea's status means for the design, and how an agent marks it handled. */
+function ideaRules(lang: Lang): string {
+  return lang === 'ko'
+    ? [
+        '아이디어 카드 규칙:',
+        '- 카드는 대화가 길어져도 잊히지 않게 하는 기록이에요. 대화에서 아이디어가 더 구체화되면 그 카드의 detail(무엇·왜)과 how(구현 방법), stage를 고쳐 최신으로 유지해요. text는 짧은 제목으로 둬요.',
+        '- status는 연구자가 정해요. 바꾸지 마세요. status가 applied와 다르면 아직 설계에 반영하지 않은 결정이에요.',
+        '- adopted(채택): 확정된 결정이에요. 관련 단계(stage)의 design.flow에 넣어요. dropped(폐기): design.flow에서 그 내용을 빼요. hold(보류): 설계는 그대로 두고 기억만 해요. new로 되돌아왔는데 applied가 남아 있으면 그 아이디어로 바꿨던 내용을 되돌려요.',
+        '- 반영하고 나면 그 카드의 applied를 지금의 status 값으로 바꿔요(new면 applied를 지워요).'
+      ].join('\n')
+    : [
+        'Idea card rules:',
+        '- Cards are the record that survives a long conversation. When the conversation makes an idea more concrete, update that card\'s detail (what and why), how (how to build it) and stage. Keep text a short title.',
+        '- People set status; never change it. When status differs from applied, the decision is not in the design yet.',
+        '- adopted: a settled decision; put it into design.flow at its step (stage). dropped: take it out of design.flow. hold: leave the design as it is and keep it in mind. Back to new with applied still set: undo what that idea changed.',
+        '- Once handled, set the card\'s applied to its current status (remove applied when it is new).'
+      ].join('\n')
+}
+
+/** Decisions on idea cards not carried into the design yet, for an agent that starts now. */
+function pendingIdeas(hub: Hub, lang: Lang): string {
+  const list = hub.design.ideas.filter(ideaPending)
+  if (!list.length) return ''
+  const label = (st: string) => (lang === 'ko' ? { adopted: '채택', hold: '보류', dropped: '폐기', new: '미정으로 되돌림' } : { adopted: 'adopted', hold: 'on hold', dropped: 'dropped', new: 'back to undecided' })[st] ?? st
+  return [
+    lang === 'ko' ? '\n아직 설계에 반영하지 않은 아이디어 결정 (위 규칙대로 먼저 반영해 주세요):' : '\nIdea decisions not in the design yet (carry them in first, by the rules above):',
+    ...list.map((i) => `- ${label(i.status)}: ${i.text} (id ${i.id}${i.stage ? `, stage ${i.stage}` : ''})`)
+  ].join('\n')
+}
+
 function flowFormat(agent: AgentId, lang: Lang): string {
   return lang === 'ko'
-    ? `design.flow의 단계 형식: {"id": "...", "title": "...", "summary": "정해진 내용 한두 문장", "points": ["결정·설정 한 줄씩"], "output": "다음 단계로 넘기는 데이터", "open": ["아직 열린 질문"], "status": "todo" | "discussing" | "decided"}. 사람이 쓴 문장은 지우지 말고, 대화로 바뀐 부분만 고쳐 주세요. 새 아이디어는 design.ideas에 {"id": "i-<임의 문자>", "text": "...", "status": "new", "author": "${agent}", "note": "장점·위험", "createdAt": "<ISO 시간>"}로 추가해요.`
-    : `Format of a design.flow step: {"id": "...", "title": "...", "summary": "what is decided, a sentence or two", "points": ["one decision or setting each"], "output": "the data handed to the next step", "open": ["questions still open"], "status": "todo" | "discussing" | "decided"}. Do not remove what a person wrote; change only what the conversation changed. Add new ideas to design.ideas as {"id": "i-<random>", "text": "...", "status": "new", "author": "${agent}", "note": "upside and risk", "createdAt": "<ISO time>"}.`
+    ? `design.flow의 단계 형식: {"id": "...", "title": "...", "summary": "정해진 내용 한두 문장", "points": ["결정·설정 한 줄씩"], "output": "다음 단계로 넘기는 데이터", "open": ["아직 열린 질문"], "status": "todo" | "discussing" | "decided"}. 사람이 쓴 문장은 지우지 말고, 대화로 바뀐 부분만 고쳐 주세요. 새 아이디어는 design.ideas에 ${ideaFormat(agent, 'ko')}로 추가해요.`
+    : `Format of a design.flow step: {"id": "...", "title": "...", "summary": "what is decided, a sentence or two", "points": ["one decision or setting each"], "output": "the data handed to the next step", "open": ["questions still open"], "status": "todo" | "discussing" | "decided"}. Do not remove what a person wrote; change only what the conversation changed. Add new ideas to design.ideas as ${ideaFormat(agent, 'en')}.`
 }
 
 function baseRules(lang: Lang): string {
@@ -149,7 +186,7 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
         '매 턴 할 일:',
         `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>"}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
         '2. 대화로 정해지거나 바뀐 내용을 design.flow에 반영해요. 논의 중인 단계는 status를 "discussing"으로, 확정된 단계는 "decided"로 해요.',
-        '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남겨요. status는 사람이 정하니 바꾸지 마세요.',
+        '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남기고, 이미 있는 아이디어가 구체화되면 그 카드를 고쳐요(아래 아이디어 카드 규칙).',
         `4. 파일에 답을 쓴 다음, 이 명령으로 사람의 다음 메시지를 기다려요: ${wait}`,
         howToWait(agent, 'ko'),
         '   - 새 메시지가 오면 그 내용과 다음에 실행할 명령이 출력돼요. 기다리는 시간에는 제한이 없어요.',
@@ -161,7 +198,7 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
         'Each turn:',
         `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>"}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
         '2. Reflect what the conversation decided or changed in design.flow. Set a step being discussed to "discussing" and a settled one to "decided".',
-        '3. When a new direction or alternative comes up, add it to design.ideas as a card. Leave status alone; people decide it.',
+        '3. When a new direction or alternative comes up, add it to design.ideas as a card; when an existing idea gets more concrete, update its card (idea card rules below).',
         `4. Once your answer is in the file, wait for the person's next message with this command: ${wait}`,
         howToWait(agent, 'en'),
         '   - When a message comes, it prints the message and the command to run next. There is no limit on how long you wait.',
@@ -209,23 +246,25 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         chatTurn(hub, agent, 'ko'),
         flowFormat(agent, 'ko'),
-        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
+        ideaRules('ko'),
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + pendingIdeas(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
         '',
         `사람의 새 메시지: ${lastMine(hub) || '(아직 없음: 아이디어를 함께 구체화하자고 첫 인사와 첫 질문을 해 주세요)'}`
       ].join('\n')
     case 'organize':
       return [
-        '실험 설계 대화(design.chat)를 처음부터 읽고, 아래 스킬의 정리 방식대로 design.flow를 다시 정리해 주세요. design.chat에는 아무것도 쓰지 마세요.',
+        '실험 설계 대화(design.chat)를 처음부터 읽고, 아래 스킬의 정리 방식대로 design.flow를 다시 정리해 주세요. 채택한 아이디어는 흐름에 들어가 있어야 하고, 폐기한 아이디어는 빠져 있어야 해요. 아이디어 카드의 detail·how가 비어 있거나 낡았으면 대화를 바탕으로 채워 주세요. design.chat에는 아무것도 쓰지 마세요.',
         '',
         skillBlock(skill, 'ko'),
         '',
         flowFormat(agent, 'ko'),
-        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko')
+        ideaRules('ko'),
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + pendingIdeas(hub, 'ko')
       ].join('\n')
     case 'title':
       return TITLE_KO
     case 'meeting':
-      return `아이디어 회의 참가자로서 의견을 주세요. 대화와 정리된 설계, 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[${AGENT_NAME[agent]}] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) 빠진 관점의 새 아이디어 2~4개를 design.ideas에 {"id": "i-<임의 문자>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO 시간>"} 형식으로 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.`
+      return `아이디어 회의 참가자로서 의견을 주세요. 대화와 정리된 설계, 지금까지의 아이디어를 검토해서, (1) 각 아이디어의 note 끝에 "[${AGENT_NAME[agent]}] 의견" 형식으로 장단점·보완점을 덧붙이고, (2) detail(무엇·왜)이나 how(구현 방법)가 비어 있는 아이디어는 채우고, (3) 빠진 관점의 새 아이디어 2~4개를 design.ideas에 ${ideaFormat(agent, 'ko')} 형식으로 추가해 주세요. status는 사람이 정하니 바꾸지 마세요.`
     case 'references':
       return `이 연구와 관련된 선행 연구·자료를 3~6개 찾아 design.references에 {"id": "r-<임의 문자>", "title": "...", "url": "...", "note": "이 연구와의 관련성 한 줄", "author": "${agent}"} 형식으로 추가해 주세요. 실제로 존재한다고 확신하는 것만 적고, 웹 검색을 쓸 수 있으면 확인해 주세요. design.background가 비어 있으면 관련 연구 흐름을 3~5줄로 요약해도 좋아요.`
     case 'setupRecording':
@@ -249,23 +288,25 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         chatTurn(hub, agent, 'en'),
         flowFormat(agent, 'en'),
-        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
+        ideaRules('en'),
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + pendingIdeas(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
         '',
         `The person's new message: ${lastMine(hub) || '(none yet: greet them and ask a first question to make the idea concrete together)'}`
       ].join('\n')
     case 'organize':
       return [
-        'Read the design conversation (design.chat) from the start and rebuild design.flow the way the skill below summarises. Write nothing to design.chat.',
+        'Read the design conversation (design.chat) from the start and rebuild design.flow the way the skill below summarises. Adopted ideas must be in the flow and dropped ones out of it. Where an idea card\'s detail or how is empty or out of date, fill it in from the conversation. Write nothing to design.chat.',
         '',
         skillBlock(skill, 'en'),
         '',
         flowFormat(agent, 'en'),
-        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en')
+        ideaRules('en'),
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + pendingIdeas(hub, 'en')
       ].join('\n')
     case 'title':
       return TITLE_EN
     case 'meeting':
-      return `Join the idea meeting. Review the conversation, the design summary and the ideas so far, then (1) append your view to the end of each idea's note as "[${AGENT_NAME[agent]}] ..." with pros, cons and improvements, and (2) add 2–4 new ideas from angles that are missing to design.ideas as {"id": "i-<random>", "text": "...", "status": "new", "author": "${agent}", "note": "", "createdAt": "<ISO time>"}. Leave status alone; people decide it.`
+      return `Join the idea meeting. Review the conversation, the design summary and the ideas so far, then (1) append your view to the end of each idea's note as "[${AGENT_NAME[agent]}] ..." with pros, cons and improvements, (2) fill in detail (what and why) or how (how to build it) where an idea lacks them, and (3) add 2–4 new ideas from angles that are missing to design.ideas as ${ideaFormat(agent, 'en')}. Leave status alone; people decide it.`
     case 'references':
       return `Find 3–6 prior works or resources related to this research and add them to design.references as {"id": "r-<random>", "title": "...", "url": "...", "note": "how it relates, one line", "author": "${agent}"}. Only list ones you are confident exist; verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.`
     case 'setupRecording':

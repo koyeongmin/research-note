@@ -1,7 +1,7 @@
 // The design conversation, its data-flow summary and skills.
 import { readFileSync } from 'node:fs'
 import { assert, test } from 'orca/testing'
-import { designProgress, designSkill, emptyHub, encodeHub, flowStages, isPristine, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
+import { designProgress, designSkill, emptyHub, encodeHub, flowStages, ideaPending, isPristine, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
 import { buildPrompt, lastMine, waitCommand } from './prompts'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import { builtinSkill, parseSkill, readFrontMatter, skillFromFiles } from './skills'
@@ -186,7 +186,7 @@ test('the waiting agent (listener) survives a round trip and is live only for it
   const hub = emptyHub('t0')
   hub.design.chatId = 'c-abc123'
   const until = new Date(Date.now() + 60000).toISOString()
-  hub.listener = { chat: 'c-abc123', agent: 'claude', token: 'tok1', until, busy: false, seen: 'm-3' }
+  hub.listener = { chat: 'c-abc123', agent: 'claude', token: 'tok1', until, busy: false, seen: 'm-3', ideas: {} }
   const back = normalizeHub(encodeHub(hub))
   assert.deepEqual(back.listener, hub.listener)
   assert.ok(liveListener(back, 'claude'))
@@ -197,7 +197,7 @@ test('the waiting agent (listener) survives a round trip and is live only for it
   assert.equal(normalizeHub({ listener: { chat: 'c-1' } }).listener, null)
   // the screen never changes it: a merge keeps the one on disk
   const disk = structuredClone(hub)
-  disk.listener = { ...hub.listener, seen: 'm-5' }
+  disk.listener = { ...hub.listener!, seen: 'm-5' }
   assert.equal(mergeHub(hub, disk, hub).listener?.seen, 'm-5')
 })
 
@@ -215,4 +215,46 @@ test("every agent prompt starts by checking it is in this note's own project", (
   // a note without its time has no check (an older file); never a broken command line
   assert.ok(!buildPrompt({ kind: 'chat' }, emptyHub(''), 'claude', 'en').includes('Check first'))
   assert.ok(!waitCommand(emptyHub('x; rm -rf ~'), 'codex', 'en').includes('rm'))
+})
+
+test('an idea card keeps its detail, how-to and step, and knows when its status is not in the design yet', () => {
+  const hub = normalizeHub({
+    design: {
+      ideas: [
+        { id: 'i-1', text: 'Mixup', description: 'blend pairs', implementation: 'alpha 0.2 in preprocess', stage: 'preprocess', status: 'adopted' },
+        { id: 'i-2', text: 'Bigger model', status: 'dropped', applied: 'dropped' },
+        { id: 'i-3', text: 'Plain', applied: 'nonsense' }
+      ]
+    }
+  })
+  const [a, b, c] = hub.design.ideas
+  assert.equal(a.detail, 'blend pairs')
+  assert.equal(a.how, 'alpha 0.2 in preprocess')
+  assert.equal(a.stage, 'preprocess')
+  assert.ok(ideaPending(a))
+  assert.ok(!ideaPending(b))
+  assert.equal(c.applied, '')
+  assert.ok(!ideaPending(c))
+  // undecided again after being carried in: pending (the agent undoes it)
+  assert.ok(ideaPending({ ...b, status: 'new' }))
+  const text = encodeHub(hub)
+  assert.ok(text.includes('"how": "alpha 0.2 in preprocess"'))
+  assert.ok(!/"i-3"[^}]*"detail"/.test(text)) // empty optional fields stay out of the file
+  assert.deepEqual(normalizeHub(text).design.ideas, hub.design.ideas)
+})
+
+test('prompts carry the idea rules and the decisions still to carry into the design', () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.ideas = normalizeHub({ design: { ideas: [{ id: 'i-1', text: 'Mixup', status: 'adopted', stage: 'preprocess' }, { id: 'i-2', text: 'Done', status: 'hold', applied: 'hold' }] } }).design.ideas
+  for (const lang of ['ko', 'en'] as const) {
+    for (const kind of ['chat', 'organize'] as const) {
+      const p = buildPrompt({ kind }, hub, 'claude', lang)
+      assert.ok(p.includes('applied'), `${lang} ${kind}`)
+      assert.ok(p.includes('Mixup (id i-1, stage preprocess)'), `${lang} ${kind}`)
+      assert.ok(!p.includes('Done (id i-2'), `${lang} ${kind}`)
+      assert.ok(p.includes('"how"'), `${lang} ${kind}`)
+    }
+    assert.ok(buildPrompt({ kind: 'meeting' }, hub, 'codex', lang).includes('"detail"'))
+  }
 })

@@ -3,7 +3,7 @@ import { emptyHub, encodeHub, hubTemplate, isPristine, mergeHub, normalizeHub, t
 import { buildPrompt } from './prompts'
 import { hubCommand } from './worker'
 
-const idea = (id: string, text: string, extra: Partial<Hub['design']['ideas'][number]> = {}) => ({ id, text, status: 'new' as const, author: 'me', note: '', createdAt: '', ...extra })
+const idea = (id: string, text: string, extra: Partial<Hub['design']['ideas'][number]> = {}) => ({ id, text, status: 'new' as const, author: 'me', note: '', createdAt: '', detail: '', how: '', stage: '', applied: '', ...extra })
 
 test('the template the worker writes opens as an empty, pristine hub', () => {
   const hub = normalizeHub(hubTemplate('2026-12-14T00:00:00Z'))

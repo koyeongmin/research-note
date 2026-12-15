@@ -37,6 +37,9 @@ BUSY_MIN = 20
 ALIVE_MIN = 12
 HEARTBEAT_S = float(os.environ.get('RNOTE_HEARTBEAT_S') or 300)
 MAX_MINUTES = 115
+# idea cards are often set one after another: hand them over together once the clicking stops
+SETTLE_S = float(os.environ.get('RNOTE_SETTLE_S') or 4)
+SETTLE_MAX_S = 20
 ID_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,80}$')
 
 TEXT = {
@@ -49,6 +52,11 @@ TEXT = {
         'taken': '다른 에이전트가 이 대화를 이어받았어요.',
         'other': '이 프로젝트의 연구노트가 아니에요(다른 프로젝트의 대화예요).',
         'nofile': '.rnote/project.rnote를 읽지 못했어요.',
+        'ideas': '[연구노트 대화] 연구자가 아이디어 카드의 상태를 바꿨어요:',
+        'status': {'adopted': '채택', 'hold': '보류', 'dropped': '폐기', 'new': '미정으로 되돌림'},
+        'stage': '단계', 'detail': '세부', 'how': '구현',
+        'apply': '이 결정을 설계에 반영해 주세요. 채택은 확정된 결정이니 관련 단계(stage)의 design.flow에 넣고, 폐기는 design.flow에서 그 내용을 빼고, 보류는 설계는 그대로 두고 기억만 해요. 미정으로 되돌린 건 그 아이디어로 바꿨던 내용을 되돌려요. 처리한 아이디어마다 applied를 지금의 status 값으로 바꾸고(미정이면 applied를 지워요) status는 바꾸지 마세요. 무엇을 바꿨는지 design.chat에 짧게 한 번만 알려 주세요.',
+        'next': '다 했으면 다시 기다려 주세요:',
     },
     'en': {
         'new': "[Research Note chat] The person's new message",
@@ -59,6 +67,11 @@ TEXT = {
         'taken': 'Another agent took over this conversation.',
         'other': "This is not this project's research note (the conversation belongs to another project).",
         'nofile': 'Could not read .rnote/project.rnote.',
+        'ideas': '[Research Note chat] The person changed the status of idea cards:',
+        'status': {'adopted': 'adopted', 'hold': 'on hold', 'dropped': 'dropped', 'new': 'back to undecided'},
+        'stage': 'step', 'detail': 'detail', 'how': 'how',
+        'apply': 'Carry these decisions into the design. Adopted is a settled decision: put it into design.flow at its step (stage). Dropped: take it out of design.flow. On hold: leave the design as it is and keep it in mind. Back to undecided: undo what that idea changed. For each idea you handled, set applied to its current status (remove applied when it is undecided) and leave status alone. Say briefly, once, in design.chat what you changed.',
+        'next': 'When done, wait again:',
     },
 }
 
@@ -107,6 +120,20 @@ def pending(chat, seen):
         answers = [i for i, m in enumerate(chat) if m.get('role') != 'me']
         start = answers[-1] + 1 if answers else 0
     return [m for m in chat[start:] if m.get('role') == 'me' and str(m.get('text', '')).strip()]
+
+
+def idea_changes(data, reported):
+    """Ideas whose status the person changed and no agent has carried into the design yet."""
+    design = data.get('design') if isinstance(data.get('design'), dict) else {}
+    out = []
+    for it in design.get('ideas') or []:
+        if not isinstance(it, dict) or not it.get('id'):
+            continue
+        status = it.get('status') or 'new'
+        applied = it.get('applied') or 'new'
+        if status != applied and reported.get(it['id']) != status:
+            out.append(it)
+    return out
 
 
 def later(chat, x, y):
@@ -167,16 +194,46 @@ def main():
         token = a.token
         # the agent says what it took last; the file may hold an older copy saved over by a screen
         seen = later(chat, (mine or {}).get('seen', ''), a.after)
+        reported = dict((mine or {}).get('ideas') or {})
     else:
         token = secrets.token_hex(6)
         seen = a.after
+        reported = {}
+
+    def stamp(data, busy):
+        # an idea the agent has carried into the design needs no record any more
+        ideas = {str(it.get('id')): it for it in ((data.get('design') or {}).get('ideas') or []) if isinstance(it, dict)}
+        for k in list(reported):
+            it = ideas.get(k)
+            if it is None or (it.get('applied') or 'new') == (it.get('status') or 'new'):
+                del reported[k]
+        listener = {
+            'chat': a.chat, 'agent': a.agent, 'token': token,
+            'until': iso(now() + timedelta(minutes=BUSY_MIN if busy else ALIVE_MIN)), 'busy': busy, 'seen': seen,
+        }
+        if reported:
+            listener['ideas'] = dict(reported)
+        data['listener'] = listener
+        save(data)
+
     start = time.time()
-    data['listener'] = {
-        'chat': a.chat, 'agent': a.agent, 'token': token,
-        'until': iso(now() + timedelta(minutes=ALIVE_MIN)), 'busy': False, 'seen': seen,
-    }
-    save(data)
+    stamp(data, False)
     beat = time.time()
+
+    def settle():
+        """Waits until the file stops changing (a few cards set in a row), then reads it."""
+        t0 = time.time()
+        last = os.stat(HUB).st_mtime_ns
+        quiet = time.time()
+        while time.time() - quiet < SETTLE_S and time.time() - t0 < SETTLE_MAX_S:
+            time.sleep(0.5)
+            try:
+                m = os.stat(HUB).st_mtime_ns
+            except OSError:
+                continue
+            if m != last:
+                last, quiet = m, time.time()
+        return load()
 
     last_mtime = None
     while True:
@@ -187,11 +244,7 @@ def main():
             cur = data.get('listener') if isinstance(data.get('listener'), dict) else None
             if cur and cur.get('token') != token:
                 stop(T['taken'])
-            data['listener'] = {
-                'chat': a.chat, 'agent': a.agent, 'token': token,
-                'until': iso(now() + timedelta(minutes=ALIVE_MIN)), 'busy': False, 'seen': seen,
-            }
-            save(data)
+            stamp(data, False)
         try:
             mtime = os.stat(HUB).st_mtime_ns
         except OSError:
@@ -204,18 +257,35 @@ def main():
             if cur and cur.get('token') != token:
                 stop(T['taken'])
             new = pending(chat, seen)
-            if new:
-                data['listener'] = {
-                    'chat': a.chat, 'agent': a.agent, 'token': token,
-                    'until': iso(now() + timedelta(minutes=BUSY_MIN)), 'busy': True, 'seen': new[-1].get('id', ''),
-                }
-                save(data)
+            changes = idea_changes(data, reported)
+            if changes and not new:
+                data = settle()
+                chat = check(data)
+                new = pending(chat, seen)
+                changes = idea_changes(data, reported)
+            if new or changes:
+                if new:
+                    seen = new[-1].get('id', '')
+                for it in changes:
+                    reported[str(it['id'])] = it.get('status') or 'new'
+                stamp(data, True)
                 for m in new:
                     print('%s (%s, %s):' % (T['new'], m.get('id', ''), m.get('createdAt', '')))
                     print(str(m.get('text', '')).strip())
                     print('---')
-                print(T['answer'])
-                print(command(a, token, new[-1].get('id', '')))
+                if changes:
+                    print(T['ideas'])
+                    for it in changes:
+                        st = it.get('status') or 'new'
+                        where = (', %s %s' % (T['stage'], it.get('stage'))) if it.get('stage') else ''
+                        print('- %s: %s (id %s%s)' % (T['status'].get(st, st), str(it.get('text', '')).strip(), it.get('id'), where))
+                        for key in ('detail', 'how'):
+                            if str(it.get(key) or '').strip():
+                                print('  %s: %s' % (T[key], str(it.get(key)).strip()))
+                    print(T['apply'])
+                    print('---')
+                print(T['answer'] if new else T['next'])
+                print(command(a, token, seen))
                 return
         if time.time() - start > minutes * 60:
             print(T['wait'])

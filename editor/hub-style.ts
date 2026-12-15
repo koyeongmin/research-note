@@ -124,7 +124,18 @@ textarea:disabled, input:disabled { opacity: .7; }
 .idea textarea { border-color: transparent; background: transparent; padding: 3px 4px; }
 .idea textarea:hover { border-color: var(--border); }
 .idea textarea:focus { background: var(--card); }
-.idea textarea + textarea { font-size: 12px; color: var(--muted-fg); }
+.imeta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.imeta .chip.stage { cursor: default; font-size: 11px; }
+.badge.pending { background: color-mix(in srgb, #f59f00 18%, transparent); color: var(--fg); }
+.badge.applied { background: var(--ok-bg); color: var(--fg); }
+.badge.applied.dropped, .badge.applied.hold { background: var(--muted); }
+.idetail { display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--border); padding-top: 6px; }
+.idetail .fl > span { font-size: 11px; color: var(--muted-fg); }
+.idetail textarea, .idetail select { font-size: 12px; }
+.idetail select { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.ipreview { margin: 0; cursor: pointer; }
+.stageideas .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip.pendingidea { border-style: dashed; }
 .ihead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 24px; min-height: 22px; }
 .ihead .icon { position: absolute; top: 6px; right: 6px; }
 .chips { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }

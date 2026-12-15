@@ -50,6 +50,12 @@ The design stage has two views.
   post-processing & inference → evaluation, asking 1–3 questions at a time with options, and checks what goes in and
   out of each step (tensor shapes, formats). Beside it are the summary so far and the **idea cards** (adopt, hold, drop);
   new directions from the conversation show up as cards.
+- **Idea cards** keep a short title plus **detail** (what and why), **how to build it** and the **step** it touches, so
+  neither you nor the AI has to dig them out of a long conversation; the AI keeps them up to date as the idea gets more
+  concrete. Adopt, hold or drop a card and, once saved, the agent in the conversation carries it into the design:
+  adopted goes into that step of the summary, dropped comes out of it, hold is kept in mind. Cards set one after another
+  are handed over together. The card shows "Not in the design yet" until then, and the summary lists each step's
+  adopted ideas. **Work it out in chat** on a card starts a conversation about it.
 - **Design summary**: what the conversation settles is summarised step by step as a dashboard. The flow at the top
   labels each arrow with the data passing between steps. Each step card has a summary, decisions and settings, open
   questions, the data it hands on, and a status (not yet, discussing, decided), all editable. **Continue in chat** picks

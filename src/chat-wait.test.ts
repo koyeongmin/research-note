@@ -113,3 +113,37 @@ test("chat_wait.py stops in another project's note and waits for a first message
   assert.ok(r.out.includes('STOP') && r.out.includes('another project'), r.out)
   await fs.rm(root, { recursive: true, force: true })
 })
+
+test('chat_wait.py hands over idea cards the person decided on, once, together', async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'hi'), msg('m-2', 'claude', 'hello')]
+  hub.design.ideas = normalizeHub({ design: { ideas: [
+    { id: 'i-1', text: 'Mixup', detail: 'blend pairs', how: 'alpha 0.2', stage: 'preprocess', status: 'adopted' },
+    { id: 'i-2', text: 'Bigger model', status: 'dropped' },
+    { id: 'i-3', text: 'Done before', status: 'hold', applied: 'hold' },
+    { id: 'i-4', text: 'Untouched' }
+  ] } }).design.ideas
+  const root = await project(hub)
+  const base = ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.03']
+  const env = { RNOTE_SETTLE_S: '0.2' }
+  let r = await run(root, [...base, '--after', 'm-1'], env)
+  assert.ok(r.out.includes('adopted: Mixup (id i-1, step preprocess)'), r.out)
+  assert.ok(r.out.includes('how: alpha 0.2'), r.out)
+  assert.ok(r.out.includes('dropped: Bigger model'), r.out)
+  assert.ok(!r.out.includes('Done before') && !r.out.includes('Untouched'), r.out)
+  assert.ok(r.out.includes('When done, wait again'), r.out)
+  const token = tokenOf(r.out)
+  // the agent forgot to mark them: they are not handed over again (no loop of turns)
+  r = await run(root, [...base, '--token', token], env)
+  assert.ok(r.out.includes('No new message yet'), r.out)
+  // the agent marks i-1 handled; the person then drops it: handed over again
+  const h = await read(root)
+  h.design.ideas[0].applied = 'adopted'
+  h.design.ideas[0].status = 'dropped'
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
+  r = await run(root, [...base, '--token', token], env)
+  assert.ok(r.out.includes('dropped: Mixup'), r.out)
+  assert.ok(!r.out.includes('Bigger model'), r.out)
+  await fs.rm(root, { recursive: true, force: true })
+})

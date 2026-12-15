@@ -15,7 +15,30 @@ export const HUB_FILE = 'project.rnote'
 export const IDEA_STATUSES = ['new', 'adopted', 'hold', 'dropped'] as const
 export type IdeaStatus = (typeof IDEA_STATUSES)[number]
 
-export type Idea = { id: string; text: string; status: IdeaStatus; author: string; note: string; createdAt: string }
+/**
+ * An idea card. `text` is its short title; `detail` and `how` keep what it is and how to build it,
+ * so neither the person nor an agent has to dig it out of a long conversation. `stage` is the
+ * design.flow step it touches. `applied` is the status an agent last carried into the design
+ * (adopted: in design.flow; dropped: taken out; hold: noted); it differs from `status` while the
+ * person's choice still waits to be reflected.
+ */
+export type Idea = {
+  id: string
+  text: string
+  status: IdeaStatus
+  author: string
+  note: string
+  createdAt: string
+  detail: string
+  how: string
+  stage: string
+  applied: string
+}
+
+/** The person changed the idea's status and no agent has carried it into the design yet. */
+export function ideaPending(idea: Idea): boolean {
+  return idea.status !== (idea.applied || 'new')
+}
 export type Reference = { id: string; title: string; url: string; note: string; author: string }
 
 /** Free-text fields of the design stage, in the order the screen shows them. */
@@ -123,6 +146,8 @@ export type Listener = {
   busy: boolean
   /** The last of the person's messages it took. */
   seen: string
+  /** Idea statuses already handed to the agent (id → status), so none is handed over twice. */
+  ideas: Record<string, string>
 }
 export type HelperInfo = {
   protocol: number
@@ -166,7 +191,19 @@ function normIdea(v: unknown, i: number): Idea | null {
   const text = str(o.text ?? o.title ?? o.idea)
   if (!text.trim()) return null
   const status = IDEA_STATUSES.includes(o.status as IdeaStatus) ? (o.status as IdeaStatus) : 'new'
-  return { id: str(o.id) || `i-${i}`, text, status, author: str(o.author) || 'me', note: str(o.note ?? o.comment), createdAt: str(o.createdAt) }
+  const applied = IDEA_STATUSES.includes(o.applied as IdeaStatus) && o.applied !== 'new' ? (o.applied as string) : ''
+  return {
+    id: str(o.id) || `i-${i}`,
+    text,
+    status,
+    author: str(o.author) || 'me',
+    note: str(o.note ?? o.comment),
+    createdAt: str(o.createdAt),
+    detail: str(o.detail ?? o.description),
+    how: str(o.how ?? o.implementation),
+    stage: str(o.stage),
+    applied
+  }
 }
 
 function normRef(v: unknown, i: number): Reference | null {
@@ -232,7 +269,9 @@ function normHelper(v: unknown): HelperInfo | null {
 
 function normListener(v: unknown): Listener | null {
   const o = obj(v)
-  const l: Listener = { chat: str(o.chat), agent: str(o.agent), token: str(o.token), until: str(o.until), busy: o.busy === true, seen: str(o.seen) }
+  const ideas: Record<string, string> = {}
+  for (const [k, v] of Object.entries(obj(o.ideas))) if (typeof v === 'string') ideas[k] = v
+  const l: Listener = { chat: str(o.chat), agent: str(o.agent), token: str(o.token), until: str(o.until), busy: o.busy === true, seen: str(o.seen), ideas }
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
@@ -312,12 +351,17 @@ export function encodeHub(hub: Hub): string {
   const { __design, ...extra } = hub.extra as Record<string, unknown>
   const { chat, chatId, flow, ...fields } = hub.design
   // the conversation and its summary first: they are what agents read and write most
-  const design: Record<string, unknown> = { flow, ...fields, chat, ...(chatId ? { chatId } : {}), ...(obj(__design)) }
+  // an idea's empty optional fields stay out of the file
+  const ideas = fields.ideas.map(({ detail, how, stage, applied, ...rest }) => ({ ...rest, ...(detail ? { detail } : {}), ...(how ? { how } : {}), ...(stage ? { stage } : {}), ...(applied ? { applied } : {}) }))
+  const design: Record<string, unknown> = { flow, ...fields, ideas, chat, ...(chatId ? { chatId } : {}), ...(obj(__design)) }
   const tail: Record<string, unknown> = {}
   const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
   if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
   if (hub.requests.length) tail.requests = hub.requests
-  if (hub.listener) tail.listener = hub.listener
+  if (hub.listener) {
+    const { ideas, ...listener } = hub.listener
+    tail.listener = Object.keys(ideas).length ? hub.listener : listener
+  }
   if (hub.helper) {
     const { codexModels, ...helper } = hub.helper
     tail.helper = codexModels?.length ? { ...helper, codexModels: encodeModelList(codexModels) } : helper

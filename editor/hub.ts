@@ -14,6 +14,7 @@ import {
   flowStages,
   IDEA_STATUSES,
   isPristine,
+  ideaPending,
   liveListener,
   mergeHub,
   newId,
@@ -81,6 +82,8 @@ const ui = {
   loaded: false,
   seed: '',
   ideaDraft: '',
+  /** Idea cards shown with their detail and how-to. */
+  openIdeas: new Set<string>(),
   agent: 'claude' as AgentId,
   /** Model and reasoning effort per agent ('' = the CLI's own setting); kept in plugin storage. */
   models: { claude: { ...DEFAULT_CHOICE }, codex: { ...DEFAULT_CHOICE } } as Record<AgentId, ModelChoice>,
@@ -490,11 +493,33 @@ function section(id: string, title: MessageKey, desc: MessageKey, actions: Child
   )
 }
 
+/** Whether the idea's status is in the design yet, as a small badge. */
+function ideaAppliedBadge(idea: Idea): HTMLElement | null {
+  if (ideaPending(idea)) {
+    const live = liveListener(hub, ui.agent)
+    return h('span', { class: 'badge pending', title: live ? t('h.idea.pendingTip', { agent: AGENT_NAME[ui.agent] }) : t('h.idea.pendingIdleTip') }, t('h.idea.pending'))
+  }
+  if (idea.status === 'new' || !idea.applied) return null
+  return h('span', { class: `badge applied ${idea.status}` }, t(`h.idea.applied.${idea.status}` as MessageKey))
+}
+
 function ideaCard(idea: Idea): HTMLElement {
   const setStatus = (status: IdeaStatus) => update((d) => {
     const it = d.design.ideas.find((x) => x.id === idea.id)
     if (it) it.status = it.status === status && status !== 'new' ? 'new' : status
   }, true)
+  const edit = (fn: (it: Idea) => void, rerender = false) => update((d) => {
+    const it = d.design.ideas.find((x) => x.id === idea.id)
+    if (it) fn(it)
+  }, rerender)
+  const open = ui.openIdeas.has(idea.id)
+  const toggle = () => {
+    if (open) ui.openIdeas.delete(idea.id)
+    else ui.openIdeas.add(idea.id)
+    render()
+  }
+  const stages = flowStages(hub, skill().sections)
+  const stageTitle = stages.find((x) => x.id === idea.stage)?.title ?? idea.stage
   return h(
     'div',
     { class: `idea ${idea.status}` },
@@ -512,22 +537,48 @@ function ideaCard(idea: Idea): HTMLElement {
       h('span', { class: 'grow' }),
       button('×', () => update((d) => { d.design.ideas = d.design.ideas.filter((x) => x.id !== idea.id) }, true), 'icon', { title: t('h.idea.delete'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
     ),
-    textarea(`i:${idea.id}:text`, idea.text, '', (v) => update((d) => {
-      const it = d.design.ideas.find((x) => x.id === idea.id)
-      if (it) it.text = v
-    }), 1),
-    textarea(`i:${idea.id}:note`, idea.note, t('h.idea.note'), (v) => update((d) => {
-      const it = d.design.ideas.find((x) => x.id === idea.id)
-      if (it) it.note = v
-    }), 1)
+    textarea(`i:${idea.id}:text`, idea.text, t('h.idea.title'), (v) => edit((it) => { it.text = v }), 1),
+    h(
+      'div',
+      { class: 'imeta' },
+      idea.stage ? h('span', { class: 'chip stage' }, stageTitle) : null,
+      ideaAppliedBadge(idea),
+      h('span', { class: 'grow' }),
+      button(open ? t('h.idea.less') : t('h.idea.more'), toggle, 'btn small ghost', { 'aria-expanded': open ? 'true' : 'false' })
+    ),
+    open
+      ? h(
+          'div',
+          { class: 'idetail' },
+          h('label', { class: 'fl' }, h('span', null, t('h.idea.detail')), textarea(`i:${idea.id}:detail`, idea.detail, t('h.idea.detailPh'), (v) => edit((it) => { it.detail = v }), 2)),
+          h('label', { class: 'fl' }, h('span', null, t('h.idea.how')), textarea(`i:${idea.id}:how`, idea.how, t('h.idea.howPh'), (v) => edit((it) => { it.how = v }), 2)),
+          h(
+            'label',
+            { class: 'fl' },
+            h('span', null, t('h.idea.stage')),
+            select(`i:${idea.id}:stage`, idea.stage, [['', t('h.idea.stageNone')], ...stages.map((x): [string, string] => [x.id, x.title])], (v) => edit((it) => { it.stage = v }, true), t('h.idea.stage'))
+          ),
+          h('label', { class: 'fl' }, h('span', null, t('h.idea.noteLabel')), textarea(`i:${idea.id}:note`, idea.note, t('h.idea.note'), (v) => edit((it) => { it.note = v }), 1)),
+          h('div', { class: 'row' }, button(t('h.idea.discuss'), () => discussIdea(idea), 'btn small'))
+        )
+      : idea.detail
+        ? h('p', { class: 'ipreview muted small', onclick: toggle }, truncate(idea.detail, 120))
+        : null
   )
+}
+
+function discussIdea(idea: Idea): void {
+  ui.chatDraft = t('h.idea.discussMsg', { title: idea.text.trim() })
+  ui.sub = 'chat'
+  render()
+  requestAnimationFrame(() => app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus())
 }
 
 function addIdea(text: string): void {
   const value = text.trim()
   if (!value) return
   update((d) => {
-    d.design.ideas.push({ id: newId('i'), text: value, status: 'new', author: 'me', note: '', createdAt: new Date().toISOString() })
+    d.design.ideas.push({ id: newId('i'), text: value, status: 'new', author: 'me', note: '', createdAt: new Date().toISOString(), detail: '', how: '', stage: '', applied: '' })
   }, false)
 }
 
@@ -968,8 +1019,21 @@ function stageCard(st: FlowStage, i: number): HTMLElement {
         h('label', { class: 'fl' }, h('span', null, t('h.flow.points')), textarea(`st:${st.id}:points`, st.points.join('\n'), t('h.flow.pointsPh'), (v) => editStage(st.id, (x) => { x.points = splitLines(v) }), 2)),
         h('label', { class: 'fl' }, h('span', null, t('h.flow.open')), textarea(`st:${st.id}:open`, st.open.join('\n'), '', (v) => editStage(st.id, (x) => { x.open = splitLines(v) }), 2))
       ),
-      h('label', { class: 'fl' }, h('span', null, t('h.flow.output')), input(`st:${st.id}:output`, st.output, t('h.flow.outputPh'), (v) => editStage(st.id, (x) => { x.output = v })))
+      h('label', { class: 'fl' }, h('span', null, t('h.flow.output')), input(`st:${st.id}:output`, st.output, t('h.flow.outputPh'), (v) => editStage(st.id, (x) => { x.output = v }))),
+      stageIdeas(st)
     )
+  )
+}
+
+/** The adopted ideas that belong to this step, so the summary shows where each one went. */
+function stageIdeas(st: FlowStage): HTMLElement | null {
+  const ideas = hub.design.ideas.filter((i) => i.stage === st.id && i.status === 'adopted')
+  if (!ideas.length) return null
+  return h(
+    'div',
+    { class: 'fl stageideas' },
+    h('span', null, t('h.flow.ideas')),
+    h('div', { class: 'chips' }, ideas.map((i) => h('span', { class: `chip adopted ${ideaPending(i) ? 'pendingidea' : ''}`, title: [i.detail, i.how].filter(Boolean).join('\n\n') || i.text }, i.text, ideaPending(i) ? ` · ${t('h.idea.pending')}` : '')))
   )
 }
 

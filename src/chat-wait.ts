@@ -4,9 +4,12 @@
 // conversation in its memory, nothing is typed into a terminal from outside, and it works the same
 // when Orca runs on a server and the hub is open on a PC.
 //
-// While it waits it keeps `listener` in the file fresh, which tells the hub not to start another
-// agent. A newer agent for the same conversation takes over (the older one gets STOP), a cleared
-// conversation stops it, and after an hour without messages it ends by itself.
+// While it waits it keeps `listener` in the file fresh (a heartbeat every few minutes), which tells
+// the hub not to start another agent. There is no idle limit: training runs for hours and the
+// conversation should still be there after. It ends when the agent's terminal closes (the heartbeat
+// stops), when a newer agent takes over (the older one gets STOP) or when the conversation is
+// cleared. Claude Code waits in the background (no tokens while it waits, re-run every ~2 hours);
+// Codex waits in the foreground, re-running every 8 minutes.
 //
 // Written by the worker (or the server helper) next to the prompts it hands over; plain Python 3,
 // standard library only.
@@ -30,7 +33,10 @@ from datetime import datetime, timedelta, timezone
 HUB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'project.rnote'))
 POLL_S = 2
 BUSY_MIN = 20
-IDLE_STOP_MIN = 60
+# the hub counts a listener as gone this long after its last heartbeat
+ALIVE_MIN = 12
+HEARTBEAT_S = float(os.environ.get('RNOTE_HEARTBEAT_S') or 300)
+MAX_MINUTES = 115
 ID_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,80}$')
 
 TEXT = {
@@ -41,7 +47,6 @@ TEXT = {
         'stop': '[연구노트 대화] STOP: {why} 더 기다리지 말고 대화를 마쳐 주세요.',
         'reset': '대화가 초기화됐어요.',
         'taken': '다른 에이전트가 이 대화를 이어받았어요.',
-        'idle': '한 시간 넘게 새 메시지가 없어요. 다음 메시지가 오면 연구노트가 새로 시작해요.',
         'nofile': '.rnote/project.rnote를 읽지 못했어요.',
     },
     'en': {
@@ -51,7 +56,6 @@ TEXT = {
         'stop': '[Research Note chat] STOP: {why} Do not wait any more; end the conversation.',
         'reset': 'The conversation was cleared.',
         'taken': 'Another agent took over this conversation.',
-        'idle': 'No new message for over an hour. The Research Note starts afresh when one comes.',
         'nofile': 'Could not read .rnote/project.rnote.',
     },
 }
@@ -63,13 +67,6 @@ def now():
 
 def iso(t):
     return t.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-
-
-def parse_time(s):
-    try:
-        return datetime.fromisoformat(str(s).replace('Z', '+00:00'))
-    except ValueError:
-        return None
 
 
 def load():
@@ -121,7 +118,8 @@ def later(chat, x, y):
 
 
 def command(a, token, after):
-    return 'python3 .rnote/agent/chat_wait.py --chat %s --agent %s --lang %s --token %s --after %s' % (a.chat, a.agent, a.lang, token, after or '-')
+    extra = ' --minutes %g' % a.minutes if a.minutes != 8 else ''
+    return 'python3 .rnote/agent/chat_wait.py --chat %s --agent %s --lang %s --token %s --after %s%s' % (a.chat, a.agent, a.lang, token, after or '-', extra)
 
 
 def main():
@@ -139,7 +137,8 @@ def main():
         if not ID_RE.match(v):
             sys.exit('bad argument: %r' % v)
     T = TEXT[a.lang]
-    minutes = min(max(a.minutes, 0.01), 9)
+    a.minutes = min(max(a.minutes, 0.01), MAX_MINUTES)
+    minutes = a.minutes
 
     def stop(why):
         print(T['stop'].format(why=why))
@@ -164,12 +163,28 @@ def main():
     start = time.time()
     data['listener'] = {
         'chat': a.chat, 'agent': a.agent, 'token': token,
-        'until': iso(now() + timedelta(minutes=minutes + 2)), 'busy': False, 'seen': seen,
+        'until': iso(now() + timedelta(minutes=ALIVE_MIN)), 'busy': False, 'seen': seen,
     }
     save(data)
+    beat = time.time()
 
     last_mtime = None
     while True:
+        if time.time() - beat > HEARTBEAT_S:
+            beat = time.time()
+            data = load()
+            if data is None:
+                stop(T['nofile'])
+            cur = data.get('listener') if isinstance(data.get('listener'), dict) else None
+            if cur and cur.get('token') != token:
+                stop(T['taken'])
+            if chat_of(data)[0] != a.chat:
+                stop(T['reset'])
+            data['listener'] = {
+                'chat': a.chat, 'agent': a.agent, 'token': token,
+                'until': iso(now() + timedelta(minutes=ALIVE_MIN)), 'busy': False, 'seen': seen,
+            }
+            save(data)
         try:
             mtime = os.stat(HUB).st_mtime_ns
         except OSError:
@@ -200,14 +215,6 @@ def main():
                 print(command(a, token, new[-1].get('id', '')))
                 return
         if time.time() - start > minutes * 60:
-            last = [parse_time(m.get('createdAt')) for m in chat if m.get('role') == 'me']
-            last = [t for t in last if t]
-            if last and now() - max(last) > timedelta(minutes=IDLE_STOP_MIN):
-                cur = data.get('listener') if isinstance(data.get('listener'), dict) else None
-                if cur and cur.get('token') == token:
-                    del data['listener']
-                    save(data)
-                stop(T['idle'])
             print(T['wait'])
             print(command(a, token, seen))
             return

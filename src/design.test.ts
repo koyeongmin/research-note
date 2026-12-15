@@ -173,7 +173,9 @@ test('the chat prompt tells the agent to wait for the next message in the same t
   for (const lang of ['ko', 'en'] as const) {
     const p = buildPrompt({ kind: 'chat' }, hub, 'claude', lang)
     assert.ok(p.includes(`python3 .rnote/agent/chat_wait.py --chat c-abc123 --agent claude --lang ${lang} --after m-3`))
-    assert.ok(p.includes('600000'))
+    assert.ok(p.includes('run_in_background'))
+    assert.ok(p.includes('--minutes 110'))
+    assert.ok(buildPrompt({ kind: 'chat' }, hub, 'codex', lang).includes('600000'))
     assert.ok(p.includes('STOP'))
   }
   // the organize task is one-off: no waiting

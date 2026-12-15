@@ -57,8 +57,10 @@ The design stage has two views.
 - One agent serves the whole conversation. The first message starts Claude Code or Codex with the skill and the note;
   after each answer the agent waits in that same tab (`.rnote/agent/chat_wait.py`) and picks up your next message as
   soon as the note is saved, so the skill and the earlier conversation are never sent again. Turn on auto save in
-  Orca's settings and you never have to save by hand. A new agent starts only when none is waiting (its tab was
-  closed, or nothing was said for an hour), when you pick the other agent, or when you press **Send with a new agent**.
+  Orca's settings and you never have to save by hand. There is no time limit: the agent keeps waiting while training
+  runs for hours (Claude Code waits in the background and uses no tokens meanwhile; Codex checks back every 8 minutes).
+  A new agent starts only when none is waiting (its tab was closed), when you pick the other agent, or when you press
+  **Send with a new agent**.
   Nothing is ever typed into a terminal from outside. The agent writes its answer and the summary into
   `.rnote/project.rnote`.
 - Design fields written in earlier versions (research question, hypothesis…) stay under **Design fields from the

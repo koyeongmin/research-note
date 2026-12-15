@@ -17,9 +17,9 @@ async function project(hub: Hub): Promise<string> {
   return root
 }
 
-function run(root: string, args: string[]): Promise<{ out: string; code: number }> {
+function run(root: string, args: string[], env: Record<string, string> = {}): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
-    execFile('python3', ['.rnote/agent/chat_wait.py', ...args], { cwd: root, timeout: 20000 }, (err, stdout, stderr) => {
+    execFile('python3', ['.rnote/agent/chat_wait.py', ...args], { cwd: root, timeout: 20000, env: { ...process.env, ...env } }, (err, stdout, stderr) => {
       resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
     })
   })
@@ -82,14 +82,22 @@ test('chat_wait.py hands over new messages, waits, and stops when taken over or 
   await fs.rm(root, { recursive: true, force: true })
 })
 
-test('chat_wait.py ends by itself after an hour without messages', async () => {
+test('chat_wait.py has no idle limit and keeps its heartbeat while it waits', async () => {
   const hub = emptyHub('t0')
   hub.design.chatId = 'c-abc123'
-  const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
-  hub.design.chat = [msg('m-1', 'me', 'hello', old), msg('m-2', 'claude', 'hi', old)]
+  const old = new Date(Date.now() - 6 * 3600 * 1000).toISOString()
+  hub.design.chat = [msg('m-1', 'me', 'training started, back in a few hours', old), msg('m-2', 'claude', 'ok', old)]
   const root = await project(hub)
-  const r = await run(root, ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'ko', '--minutes', '0.02'])
-  assert.ok(r.out.includes('STOP'), r.out)
-  assert.equal((await read(root)).listener, null)
+  let first = ''
+  const watch = setInterval(() => {
+    void read(root).then((h) => { if (!first && h.listener) first = h.listener.until }).catch(() => {})
+  }, 200)
+  const r = await run(root, ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'ko', '--minutes', '0.06'], { RNOTE_HEARTBEAT_S: '1' })
+  clearInterval(watch)
+  assert.ok(!r.out.includes('STOP'), r.out)
+  assert.ok(r.out.includes('--minutes 0.06'), r.out) // the next run keeps the same length
+  const h = await read(root)
+  assert.ok(first && h.listener && Date.parse(h.listener.until) > Date.parse(first), `${first} -> ${h.listener?.until}`)
+  assert.ok(liveListener(h, 'claude'))
   await fs.rm(root, { recursive: true, force: true })
 })

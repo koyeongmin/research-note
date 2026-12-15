@@ -111,7 +111,20 @@ function baseRules(lang: Lang): string {
 /** The command the conversation's agent waits with; `after` is the message the launch answers. */
 export function waitCommand(hub: Hub, agent: AgentId, lang: Lang): string {
   const after = lastMineId(hub)
-  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${after ? ` --after ${after}` : ''}`
+  // Claude Code waits in the background (no tokens meanwhile), so one run may last ~2 hours
+  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${after ? ` --after ${after}` : ''}${agent === 'claude' ? ' --minutes 110' : ''}`
+}
+
+/** How to run the wait: in the background where the agent supports it, so waiting costs nothing. */
+function howToWait(agent: AgentId, lang: Lang): string {
+  if (agent === 'claude') {
+    return lang === 'ko'
+      ? '   - 이 명령은 Bash 도구의 run_in_background로 실행하고 timeout은 7200000ms(2시간)로 해 주세요. 실행해 두고 이번 턴은 끝내요. 명령이 끝나면 알림이 오니 그때 출력을 읽어요(학습 결과를 기다리느라 몇 시간이 걸려도 괜찮아요).'
+      : '   - Run it with the Bash tool\'s run_in_background and a 7200000 ms (2 hour) timeout, then end your turn. You are notified when it ends; read its output then (it may be hours while training runs, and that is fine).'
+  }
+  return lang === 'ko'
+    ? '   - 명령 실행 제한 시간을 600000ms(10분)로 해 주세요.'
+    : '   - Give the command a 600000 ms (10 minute) timeout.'
 }
 
 function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
@@ -123,7 +136,8 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
         '2. 대화로 정해지거나 바뀐 내용을 design.flow에 반영해요. 논의 중인 단계는 status를 "discussing"으로, 확정된 단계는 "decided"로 해요.',
         '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남겨요. status는 사람이 정하니 바꾸지 마세요.',
         `4. 파일에 답을 쓴 다음, 이 명령으로 사람의 다음 메시지를 기다려요: ${wait}`,
-        '   - 명령 실행 제한 시간을 600000ms(10분)로 해 주세요. 새 메시지가 오면 그 내용과 다음에 실행할 명령이 출력돼요.',
+        howToWait(agent, 'ko'),
+        '   - 새 메시지가 오면 그 내용과 다음에 실행할 명령이 출력돼요. 기다리는 시간에는 제한이 없어요.',
         '   - 출력에 나온 메시지에 1~3번대로 답하고, 출력에 나온 명령으로 다시 기다리기를 반복해요. 새 메시지가 없다고 나오면 같은 명령을 다시 실행해요.',
         '   - "STOP"이 나오면 더 기다리지 말고 끝내요. 기다리는 동안 다른 작업은 하지 마세요.',
         '   - python3이 없으면 python으로 실행해요. 파일이 없거나 명령이 실패하면 그 사실을 터미널에 알리고 끝내요.'
@@ -134,7 +148,8 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
         '2. Reflect what the conversation decided or changed in design.flow. Set a step being discussed to "discussing" and a settled one to "decided".',
         '3. When a new direction or alternative comes up, add it to design.ideas as a card. Leave status alone; people decide it.',
         `4. Once your answer is in the file, wait for the person's next message with this command: ${wait}`,
-        '   - Give the command a 600000 ms (10 minute) timeout. When a message comes, it prints the message and the command to run next.',
+        howToWait(agent, 'en'),
+        '   - When a message comes, it prints the message and the command to run next. There is no limit on how long you wait.',
         '   - Answer the printed message as in 1–3, then wait again with the printed command, and so on. If it says there is no new message yet, run the same command again.',
         '   - On "STOP", stop waiting and finish. Do nothing else while waiting.',
         '   - Use python if python3 is missing. If the file is missing or the command fails, say so in the terminal and finish.'

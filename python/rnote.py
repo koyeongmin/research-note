@@ -1105,6 +1105,8 @@ def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
         entry["stoppedAt"] = job["stopRequestedAt"]
     if isinstance(job.get("docker"), dict):
         entry["image"] = job["docker"].get("image") or "(script)"
+        if job["docker"].get("scriptFile"):
+            entry["script"] = str(job["docker"]["scriptFile"])[:300]
     return entry
 
 
@@ -1193,24 +1195,37 @@ def note_runner(root: str) -> Dict[str, Any]:
     return runner if isinstance(runner, dict) else {}
 
 
-def _docker_settings(root: str, image: Optional[str], script: Optional[str], host: bool) -> Optional[Dict[str, str]]:
+def _docker_settings(root: str, image: Optional[str], script: Optional[str], script_file: Optional[str], host: bool) -> Optional[Dict[str, str]]:
+    """How to run in a container: an image with the default script, the person's script text, or a
+    run script already on this machine (run in place). None: on this machine itself."""
     if host:
         return None
-    if image is None and script is None:
+    if image is None and script is None and script_file is None:
         note = note_runner(root)
         if not note.get("docker"):
             return None
-        image, script = str(note.get("image") or ""), str(note.get("script") or "")
+        use = str(note.get("use") or ("text" if note.get("script") else "default"))
+        image = str(note.get("image") or "")
+        script = str(note.get("script") or "") if use == "text" else ""
+        script_file = str(note.get("scriptFile") or "") if use == "file" else None
+        if use == "file" and not script_file:
+            raise SystemExit(_say("연구노트에 실행 스크립트 파일 경로가 비어 있어요.", "The research note's run script path is empty."))
     image = (image or "").strip()
     script = (script or "").strip()
+    path = ""
+    if script_file:
+        path = os.path.expanduser(script_file.strip())
+        path = os.path.normpath(path if os.path.isabs(path) else os.path.join(root, path))
+        if not os.path.isfile(path):
+            raise SystemExit(_say(f"실행 스크립트 파일이 없어요: {path}", f"No run script file at {path}"))
     if image and not DOCKER_IMAGE_RE.match(image):
         raise SystemExit(_say(f"도커 이미지 이름이 올바르지 않아요: {image!r}", f"Not a docker image name: {image!r}"))
-    if not image and not script:
+    if not image and not script and not path:
         raise SystemExit(_say("도커로 실행하려면 이미지 이름(또는 실행 스크립트)이 필요해요.",
                               "Running in docker needs an image name (or a run script)."))
     if len(script) > DOCKER_SCRIPT_MAX:
         raise SystemExit(_say("실행 스크립트가 너무 길어요.", "The run script is too long."))
-    return {"image": image, "script": script}
+    return {"image": image, "script": script, "file": path}
 
 
 def start_job(
@@ -1224,6 +1239,7 @@ def start_job(
     docker_image: Optional[str] = None,
     docker_script: Optional[str] = None,
     host: bool = False,
+    docker_script_file: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Starts `command` under a detached supervisor and returns its job record. In a container when
     a docker image or run script is given, or (unless `host`) when the research note's run settings
@@ -1232,8 +1248,8 @@ def start_job(
     d = _ensure(root)
     os.makedirs(d["jobs"], exist_ok=True)
     _jobs_gitignore(d["jobs"])
-    docker = _docker_settings(root, docker_image, docker_script, host)
-    if not command:
+    docker = _docker_settings(root, docker_image, docker_script, docker_script_file, host)
+    if not command and not (docker and docker["file"]):  # a script file may hold the whole run
         raise SystemExit(_say("실행할 명령이 없어요: rnote.py run -- python train.py ...",
                               "Nothing to run: rnote.py run -- python train.py ..."))
     shell = len(command) == 1 and any(c.isspace() for c in command[0])
@@ -1247,6 +1263,9 @@ def start_job(
         line = command[0] if shell else shlex.join(command)
     except Exception:
         line = " ".join(command)
+    run_command = line
+    if not command and docker:
+        line = f"bash {docker['file']}"
     job: Dict[str, Any] = {
         "schema": JOB_SCHEMA,
         "id": job_id,
@@ -1257,6 +1276,7 @@ def start_job(
         "command": command,
         "shell": shell,
         "commandLine": line,
+        "runCommand": run_command,
         "cwd": os.path.abspath(cwd or os.getcwd()),
         "gpu": (gpu or "").strip(),
         "log": os.path.relpath(_job_path(root, job_id, "log"), root),
@@ -1271,7 +1291,10 @@ def start_job(
         "runs": [],
         "tail": "",
     }
-    if docker:
+    if docker and docker["file"]:
+        # the person's own script, run where it is (it may use files beside it)
+        job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": True, "scriptFile": docker["file"]}
+    elif docker:
         job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": bool(docker["script"])}
         with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/usr/bin/env bash\n" + (docker["script"] or DOCKER_SCRIPT).rstrip() + "\n")
@@ -1362,7 +1385,7 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
     docker = job.get("docker") if isinstance(job.get("docker"), dict) else None
     if docker:
         gpu = str(job.get("gpu") or "")
-        env.update({"RNOTE_IMAGE": docker.get("image") or "", "RNOTE_COMMAND": job.get("commandLine") or "",
+        env.update({"RNOTE_IMAGE": docker.get("image") or "", "RNOTE_COMMAND": job.get("runCommand", job.get("commandLine")) or "",
                     "RNOTE_GPUS": f'"device={gpu}"' if gpu else "all", "RNOTE_CONTAINER": docker["container"],
                     "RNOTE_PROJECT": root, "RNOTE_VERSION": job.get("version") or ""})
     elif job.get("gpu"):
@@ -1376,8 +1399,15 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
         kwargs["start_new_session"] = True  # its own group, so a stop reaches its workers too
     job["supervisorPid"] = os.getpid()
     try:
-        if docker:
-            cmd: Any = ["bash", _job_path(root, job_id, "sh")]
+        if docker and docker.get("scriptFile"):
+            import shlex
+
+            # the command also comes as arguments, for scripts that end in "$@"
+            words = shlex.split(job["command"][0]) if job.get("shell") else list(job.get("command") or [])
+            cmd: Any = ["bash", docker["scriptFile"], *words]
+            kwargs["cwd"] = root
+        elif docker:
+            cmd = ["bash", _job_path(root, job_id, "sh")]
             kwargs["cwd"] = root
         else:
             cmd = job["command"][0] if job.get("shell") else job["command"]
@@ -1771,14 +1801,9 @@ def _job_cmd(args: argparse.Namespace) -> List[str]:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    script = None
-    if args.docker_script:
-        with open(args.docker_script, "r", encoding="utf-8") as f:
-            script = f.read()
-    elif args.docker_script_text is not None:
-        script = args.docker_script_text
     job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu,
-                    docker_image=args.docker_image, docker_script=script, host=args.host)
+                    docker_image=args.docker_image, docker_script=args.docker_script_text, host=args.host,
+                    docker_script_file=args.docker_script)
     print(_job_line(job))
     if isinstance(job.get("docker"), dict):
         print(_say(f"  도커: {job['docker'].get('image') or '(스크립트)'}, 컨테이너 {job['docker']['container']}",
@@ -1816,7 +1841,8 @@ def _print_job(root: str, job: Dict[str, Any], lines: int) -> None:
             print(f"  {k}: {job[k]}")
     if isinstance(job.get("docker"), dict):
         dk = job["docker"]
-        print(f"  docker: {dk.get('image') or '-'} (container {dk.get('container')}{', own script' if dk.get('custom') else ''})")
+        own = f", script {dk['scriptFile']}" if dk.get("scriptFile") else (", own script" if dk.get("custom") else "")
+        print(f"  docker: {dk.get('image') or '-'} (container {dk.get('container')}{own})")
     if job.get("runs"):
         print(f"  runs: {', '.join(job['runs'])}")
     tail = _tail(os.path.join(root, job.get("log") or ""), lines=lines, limit=20000) if lines else ""
@@ -1908,10 +1934,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--author", help="claude, codex, user ...")
     sp.add_argument("--gpu", help="sets CUDA_VISIBLE_DEVICES (in docker: --gpus), e.g. 0 or 0,1")
     sp.add_argument("--docker-image", help="run in a container of this image (default: the research note's run settings)")
-    sp.add_argument("--docker-script", metavar="FILE", help="your own container run script (see DOCKER_SCRIPT in rnote.py)")
+    sp.add_argument("--docker-script", metavar="FILE", help="run this script of yours (in place) to start the container; it gets the command as arguments and RNOTE_* values (see DOCKER_SCRIPT in rnote.py)")
     sp.add_argument("--docker-script-text", help=argparse.SUPPRESS)
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
-    sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4")
+    sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
 
     sp = sub.add_parser("jobs", help="runs started with `run`, one line each")

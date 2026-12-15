@@ -184,6 +184,9 @@ textarea:disabled, input:disabled { opacity: .7; }
 .scriptbox textarea.script { font-family: var(--mono); font-size: 12px; font-variant-ligatures: none; white-space: pre; overflow-x: auto; line-height: 1.45; }
 .scriptbox .row .spacer { flex: 1; }
 .scriptview pre { margin-top: 6px; }
+.imagepick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.imagepick select { flex: 1 1 420px; min-width: 0; max-width: 100%; }
+.runform .row.wide, .runform p.wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; }
 .sec.train .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sec.train .notice { margin-top: 10px; }
 .tabtag { align-self: flex-end; font-size: 10.5px; color: var(--muted-fg); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-bottom: 2px; }

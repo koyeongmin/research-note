@@ -1,10 +1,46 @@
 // Where a training run happens: on the server itself, or in a docker container. The settings live
 // in project.rnote ("runner"), so the start button (on a PC or the server) and an agent running
 // `rnote.py run` use the same environment. rnote.py runs the container with a run script: its own
-// default (DOCKER_SCRIPT below, the same lines as in rnote.py), or the person's.
+// default (DOCKER_SCRIPT below, the same lines as in rnote.py), the person's text, or a script file
+// already on the server (run in place, with the command as its arguments).
 import type { Lang } from './i18n'
 
-export type Runner = { docker: boolean; image: string; script: string }
+export const SCRIPT_USES = ['default', 'text', 'file'] as const
+export type ScriptUse = (typeof SCRIPT_USES)[number]
+export type Runner = { docker: boolean; image: string; use: ScriptUse; script: string; scriptFile: string }
+
+/** A docker image on the server, as `docker images` lists it. */
+export type DockerImage = { ref: string; size: string; age: string }
+export const DOCKER_IMAGES_MAX = 100
+/** The `docker images` format parseDockerImages reads. */
+export const DOCKER_IMAGES_FORMAT = '{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}'
+
+/** `docker images` output to a list: untagged images left out, each name once, newest first as listed. */
+export function parseDockerImages(text: string): DockerImage[] {
+  const out: DockerImage[] = []
+  const seen = new Set<string>()
+  for (const line of text.split('\n')) {
+    const [ref = '', size = '', age = ''] = line.trim().split('\t')
+    if (!ref || ref.includes('<none>') || seen.has(ref) || !DOCKER_IMAGE_RE.test(ref)) continue
+    seen.add(ref)
+    out.push({ ref, size: size.slice(0, 20), age: age.slice(0, 40) })
+    if (out.length >= DOCKER_IMAGES_MAX) break
+  }
+  return out
+}
+
+export function normDockerImages(v: unknown): DockerImage[] {
+  if (!Array.isArray(v)) return []
+  const lines = v.map((x) => {
+    const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : {}
+    const s = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : '')
+    return [s('ref'), s('size'), s('age')].join('\t')
+  })
+  return parseDockerImages(lines.join('\n'))
+}
+
+export const SCRIPT_PATH_MAX = 500
+const SCRIPT_PATH_RE = /^[^\n\r\0]{1,500}$/
 
 export const DOCKER_IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$/
 export const DOCKER_SCRIPT_MAX = 8000
@@ -42,24 +78,40 @@ export function dockerScriptTemplate(lang: Lang): string {
 }
 
 export function defaultRunner(): Runner {
-  return { docker: false, image: '', script: '' }
+  return { docker: false, image: '', use: 'default', script: '', scriptFile: '' }
 }
 
 export function normRunner(v: unknown): Runner {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
   const image = typeof o.image === 'string' ? o.image.trim().slice(0, 255) : ''
   const script = typeof o.script === 'string' ? o.script.slice(0, DOCKER_SCRIPT_MAX) : ''
-  return { docker: o.docker === true, image, script }
+  const scriptFile = typeof o.scriptFile === 'string' ? o.scriptFile.trim().slice(0, SCRIPT_PATH_MAX) : ''
+  // before `use` existed, a written script meant using it
+  const use = SCRIPT_USES.includes(o.use as ScriptUse) ? (o.use as ScriptUse) : script ? 'text' : 'default'
+  return { docker: o.docker === true, image, use, script, scriptFile }
 }
 
 export function runnerIsDefault(r: Runner): boolean {
-  return !r.docker && !r.image && !r.script
+  return !r.docker && !r.image && !r.script && !r.scriptFile && r.use === 'default'
+}
+
+/** A script path as it may be handed to rnote.py ('' when it can't be). */
+export function cleanScriptPath(v: string): string {
+  const p = v.trim()
+  return SCRIPT_PATH_RE.test(p) ? p : ''
 }
 
 /** What a docker run needs, or why it can't start: '' when fine. */
-export function runnerProblem(r: Runner): '' | 'image' | 'missing' {
+export function runnerProblem(r: Runner): '' | 'image' | 'missing' | 'file' {
   if (!r.docker) return ''
   if (r.image && !DOCKER_IMAGE_RE.test(r.image)) return 'image'
-  if (!r.image && !r.script.trim()) return 'missing'
-  return ''
+  if (r.use === 'file') return cleanScriptPath(r.scriptFile) ? '' : 'file'
+  if (r.use === 'text') return r.script.trim() ? '' : 'missing'
+  return r.image ? '' : 'missing'
+}
+
+/** The run's docker part as the start request carries it (null: not in docker). */
+export function runnerStart(r: Runner): { image: string; script: string; scriptFile: string } | null {
+  if (!r.docker) return null
+  return { image: r.image, script: r.use === 'text' ? r.script : '', scriptFile: r.use === 'file' ? r.scriptFile.trim() : '' }
 }

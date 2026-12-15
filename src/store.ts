@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
+import { DOCKER_IMAGES_FORMAT, parseDockerImages, type DockerImage } from './runner'
 import {
   detailOf,
   effectiveArchitecture,
@@ -308,6 +309,16 @@ export async function refreshTools(root: string): Promise<string[]> {
   return done
 }
 
+/** The docker images on this machine; [] when docker isn't there (or can't be asked). */
+export async function dockerImages(): Promise<{ images: DockerImage[]; error: string }> {
+  return new Promise((resolve) => {
+    execFile('docker', ['images', '--format', DOCKER_IMAGES_FORMAT], { timeout: 15000, windowsHide: true, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+      if (err) resolve({ images: [], error: (`${stderr}`.trim() || err.message).slice(0, 300) })
+      else resolve({ images: parseDockerImages(`${stdout}`), error: '' })
+    })
+  })
+}
+
 /** Pythons to try, in order: the first one that exists runs rnote.py. */
 const PYTHONS = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']
 
@@ -335,10 +346,12 @@ export async function startJob(root: string, command: string, job: JobStart, aut
   // the environment is always said, so a run started here never depends on a not-yet-saved note
   if (job.docker) {
     if (job.docker.image) args.push('--docker-image', job.docker.image)
-    if (job.docker.script.trim()) args.push('--docker-script-text', job.docker.script)
+    if (job.docker.scriptFile) args.push('--docker-script', job.docker.scriptFile)
+    else if (job.docker.script.trim()) args.push('--docker-script-text', job.docker.script)
   } else args.push('--host')
-  // one argument: rnote.py hands a command with spaces to the shell, as typed
-  args.push('--', command.trim())
+  // one argument: rnote.py hands a command with spaces to the shell, as typed (a script file
+  // may run without one)
+  if (command.trim()) args.push('--', command.trim())
   for (const python of PYTHONS) {
     const r = await new Promise<{ code: number | string; out: string }>((resolve) => {
       execFile(python, args, { cwd: root, timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {

@@ -7,11 +7,12 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { cleanJobStart, emptyHub, encodeHub, HELPER_PROTOCOL, jobSilent, mergeHub, normalizeHub, type Hub, type Job } from './hub'
 import { helperPass, resetHelperState } from './helper'
+import { requestRunnable } from './hub'
 import { buildPrompt, tabTag } from './prompts'
 import { builtinSkill, type Skill } from './skills'
 import { skillTasks } from './skill-tasks'
 import { PLUGIN_VERSION } from './version'
-import { DOCKER_SCRIPT, dockerScriptTemplate, normRunner, runnerProblem } from './runner'
+import { DOCKER_SCRIPT, dockerScriptTemplate, normRunner, parseDockerImages, runnerProblem, runnerStart, type Runner } from './runner'
 import { rnotePy } from './generated/assets'
 import * as store from './store'
 
@@ -291,7 +292,7 @@ test('docker: the note\'s run settings are used by rnote.py run (unless --host),
   const root = await project()
   const hub = normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
   // a stand-in for docker run: shows what the script gets, then runs the command here
-  hub.runner = { docker: true, image: 'pytorch/pytorch:2.4.0', script: 'echo "IMG=$RNOTE_IMAGE GPUS=$RNOTE_GPUS NAME=$RNOTE_CONTAINER JOB=$RNOTE_JOB"\nexec bash -lc "$RNOTE_COMMAND"' }
+  hub.runner = { docker: true, image: 'pytorch/pytorch:2.4.0', use: 'text', scriptFile: '', script: 'echo "IMG=$RNOTE_IMAGE GPUS=$RNOTE_GPUS NAME=$RNOTE_CONTAINER JOB=$RNOTE_JOB"\nexec bash -lc "$RNOTE_COMMAND"' }
   await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
   assert.ok(encodeHub(hub).includes('"runner"'))
 
@@ -315,7 +316,7 @@ test('docker: the note\'s run settings are used by rnote.py run (unless --host),
   assert.notEqual(bad.code, 0)
 
   // the start button passes the environment itself (never depending on an unsaved note)
-  const viaStore = await store.startJob(root, 'python3 train.py 1', { title: '', version: '', gpu: '', docker: { image: 'img:2', script: 'echo "IMG=$RNOTE_IMAGE"\nexec bash -lc "$RNOTE_COMMAND"' } })
+  const viaStore = await store.startJob(root, 'python3 train.py 1', { title: '', version: '', gpu: '', docker: { image: 'img:2', script: 'echo "IMG=$RNOTE_IMAGE"\nexec bash -lc "$RNOTE_COMMAND"', scriptFile: '' } })
   await rnote(root, ['wait', viaStore, '--minutes', '0.5'])
   assert.ok((await fs.readFile(join(root, `.rnote/jobs/${viaStore}.log`), 'utf8')).includes('IMG=img:2'))
   const hostViaStore = await store.startJob(root, 'python3 train.py 1', { title: '', version: '', gpu: '' })
@@ -324,14 +325,23 @@ test('docker: the note\'s run settings are used by rnote.py run (unless --host),
 })
 
 test('docker settings: normalised, validated, merged, and the default script matches rnote.py', () => {
-  assert.deepEqual(normRunner({ docker: true, image: ' img:1 ', script: 'x' }), { docker: true, image: 'img:1', script: 'x' })
-  assert.deepEqual(normRunner('nonsense'), { docker: false, image: '', script: '' })
-  assert.equal(runnerProblem({ docker: true, image: 'a b', script: '' }), 'image')
-  assert.equal(runnerProblem({ docker: true, image: '', script: ' ' }), 'missing')
-  assert.equal(runnerProblem({ docker: false, image: '', script: '' }), '')
+  // a script written before `use` existed is still used
+  assert.deepEqual(normRunner({ docker: true, image: ' img:1 ', script: 'x' }), { docker: true, image: 'img:1', use: 'text', script: 'x', scriptFile: '' })
+  assert.deepEqual(normRunner('nonsense'), { docker: false, image: '', use: 'default', script: '', scriptFile: '' })
+  const r = (x: Partial<Runner>): Runner => ({ docker: true, image: '', use: 'default', script: '', scriptFile: '', ...x })
+  assert.equal(runnerProblem(r({ image: 'a b' })), 'image')
+  assert.equal(runnerProblem(r({ use: 'text', script: ' ' })), 'missing')
+  assert.equal(runnerProblem(r({})), 'missing')
+  assert.equal(runnerProblem(r({ use: 'file' })), 'file')
+  assert.equal(runnerProblem(r({ use: 'file', scriptFile: 'run.sh' })), '', 'a script file may name the image itself')
+  assert.equal(runnerProblem(r({ docker: false })), '')
+  assert.deepEqual(runnerStart(r({ image: 'i:1', use: 'file', scriptFile: ' run.sh ', script: 'old text' })), { image: 'i:1', script: '', scriptFile: 'run.sh' })
+  assert.deepEqual(runnerStart(r({ image: 'i:1', use: 'default', scriptFile: 'run.sh', script: 'x' })), { image: 'i:1', script: '', scriptFile: '' })
   assert.equal(cleanJobStart({ docker: { image: 'bad image', script: '' } }), null)
   assert.equal(cleanJobStart({ docker: { image: '', script: '' } }), null)
-  assert.deepEqual(cleanJobStart({ title: 't', docker: { image: 'img:1', script: '' } })?.docker, { image: 'img:1', script: '' })
+  assert.deepEqual(cleanJobStart({ title: 't', docker: { image: 'img:1', script: '' } })?.docker, { image: 'img:1', script: '', scriptFile: '' })
+  assert.deepEqual(cleanJobStart({ docker: { image: '', script: '', scriptFile: 'tools/run.sh' } })?.docker, { image: '', script: '', scriptFile: 'tools/run.sh' })
+  assert.equal(cleanJobStart({ docker: { image: '', script: '', scriptFile: 'a\nb' } }), null)
   assert.ok(!encodeHub(emptyHub('t0')).includes('"runner"'), 'the default stays out of the file')
 
   const base = emptyHub('t0')
@@ -339,10 +349,59 @@ test('docker settings: normalised, validated, merged, and the default script mat
   outside.runner.image = 'img:from-pc'
   const mine = structuredClone(base)
   mine.runner.docker = true
-  assert.deepEqual(mergeHub(base, outside, mine).runner, { docker: true, image: 'img:from-pc', script: '' })
+  assert.deepEqual(mergeHub(base, outside, mine).runner, { docker: true, image: 'img:from-pc', use: 'default', script: '', scriptFile: '' })
 
   const m = /DOCKER_SCRIPT = """([\s\S]*?)"""/.exec(rnotePy)
   assert.ok(m)
   assert.equal(m![1].replace(/\\\\/g, '\\'), DOCKER_SCRIPT)
   assert.ok(dockerScriptTemplate('ko').endsWith(DOCKER_SCRIPT) && dockerScriptTemplate('en').includes('$RNOTE_CONTAINER'))
+})
+
+test('a run script file on the server runs in place, with the command as its arguments (or none)', async () => {
+  const root = await project()
+  await fs.mkdir(join(root, 'tools'))
+  // an existing team script: a stand-in for its docker run, taking the command as "$@"
+  await fs.writeFile(join(root, 'tools/run.sh'), 'cd "$(dirname "$0")/.."\necho "ARGS=$* CMD=$RNOTE_COMMAND NAME=$RNOTE_CONTAINER"\nif [ $# -eq 0 ]; then set -- python3 train.py 1; fi\nexec "$@"\n')
+  const hub = normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
+  hub.runner = { docker: true, image: '', use: 'file', script: 'ignored', scriptFile: 'tools/run.sh' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+
+  const id = jobIdOf((await rnote(root, ['run', '--', 'python3 train.py 2'])).out)
+  const waited = await rnote(root, ['wait', id, '--minutes', '0.5', '--lines', '40'])
+  assert.equal(waited.code, 0, waited.out)
+  assert.ok(waited.out.includes(`ARGS=python3 train.py 2 CMD=python3 train.py 2 NAME=rnote-${id}`), waited.out)
+  const job = await readJob(root, id)
+  assert.equal(job.docker.scriptFile, join(root, 'tools/run.sh'))
+  assert.equal(job.runs.length, 1)
+  assert.equal((await readHub(root)).jobs.find((j) => j.id === id)?.script, join(root, 'tools/run.sh'))
+
+  // the button with no command: the script runs on its own
+  const bare = await store.startJob(root, '', { title: 'script only', version: '', gpu: '', docker: { image: '', script: '', scriptFile: 'tools/run.sh' } })
+  assert.equal((await rnote(root, ['wait', bare, '--minutes', '0.5'])).code, 0)
+  assert.equal((await readJob(root, bare)).commandLine, `bash ${join(root, 'tools/run.sh')}`)
+  await assert.rejects(store.startJob(root, 'true', { title: '', version: '', gpu: '', docker: { image: '', script: '', scriptFile: 'tools/missing.sh' } }), /missing\.sh/)
+
+  // a queued start of a script with no command may run; a plain one with no command may not
+  const at = new Date().toISOString()
+  const q = { id: 'q', agent: 'job', status: 'pending' as const, createdAt: at, nonce: 'n', handledAt: '', error: '', kind: 'job' as const, prompt: '' }
+  assert.ok(requestRunnable({ ...q, job: { title: '', version: '', gpu: '', docker: { image: '', script: '', scriptFile: 'tools/run.sh' } } }, 'n'))
+  assert.ok(!requestRunnable({ ...q, job: { title: '', version: '', gpu: '' } }, 'n'))
+})
+
+test('docker images: listed from `docker images`, stamped by the server helper for the PC', async () => {
+  const list = parseDockerImages(['lab/train:v2\t8.1GB\t2 days ago', '<none>:<none>\t1GB\t3 weeks ago', 'lab/train:v2\t8.1GB\t2 days ago', 'bad name:x\t1MB\tnow', 'python:3.12-slim\t130MB\t5 weeks ago', ''].join('\n'))
+  assert.deepEqual(list, [{ ref: 'lab/train:v2', size: '8.1GB', age: '2 days ago' }, { ref: 'python:3.12-slim', size: '130MB', age: '5 weeks ago' }])
+
+  resetHelperState()
+  const root = await fs.mkdtemp(join(tmpdir(), 'rnote-images-'))
+  await fs.mkdir(join(root, '.rnote'))
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(emptyHub('t0')))
+  const pass = (images: typeof list | null) => helperPass(root, async () => {}, PLUGIN_VERSION, () => Date.now(), [], undefined, images)
+  assert.equal((await pass(list)).wrote, true)
+  assert.deepEqual((await readHub(root)).helper?.dockerImages, list)
+  assert.equal((await pass(list)).wrote, false, 'same list: no write')
+  assert.equal((await pass(null)).wrote, false, 'unknown (docker not reachable): the stamp stays')
+  assert.deepEqual((await readHub(root)).helper?.dockerImages, list)
+  await pass([list[1]])
+  assert.deepEqual((await readHub(root)).helper?.dockerImages, [list[1]])
 })

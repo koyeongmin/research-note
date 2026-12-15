@@ -258,14 +258,22 @@ Start training with a button, under **Start training** in the **Experiments** ta
 **Run environment** is "On the server" or "Docker container". It is saved in the research note file, so the button
 (from a PC or the server) and the AI starting runs with `rnote.py run` all use the same environment.
 
+- **Pick an image** from the docker images on the server (`docker images`). On the same computer it is read directly;
+  from a PC, the server helper writes the list into the note file (when the file is saved, at most once a minute). A name
+  not in the list can be typed too.
 - **Docker container**: give an image name (e.g. `pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime`) and the default script
   runs it: the project folder at `/workspace`, the GPU field passed as `--gpus` (empty: all), and your own user
   (`--user`) so output files aren't owned by root. Run records (`rnote.log`) carry on inside the container.
-- **Write the run script myself** lets you edit the default script: data folders (`-v /data:/data`), shared memory,
+- **Run script**: Default, Write my own or Script file on the server. **Write my own** lets you edit the default script: data folders (`-v /data:/data`), shared memory,
   environment variables, images from your own registry. `$RNOTE_IMAGE`, `$RNOTE_COMMAND`, `$RNOTE_GPUS`,
   `$RNOTE_CONTAINER`, `$RNOTE_PROJECT`, `$RNOTE_JOB` and `$RNOTE_VERSION` are set. The Stop button stops the container
   by the name given with `--name "$RNOTE_CONTAINER"`, so keep that. The script is saved in the note file: pass secrets
   such as tokens with `--env-file`.
+- **Script file on the server**: give the path of a run script already on the server (from the project folder, or
+  absolute) and it runs in place with bash. The training command comes as its arguments (`"$@"`) and as `$RNOTE_COMMAND`;
+  leave the command empty when the script sets it. Add `--name "$RNOTE_CONTAINER"` to its `docker run` so Stop stops the
+  container too, and pass `-e RNOTE_JOB -e RNOTE_ROOT=<project path in the container>` to link the run records. It runs
+  without a terminal, so leave out `-it`.
 - From the command line: `rnote.py run --docker-image <image>` or `--docker-script <file>`; `--host` ignores the note's setting.
 
 So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's

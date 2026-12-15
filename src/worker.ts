@@ -13,6 +13,7 @@ import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
 import { cleanJobStart, HUB_FILE, hubTemplate } from './hub'
+import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
 import { AGENT_NAME, AGENTS, LAUNCH_PROMPT_MAX, promptPointer, type AgentId } from './prompts'
@@ -603,6 +604,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, reason: failed ? (e as Error).message : jobError(e), ...(failed ? { failed } : {}) }
     }
   })
+  orca.panels.handle('docker.images', async () => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true, images: [] }
+    const r = await store.dockerImages()
+    return { ok: !r.error, images: r.images, ...(r.error ? { error: r.error } : {}) }
+  })
   orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))
   orca.panels.handle('chat.send', async (input) => chatSend(input))
 
@@ -672,6 +679,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Runs wherever this worker runs; it only matters on an Orca server used from another computer,
   // where it launches the agents the hub queued in each workspace's .rnote/project.rnote.
 
+  /** This machine's docker images for the helper's stamp, asked at most once a minute. */
+  let imagesCache: { at: number; images: DockerImage[] | null } = { at: 0, images: null }
+  async function helperImages(): Promise<DockerImage[] | null> {
+    if (Date.now() - imagesCache.at > 60000) {
+      const r = await store.dockerImages()
+      // no docker here: nothing to stamp (an earlier stamp is kept)
+      imagesCache = { at: Date.now(), images: r.error ? null : r.images }
+    }
+    return imagesCache.images
+  }
+
   function helperSchedule(root: string, workspaceId: string): void {
     const prev = helperDebounce.get(root)
     if (prev) clearTimeout(prev)
@@ -679,8 +697,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       root,
       setTimeout(() => {
         helperDebounce.delete(root)
-        codexModels()
-          .then((models) =>
+        Promise.all([codexModels(), helperImages()])
+          .then(([models, images]) =>
             helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root), PLUGIN_VERSION, () => Date.now(), models, async (command, job) => {
               try {
                 const id = await store.startJob(root, command, job)
@@ -689,7 +707,7 @@ export default function activate(orca: OrcaWorkerApi): void {
               } catch (e) {
                 throw new Error(jobError(e))
               }
-            })
+            }, images)
           )
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))

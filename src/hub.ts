@@ -9,7 +9,7 @@ import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
-import { DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normRunner, runnerIsDefault, type Runner } from './runner'
+import { cleanScriptPath, DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normDockerImages, normRunner, runnerIsDefault, type DockerImage, type Runner } from './runner'
 
 export const HUB_SCHEMA = 'rnote.project/1'
 export const HUB_FILE = 'project.rnote'
@@ -205,13 +205,15 @@ export type Job = {
   stoppedAt?: string
   /** Ran in a container of this image ("(script)": the person's run script names it). */
   image?: string
+  /** Started by this run script on the server. */
+  script?: string
 }
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
 export const JOB_SILENT_MS = 15 * 60 * 1000
 
 /** A training run the note asks to start (the command itself travels as the request's prompt).
  *  With `docker`, it runs in a container (an image, and the person's run script if any). */
-export type JobStart = { title: string; version: string; gpu: string; docker?: { image: string; script: string } }
+export type JobStart = { title: string; version: string; gpu: string; docker?: { image: string; script: string; scriptFile: string } }
 const VERSION_ARG_RE = /^v?\d{1,6}$/
 const GPU_ARG_RE = /^[0-9, ]{0,40}$/
 
@@ -226,8 +228,11 @@ export function cleanJobStart(v: unknown): JobStart | null {
   const dk = obj(o.docker)
   const image = str(dk.image).trim()
   const script = str(dk.script)
-  if ((image && !DOCKER_IMAGE_RE.test(image)) || (!image && !script.trim()) || script.length > DOCKER_SCRIPT_MAX) return null
-  return { title, version, gpu, docker: { image, script } }
+  const rawFile = str(dk.scriptFile).trim()
+  const scriptFile = cleanScriptPath(rawFile)
+  if (rawFile && !scriptFile) return null
+  if ((image && !DOCKER_IMAGE_RE.test(image)) || (!image && !script.trim() && !scriptFile) || script.length > DOCKER_SCRIPT_MAX) return null
+  return { title, version, gpu, docker: { image, script: scriptFile ? '' : script, scriptFile } }
 }
 
 export type HelperInfo = {
@@ -237,6 +242,8 @@ export type HelperInfo = {
   seenAt: string
   /** Codex's model list on the server, so the PC can offer the models the server really has. */
   codexModels?: ModelOption[]
+  /** The docker images on the server, so the PC can offer them. */
+  dockerImages?: DockerImage[]
 }
 
 export type Hub = {
@@ -387,6 +394,8 @@ function normHelper(v: unknown): HelperInfo | null {
   const info: HelperInfo = { protocol, version: str(o.version), nonce: str(o.nonce), seenAt: str(o.seenAt) }
   const models = normModelList(o.codexModels)
   if (models.length) info.codexModels = models
+  const images = normDockerImages(o.dockerImages)
+  if (images.length) info.dockerImages = images
   return info
 }
 
@@ -398,7 +407,7 @@ function normListener(v: unknown): Listener | null {
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
-const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
+const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'script', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
 
 function normJob(v: unknown): Job | null {
   const o = obj(v)
@@ -525,8 +534,8 @@ export function encodeHub(hub: Hub): string {
     tail.listener = Object.keys(ideas).length ? hub.listener : listener
   }
   if (hub.helper) {
-    const { codexModels, ...helper } = hub.helper
-    tail.helper = codexModels?.length ? { ...helper, codexModels: encodeModelList(codexModels) } : helper
+    const { codexModels, dockerImages, ...helper } = hub.helper
+    tail.helper = { ...helper, ...(codexModels?.length ? { codexModels: encodeModelList(codexModels) } : {}), ...(dockerImages?.length ? { dockerImages } : {}) }
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
@@ -655,7 +664,9 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
 
 /** Whether the helper may run this request now; anything else is expired, never run. */
 export function requestRunnable(r: AgentRequest, helperNonce: string, now = Date.now()): boolean {
-  if (r.status !== 'pending' || !r.prompt.trim() || !helperNonce || r.nonce !== helperNonce) return false
+  // a run from a script file may have no command of its own
+  const empty = !r.prompt.trim() && !(r.kind === 'job' && r.job?.docker?.scriptFile)
+  if (r.status !== 'pending' || empty || !helperNonce || r.nonce !== helperNonce) return false
   const at = Date.parse(r.createdAt)
   if (!Number.isFinite(at)) return false
   return at <= now + REQUEST_MAX_SKEW_MS && now - at <= REQUEST_MAX_AGE_MS

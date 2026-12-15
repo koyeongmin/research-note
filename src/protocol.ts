@@ -3,6 +3,7 @@
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
 import type { ModelOption } from './models'
 import type { AgentId } from './prompts'
+import type { DockerImage } from './runner'
 
 export {}
 
@@ -35,6 +36,9 @@ declare module 'orca' {
       /** `failed`: it ran but ended at once (its output is in `reason`). */
       output: { ok: boolean; id?: string; remote?: boolean; failed?: boolean; reason?: string }
     }
+    /** The docker images where the focused project is, when that is this computer (`remote`: the
+     *  server helper stamps them into project.rnote instead). */
+    'docker.images': { output: { ok: boolean; remote?: boolean; images: DockerImage[]; error?: string } }
     /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */
     'agent.models': { output: { codex: ModelOption[] } }
     /** What this computer's Orca reports about workspaces and projects, for support. */

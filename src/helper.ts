@@ -10,6 +10,7 @@
 import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type AgentRequest, type Hub, type JobStart } from './hub'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
+import type { DockerImage } from './runner'
 import * as store from './store'
 
 /** Starts the agent; resolves to its terminal when known. */
@@ -46,7 +47,9 @@ export async function helperPass(
   now = () => Date.now(),
   /** Codex's models on this machine, stamped so the PC can offer them. */
   codexModels: ModelOption[] = [],
-  startJob?: StartJob
+  startJob?: StartJob,
+  /** The server's docker images, stamped so the PC can offer them (null: unknown, keep the stamp). */
+  dockerImages: DockerImage[] | null = null
 ): Promise<{ launched: number; wrote: boolean }> {
   const hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
@@ -59,7 +62,8 @@ export async function helperPass(
     hub.helper.protocol !== HELPER_PROTOCOL ||
     hub.helper.version !== version ||
     !hub.helper.nonce ||
-    modelsKey(hub.helper.codexModels) !== modelsKey(codexModels)
+    modelsKey(hub.helper.codexModels) !== modelsKey(codexModels) ||
+    (dockerImages !== null && JSON.stringify(hub.helper.dockerImages ?? []) !== JSON.stringify(dockerImages))
   if (!pending.length && !stale) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
@@ -99,6 +103,7 @@ export async function helperPass(
       if (o.terminalId) r.terminalId = o.terminalId
     }
     trimHandled(h)
+    const images = dockerImages ?? h.helper?.dockerImages ?? []
     h.helper = {
       protocol: HELPER_PROTOCOL,
       version,
@@ -107,6 +112,7 @@ export async function helperPass(
       seenAt: at,
       ...(codexModels.length ? { codexModels } : {})
     }
+    if (images.length) h.helper.dockerImages = images
   })
   return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }
 }

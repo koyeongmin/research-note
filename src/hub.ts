@@ -84,12 +84,16 @@ export type ChatMessage = { id: string; role: string; text: string; createdAt: s
 export const FLOW_STATUSES = ['todo', 'discussing', 'decided'] as const
 export type FlowStatus = (typeof FLOW_STATUSES)[number]
 /**
- * One step of the design summary (with the built-in skill, one step of the data flow: dataset,
- * preprocessing, model…). The agent keeps these in step with the conversation; people edit too.
+ * One node of the design's data-flow graph (a dataset, a preprocessing, a model, a fusion…). The
+ * agent keeps these in step with the conversation; people edit, add, connect and move them too.
  */
 export type FlowStage = {
   id: string
   title: string
+  /** What sort of step it is: one of the skill's sections (data, model…), or 'merge' / 'other'. */
+  kind: string
+  /** The nodes whose data comes into this one (the edges, pointing here). */
+  inputs: string[]
   summary: string
   /** Concrete decisions and settings, one per entry. */
   points: string[]
@@ -98,6 +102,8 @@ export type FlowStage = {
   /** Questions not settled yet. */
   open: string[]
   status: FlowStatus
+  /** Where a person placed it in the drawing; without it the layout places it. */
+  pos?: { x: number; y: number }
 }
 
 export type Design = Record<DesignField, string> & {
@@ -260,15 +266,45 @@ function normFlow(v: unknown, i: number): FlowStage | null {
   const title = str(o.title ?? o.name).trim()
   if (!id && !title) return null
   const status = FLOW_STATUSES.includes(o.status as FlowStatus) ? (o.status as FlowStatus) : 'todo'
-  return {
+  const node: FlowStage = {
     id: id || `s${i + 1}`,
     title: title || id,
+    kind: str(o.kind ?? o.type).trim().slice(0, 32),
+    inputs: nodeInputs(o.inputs ?? o.from),
     summary: str(o.summary),
     points: lines(o.points ?? o.decisions),
     output: str(o.output ?? o.out),
     open: lines(o.open ?? o.questions),
     status
   }
+  const pos = obj(o.pos)
+  if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) node.pos = { x: clampPos(pos.x as number), y: clampPos(pos.y as number) }
+  return node
+}
+
+const clampPos = (v: number) => Math.round(Math.min(20000, Math.max(0, v)))
+
+/** The ids a node takes data from (a single id is fine too). */
+function nodeInputs(v: unknown): string[] {
+  const list = (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).map((x) => str(x).trim()).filter(Boolean)
+  return [...new Set(list)].slice(0, 24)
+}
+
+/**
+ * A flow from before the graph (a plain list of steps, no inputs anywhere) becomes a chain in its
+ * order. The built-in skill's problem statement is not a step data passes through, so it stays apart.
+ */
+function chainOldFlow(raw: unknown[], flow: FlowStage[]): void {
+  if (!flow.length || raw.some((v) => { const o = obj(v); return 'inputs' in o || 'from' in o })) return
+  let prev = ''
+  for (const n of flow) {
+    if (n.id === 'problem') continue
+    if (!n.kind) n.kind = n.id
+    if (prev) n.inputs = [prev]
+    prev = n.id
+  }
+  const problem = flow.find((n) => n.id === 'problem')
+  if (problem && !problem.kind) problem.kind = 'problem'
 }
 
 function normHelper(v: unknown): HelperInfo | null {
@@ -346,7 +382,9 @@ export function normalizeHub(input: unknown): Hub {
   hub.design.references = uniqueIds((Array.isArray(d.references) ? d.references : []).map(normRef).filter((x): x is Reference => !!x))
   hub.design.chat = uniqueIds((Array.isArray(d.chat) ? d.chat : []).map(normChat).filter((x): x is ChatMessage => !!x))
   hub.design.chatId = str(d.chatId)
-  hub.design.flow = uniqueIds((Array.isArray(d.flow) ? d.flow : []).map(normFlow).filter((x): x is FlowStage => !!x))
+  const rawFlow = Array.isArray(d.flow) ? d.flow : []
+  hub.design.flow = uniqueIds(rawFlow.map(normFlow).filter((x): x is FlowStage => !!x))
+  chainOldFlow(rawFlow, hub.design.flow)
   for (const [k, v] of Object.entries(obj(o.filledBy))) if (typeof v === 'string' && v) hub.filledBy[k] = v
   hub.requests = uniqueIds((Array.isArray(o.requests) ? o.requests : []).map(normRequest).filter((x): x is AgentRequest => !!x))
   hub.helper = normHelper(o.helper)
@@ -406,19 +444,28 @@ export function stageHasContent(s: FlowStage): boolean {
   return !!(s.summary.trim() || s.points.length || s.output.trim() || s.open.length)
 }
 
+/** A skill section as the graph uses it: a kind of node, and a step of the starting chain. */
+export type FlowSection = { id: string; title: string; standalone?: boolean }
+
 /**
- * The summary's steps in order: the skill's sections (filled from the file where it has them),
- * then any step the file has beyond those (an agent may add one, or the skill changed).
+ * The graph's nodes: what the file holds; while it holds none, the skill's sections as a starting
+ * chain (sections marked standalone, like the problem statement, sit apart), saved once touched.
  */
-export function flowStages(hub: Hub, sections: { id: string; title: string }[]): FlowStage[] {
-  const byId = new Map(hub.design.flow.map((s) => [s.id, s]))
-  const out = sections.map((sec) => byId.get(sec.id) ?? { id: sec.id, title: sec.title, summary: '', points: [], output: '', open: [], status: 'todo' as const })
-  const known = new Set(sections.map((s) => s.id))
-  return [...out, ...hub.design.flow.filter((s) => !known.has(s.id))]
+export function flowStages(hub: Hub, sections: FlowSection[]): FlowStage[] {
+  if (hub.design.flow.length) return hub.design.flow
+  let prev = ''
+  return sections.map((sec) => {
+    const node: FlowStage = { id: sec.id, title: sec.title, kind: sec.id, inputs: [], summary: '', points: [], output: '', open: [], status: 'todo' }
+    if (!sec.standalone) {
+      if (prev) node.inputs = [prev]
+      prev = sec.id
+    }
+    return node
+  })
 }
 
 /** How many steps of the summary are decided, for the progress line. */
-export function designProgress(hub: Hub, sections: { id: string; title: string }[]): { filled: number; total: number } {
+export function designProgress(hub: Hub, sections: FlowSection[]): { filled: number; total: number } {
   const stages = flowStages(hub, sections)
   return { filled: stages.filter((s) => s.status === 'decided').length, total: stages.length }
 }

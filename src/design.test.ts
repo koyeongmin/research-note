@@ -9,7 +9,7 @@ import { BUILTIN_TASKS, DEFAULT_TASKS, defaultTaskFile, skillTasks } from './ski
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const msg = (id: string, role: string, text: string): ChatMessage => ({ id, role, text, createdAt: '' })
-const stage = (id: string, extra: Partial<FlowStage> = {}): FlowStage => ({ id, title: id, summary: '', points: [], output: '', open: [], status: 'todo', ...extra })
+const stage = (id: string, extra: Partial<FlowStage> = {}): FlowStage => ({ id, title: id, kind: '', inputs: [], summary: '', points: [], output: '', open: [], status: 'todo', ...extra })
 
 test('the shipped skill files are the built-in skill', () => {
   assert.equal(read('skills/data-flow/SKILL.md'), DATA_FLOW_EN)
@@ -114,14 +114,18 @@ test('a message and an answer that land together both stay, in order', () => {
   assert.deepEqual(m2.design.flow.map((x) => [x.id, x.status, x.points.join()]), [['data', 'decided', '50k train'], ['model', 'todo', '']])
 })
 
-test('the summary shows the skill steps in order, then any extra step; progress counts decided ones', () => {
+test('an empty graph shows the skill as a starting chain; a drawn one shows what the file holds', () => {
   const hub = emptyHub('t0')
-  hub.design.flow = [stage('model', { status: 'decided', title: 'Model' }), stage('extra', { title: 'Extra' }), stage('data', { status: 'discussing' })]
   const sections = builtinSkill('design', 'en')!.sections
-  const steps = flowStages(hub, sections)
-  assert.deepEqual(steps.map((s) => s.id), ['problem', 'data', 'preprocess', 'model', 'loss', 'train', 'postprocess', 'eval', 'extra'])
-  assert.equal(steps[0].title, 'Problem')
-  assert.deepEqual(designProgress(hub, sections), { filled: 1, total: 9 })
+  const start = flowStages(hub, sections)
+  assert.deepEqual(start.map((s) => s.id), ['problem', 'data', 'preprocess', 'model', 'loss', 'train', 'postprocess', 'eval'])
+  assert.equal(start[0].title, 'Problem')
+  // the problem statement is standalone; the rest is a chain
+  assert.deepEqual(start.map((s) => s.inputs), [[], [], ['data'], ['preprocess'], ['model'], ['loss'], ['train'], ['postprocess']])
+  assert.ok(start.every((s) => s.kind === s.id))
+  hub.design.flow = [stage('model', { status: 'decided', title: 'Model' }), stage('extra', { title: 'Extra' }), stage('data', { status: 'discussing' })]
+  assert.deepEqual(flowStages(hub, sections).map((s) => s.id), ['model', 'extra', 'data'])
+  assert.deepEqual(designProgress(hub, sections), { filled: 1, total: 3 })
 })
 
 test('the first chat turn carries the skill, the steps, the format and the newest message', () => {
@@ -142,7 +146,7 @@ test('the first chat turn carries the skill, the steps, the format and the newes
   hub.skills.design = parseSkill('---\nname: mine\n---\n# Mine\nAsk about ethics first.', [{ path: 'ref.md', text: 'x' }], 'custom')
   const custom = buildPrompt({ kind: 'chat' }, hub, 'claude', 'en')
   assert.ok(custom.includes('Ask about ethics first.'))
-  assert.ok(custom.includes('Choose 3–10 summary steps'))
+  assert.ok(custom.includes('Draw the graph with 3–10 nodes'))
   assert.ok(custom.includes('skills.design.files'))
   assert.ok(!custom.includes('Data-flow design'))
   assert.equal(designSkill(hub, 'en').name, 'mine')
@@ -356,6 +360,6 @@ test('a skill changes, hides and adds AI buttons with its tasks/ files', () => {
   assert.ok(title.includes('"titleCandidates"'))
   const stats = buildPrompt({ kind: 'task', id: 'stats' }, hub, 'codex', 'ko')
   assert.ok(stats.includes('Check the statistics.'))
-  assert.ok(stats.includes('design.flow의 단계 형식'))
+  assert.ok(stats.includes('데이터 흐름 연결도'))
   assert.ok(stats.includes('먼저 확인') || !hub.createdAt)
 })

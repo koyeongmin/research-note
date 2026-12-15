@@ -9,10 +9,11 @@
 //   title: Shown name
 //   description: One line
 //   stage: design
-//   sections:            (optional: without it, the AI picks the sections that fit the skill)
-//     - id: data
+//   sections:            (optional: the kinds of node in the data-flow graph and its starting chain;
+//     - id: data          without it, the AI picks the ones that fit the skill)
 //       title: Dataset
 //       hint: what to settle here
+//       standalone: true  (optional: starts unconnected, like a problem statement)
 //   ---
 //   Instructions for the AI…
 // Other people's skills (a plain SKILL.md with only name and description) work as they are.
@@ -24,7 +25,9 @@ import type { Lang } from './i18n'
 export const SKILL_STAGES = ['design', 'experiment', 'analysis', 'paper'] as const
 export type SkillStage = (typeof SKILL_STAGES)[number]
 
-export type SkillSection = { id: string; title: string; hint: string }
+/** A section is a kind of node in the design's data-flow graph and a step of its starting chain;
+ *  `standalone` ones (a problem statement) start unconnected. */
+export type SkillSection = { id: string; title: string; hint: string; standalone?: boolean }
 export type SkillFile = { path: string; text: string }
 export type Skill = {
   name: string
@@ -120,7 +123,9 @@ function normSections(list: unknown[]): SkillSection[] {
     if (!title && !str(o.id)) continue
     while (seen.has(id)) id = `${id}-${i + 1}`
     seen.add(id)
-    out.push({ id, title: title || id, hint: str(o.hint ?? o.description ?? o.ask).trim() })
+    const sec: SkillSection = { id, title: title || id, hint: str(o.hint ?? o.description ?? o.ask).trim() }
+    if (o.standalone === true || /^(true|yes)$/i.test(str(o.standalone).trim())) sec.standalone = true
+    out.push(sec)
     if (out.length >= SKILL_SECTIONS_MAX) break
   }
   return out

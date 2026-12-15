@@ -33,10 +33,12 @@ import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
 import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
+import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
+import { flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
-import { AGENT_NAME, AGENTS, buildPrompt, lastMineId, type AgentId, type Task } from '../src/prompts'
+import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, type AgentId, type Task } from '../src/prompts'
 import { h, truncate, type Child } from './dom'
 import { hubCss } from './hub-style'
 
@@ -47,7 +49,7 @@ const STAGES: [Stage, MessageKey][] = [
   ['analysis', 'h.stage.analysis'],
   ['paper', 'h.stage.paper']
 ]
-type Sub = 'chat' | 'summary'
+type Sel = null | { type: 'node' | 'idea'; id: string }
 type ResetKind = 'ideas' | 'design' | 'chat' | 'legacy'
 const AGENT_KEY = 'agent'
 const MODEL_KEY = 'agentModel'
@@ -69,8 +71,14 @@ const ui = {
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
-  /** The design stage's view: the conversation, or the summary it builds (the dashboard). */
-  sub: 'chat' as Sub,
+  /** What the design stage shows under the graph: a node, or an idea card. */
+  sel: null as Sel,
+  /** The graph edge selected (its × removes it). */
+  selEdge: null as null | { from: string; to: string },
+  /** A node waiting for "really delete?". */
+  nodeConfirm: '',
+  /** The kind the "+ Node" button adds. */
+  newKind: '',
   chatDraft: '',
   /** Agents this screen started for a conversation, until they wait in the file (listener). */
   launched: new Map<string, { agent: AgentId; at: number }>(),
@@ -325,12 +333,7 @@ function sendTask(task: SkillTask): void {
   update((d) => {
     d.design.chat.push({ id: newId('m'), role: 'me', text, createdAt: new Date().toISOString(), task: task.id })
   })
-  void chatTurn().then(() => {
-    if (ui.sub !== 'chat' && !ui.fallback) {
-      ui.notice = { tone: 'info', text: t('h.task.sent', { agent: AGENT_NAME[ui.agent] }) }
-      render()
-    }
-  })
+  void chatTurn()
 }
 
 /** A skill's AI button; "agent" buttons start an agent of their own. Hidden ones are not shown. */
@@ -548,7 +551,7 @@ function ideaAppliedBadge(idea: Idea): HTMLElement | null {
   return h('span', { class: 'badge applied adopted' }, t('h.idea.applied.adopted'))
 }
 
-function ideaCard(idea: Idea): HTMLElement {
+function ideaCard(idea: Idea, full = false): HTMLElement {
   const setStatus = (status: IdeaStatus) => update((d) => {
     const it = d.design.ideas.find((x) => x.id === idea.id)
     if (it) it.status = it.status === status && status !== 'new' ? 'new' : status
@@ -557,7 +560,7 @@ function ideaCard(idea: Idea): HTMLElement {
     const it = d.design.ideas.find((x) => x.id === idea.id)
     if (it) fn(it)
   }, rerender)
-  const open = ui.openIdeas.has(idea.id)
+  const open = full || ui.openIdeas.has(idea.id)
   const toggle = () => {
     if (open) ui.openIdeas.delete(idea.id)
     else ui.openIdeas.add(idea.id)
@@ -580,7 +583,7 @@ function ideaCard(idea: Idea): HTMLElement {
         )
       ),
       h('span', { class: 'grow' }),
-      button('×', () => update((d) => { d.design.ideas = d.design.ideas.filter((x) => x.id !== idea.id) }, true), 'icon', { title: t('h.idea.delete'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
+      button('×', () => { if (ui.sel?.id === idea.id) ui.sel = null; update((d) => { d.design.ideas = d.design.ideas.filter((x) => x.id !== idea.id) }, true) }, 'icon', { title: t('h.idea.delete'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
     ),
     textarea(`i:${idea.id}:text`, idea.text, t('h.idea.title'), (v) => edit((it) => { it.text = v }), 1),
     h(
@@ -589,7 +592,7 @@ function ideaCard(idea: Idea): HTMLElement {
       idea.stage ? h('span', { class: 'chip stage' }, stageTitle) : null,
       ideaAppliedBadge(idea),
       h('span', { class: 'grow' }),
-      button(open ? t('h.idea.less') : t('h.idea.more'), toggle, 'btn small ghost', { 'aria-expanded': open ? 'true' : 'false' })
+      full ? null : button(open ? t('h.idea.less') : t('h.idea.more'), toggle, 'btn small ghost', { 'aria-expanded': open ? 'true' : 'false' })
     ),
     open
       ? h(
@@ -614,7 +617,6 @@ function ideaCard(idea: Idea): HTMLElement {
 
 function discussIdea(idea: Idea): void {
   ui.chatDraft = t('h.idea.discussMsg', { title: idea.text.trim() })
-  ui.sub = 'chat'
   render()
   requestAnimationFrame(() => app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus())
 }
@@ -625,33 +627,6 @@ function addIdea(text: string): void {
   update((d) => {
     d.design.ideas.push({ id: newId('i'), text: value, status: 'new', author: 'me', note: '', createdAt: new Date().toISOString(), detail: '', how: '', stage: '', applied: '' })
   }, false)
-}
-
-function ideasSection(): HTMLElement {
-  const ideas = hub.design.ideas
-  const add = () => {
-    addIdea(ui.ideaDraft)
-    ui.ideaDraft = ''
-    render()
-  }
-  const box = input('idea:new', ui.ideaDraft, t('h.idea.placeholder'), (v) => { ui.ideaDraft = v }, {
-    onkeydown: (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault()
-        add()
-      }
-    }
-  })
-  const order: Record<IdeaStatus, number> = { adopted: 0, new: 1, hold: 2, dropped: 3 }
-  const sorted = [...ideas].sort((a, b) => order[a.status] - order[b.status])
-  return section(
-    'ideas',
-    'h.sec.ideas',
-    'h.sec.ideas.desc',
-    [resetControl('ideas'), taskButton('organize', 'small'), taskButton('meeting'), ...addedButtons('ideas')],
-    h('div', { class: 'addrow' }, box, button(t('h.idea.add'), add, 'btn', { disabled: !editable() })),
-    sorted.length ? h('div', { class: 'ideas' }, sorted.map(ideaCard)) : h('p', { class: 'muted empty' }, t('h.idea.empty'))
-  )
 }
 
 function refsSection(): HTMLElement {
@@ -711,7 +686,6 @@ function startScreen(): HTMLElement {
     const seed = ui.seed.trim()
     ui.seed = ''
     ui.started = true
-    ui.sub = talk ? 'chat' : 'summary'
     if (talk) {
       if (seed) sendChat(seed)
       else void chatTurn()
@@ -975,90 +949,219 @@ function composer(): HTMLElement {
   )
 }
 
-/** The flow's steps as small status dots beside the conversation. */
-function flowMini(): HTMLElement {
-  const stages = flowStages(hub, skill().sections)
+/** The conversation, at the right of the design stage, always beside the graph. */
+function chatPane(): HTMLElement {
   return h(
-    'section',
-    { class: 'sec mini' },
-    h('div', { class: 'sechead' }, h('h2', null, t('h.chat.progress')), button(t('h.chat.openSummary'), () => { ui.sub = 'summary'; render() }, 'btn small ghost')),
-    stages.length
-      ? h('ol', { class: 'ministeps' }, stages.map((st) => h('li', { class: st.status, title: t(`h.flow.status.${st.status}` as MessageKey) }, h('span', { class: 'dot' }), st.title)))
-      : h('p', { class: 'muted small' }, t('h.skill.sectionsAuto')),
-    h('div', { class: 'row' }, taskButton('fill', 'small'))
+    'aside',
+    { class: 'sec chat chatpane' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.sub.chat'))), h('div', { class: 'actions' }, resetControl('chat'))),
+    chatLog(),
+    composer()
   )
 }
 
-function chatView(): HTMLElement {
-  return h(
-    'div',
-    { class: 'chatgrid' },
-    h(
-      'section',
-      { class: 'sec chat' },
-      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.sub.chat'))), h('div', { class: 'actions' }, resetControl('chat'))),
-      chatLog(),
-      composer()
-    ),
-    h('div', { class: 'side' }, flowMini(), ideasSection())
-  )
+// ------------------------------------------------------------------ data-flow graph
+
+/** The graph as the screen shows it (the skill's starting chain while the file has none). */
+function graphNodes(): FlowStage[] {
+  return flowStages(hub, skill().sections)
 }
 
-// ------------------------------------------------------------------ summary (dashboard)
+/** While the file has no graph, the first edit writes the starting chain the screen showed. */
+function ensureFlow(d: Hub): void {
+  if (!d.design.flow.length) d.design.flow = structuredClone(flowStages(hub, skill().sections))
+}
 
-/** Edits one step of the flow, adding it to the file the first time it is touched. */
+/** Edits one node of the graph. */
 function editStage(id: string, fn: (st: FlowStage) => void, rerender = false): void {
   update((d) => {
-    let st = d.design.flow.find((x) => x.id === id)
-    if (!st) {
-      const shown = flowStages(hub, skill().sections).find((x) => x.id === id)
-      if (!shown) return
-      st = structuredClone(shown)
-      d.design.flow.push(st)
-    }
-    fn(st)
+    ensureFlow(d)
+    const st = d.design.flow.find((x) => x.id === id)
+    if (st) fn(st)
   }, rerender)
 }
 
 const splitLines = (v: string) => v.split('\n').map((x) => x.trim()).filter(Boolean)
 
+/** The kinds a node can be: the skill's sections, then merge and other. */
+function kindOptions(): [string, string][] {
+  return [...skill().sections.map((x): [string, string] => [x.id, x.title]), ...EXTRA_KINDS.map((k): [string, string] => [k, t(`h.flow.kind.${k}` as MessageKey)])]
+}
+
+function kindLabel(kind: string): string {
+  return kindOptions().find(([id]) => id === kind)?.[1] ?? kind
+}
+
+const KIND_COLORS = ['#3b7dd8', '#2f9e8f', '#8a63d2', '#d9822b', '#c2417a', '#4f8a2e', '#b0802a', '#5a6acf', '#d0453a', '#7a7a7a']
+
+function kindColor(kind: string): string {
+  const i = kindOptions().findIndex(([id]) => id === kind)
+  return i < 0 ? '#8a8f98' : KIND_COLORS[i % KIND_COLORS.length]
+}
+
+function selectNode(id: string | null): void {
+  ui.sel = id ? { type: 'node', id } : null
+  ui.selEdge = null
+  ui.nodeConfirm = ''
+  render()
+}
+
+/** A new node of `kind`; when a node is selected the new one takes its data. */
+function addNode(kind: string): void {
+  if (!editable()) return
+  const from = ui.sel?.type === 'node' ? ui.sel.id : ''
+  let id = ''
+  update((d) => {
+    ensureFlow(d)
+    id = newNodeId(d.design.flow, kind)
+    d.design.flow.push({ id, title: kindLabel(kind), kind, inputs: from && d.design.flow.some((x) => x.id === from) ? [from] : [], summary: '', points: [], output: '', open: [], status: 'todo' })
+  })
+  ui.sel = { type: 'node', id }
+  ui.selEdge = null
+  render()
+  requestAnimationFrame(() => {
+    const el = app.querySelector<HTMLInputElement>(`[data-focus="st:${CSS.escape(id)}:title"]`)
+    el?.focus()
+    el?.select()
+  })
+}
+
+function connect(from: string, to: string): void {
+  const why = edgeRefusal(graphNodes(), from, to)
+  if (why) {
+    if (why !== 'exists') ui.notice = { tone: 'error', text: t(why === 'loop' ? 'h.flow.edgeLoop' : 'h.flow.edgeBad') }
+    render()
+    return
+  }
+  editStage(to, (x) => { x.inputs = [...x.inputs, from] }, true)
+}
+
+function removeEdge(e: { from: string; to: string }): void {
+  ui.selEdge = null
+  editStage(e.to, (x) => { x.inputs = x.inputs.filter((i) => i !== e.from) }, true)
+}
+
+function deleteNode(id: string): void {
+  update((d) => {
+    ensureFlow(d)
+    d.design.flow = removeNode(d.design.flow, id)
+  })
+  ui.sel = null
+  ui.nodeConfirm = ''
+  render()
+}
+
+function arrange(): void {
+  update((d) => {
+    ensureFlow(d)
+    for (const n of d.design.flow) delete n.pos
+  }, true)
+}
+
+function flowSection(): HTMLElement {
+  const nodes = graphNodes()
+  const pos = placeNodes(nodes)
+  const kinds = kindOptions()
+  const kindPick = select('flow:newkind', ui.newKind || kinds[0]?.[0] || 'other', kinds, (v) => { ui.newKind = v }, t('h.flow.kind'))
+  const canvas = flowCanvas({
+    nodes,
+    pos,
+    size: canvasSize(pos),
+    selected: ui.sel?.type === 'node' ? ui.sel.id : null,
+    selectedEdge: ui.selEdge,
+    editable: editable(),
+    kindLabel,
+    kindColor,
+    statusLabel: (st) => t(`h.flow.status.${st}` as MessageKey),
+    labels: { connect: t('h.flow.connect'), removeEdge: t('h.flow.removeEdge'), openCount: (n) => t('h.flow.openCount', { n }) },
+    onSelect: selectNode,
+    onSelectEdge: (e) => { ui.selEdge = e; render() },
+    onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y } }, true),
+    onConnect: connect,
+    onRemoveEdge: removeEdge,
+    onDrag: (active) => {
+      dragging = active
+      if (!active && renderDeferred) {
+        renderDeferred = false
+        render()
+      }
+    }
+  })
+  return h(
+    'section',
+    { class: 'sec flowsec' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.flow.title')), h('p', { class: 'muted small' }, t('h.flow.help'))),
+      h(
+        'div',
+        { class: 'actions' },
+        resetControl('design'),
+        taskButton('fill', 'small'),
+        taskButton('organize', 'small'),
+        taskButton('tidy', 'small'),
+        ...addedButtons('summary', 'small')
+      )
+    ),
+    h(
+      'div',
+      { class: 'ftools' },
+      kindPick,
+      button(`+ ${t('h.flow.addNode')}`, () => addNode(ui.newKind || kinds[0]?.[0] || 'other'), 'btn small', { disabled: !editable(), title: t('h.flow.addNodeTip') }),
+      button(t('h.flow.arrange'), arrange, 'btn small ghost', { disabled: !editable() || !nodes.some((n) => n.pos), title: t('h.flow.arrangeTip') })
+    ),
+    nodes.length ? canvas : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto'))
+  )
+}
+
+/** The selected node's (or idea's) details, under the graph. */
+function detailPanel(): HTMLElement {
+  const sel = ui.sel
+  if (sel?.type === 'idea') {
+    const idea = hub.design.ideas.find((x) => x.id === sel.id)
+    if (idea) return h('section', { class: 'sec detail ideadetail' }, ideaCard(idea, true))
+  }
+  const node = sel?.type === 'node' ? graphNodes().find((x) => x.id === sel.id) : undefined
+  if (!node) return h('section', { class: 'sec detail empty' }, h('p', { class: 'muted' }, t('h.flow.pickNode')))
+  return nodeDetail(node)
+}
+
 function discuss(st: FlowStage): void {
   const q = st.open[0]
   ui.chatDraft = q ? t('h.flow.discussMsgQ', { title: st.title, q }) : t('h.flow.discussMsg', { title: st.title })
-  ui.sub = 'chat'
   render()
   requestAnimationFrame(() => app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus())
 }
 
-/** The data flow as a row of steps; the arrow between two steps names what passes along it. */
-function flowDiagram(stages: FlowStage[]): HTMLElement {
-  const parts: Child[] = []
-  stages.forEach((st, i) => {
-    if (i > 0) {
-      const out = stages[i - 1].output.trim()
-      parts.push(h('div', { class: `farrow ${out ? '' : 'none'}`, title: out || t('h.flow.noOutput') }, h('span', { class: 'flabel2' }, out ? truncate(out, 40) : ''), h('span', { class: 'line' })))
-    }
-    parts.push(
-      button(
-        [h('span', { class: 'num' }, String(i + 1)), h('span', { class: 'ftitle' }, st.title), h('span', { class: 'fstat' }, t(`h.flow.status.${st.status}` as MessageKey))],
-        () => app.querySelector(`#stage-${CSS.escape(st.id)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-        `fnode ${st.status}`
-      )
-    )
-  })
-  return h('div', { class: 'flow', role: 'list' }, parts)
-}
-
-function stageCard(st: FlowStage, i: number): HTMLElement {
-  const hint = skill().sections.find((x) => x.id === st.id)?.hint ?? ''
+function nodeDetail(st: FlowStage): HTMLElement {
+  const nodes = graphNodes()
+  const hint = skill().sections.find((x) => x.id === st.kind)?.hint ?? ''
   const setStatus = (status: FlowStatus) => editStage(st.id, (x) => { x.status = status }, true)
+  const title = (id: string) => nodes.find((x) => x.id === id)?.title ?? id
+  const outs = nodes.filter((x) => x.inputs.includes(st.id))
+  const canTake = nodes.filter((x) => x.id !== st.id && !st.inputs.includes(x.id) && !edgeRefusal(nodes, x.id, st.id))
+  const del = ui.nodeConfirm === st.id
+    ? h(
+        'span',
+        { class: 'confirm', role: 'alert' },
+        h('span', null, t('h.flow.deleteAsk', { title: st.title })),
+        button(t('h.reset.yes'), () => deleteNode(st.id), 'btn small danger', { disabled: !editable() }),
+        button(t('h.reset.no'), () => { ui.nodeConfirm = ''; render() }, 'btn small ghost')
+      )
+    : button(t('h.flow.delete'), () => { ui.nodeConfirm = st.id; render() }, 'btn small ghost reset', { disabled: !editable() })
   return h(
     'section',
-    { class: `sec stagecard ${st.status}`, id: `stage-${st.id}` },
+    { class: `sec detail stagecard ${st.status}`, id: `stage-${st.id}`, style: `--kind:${kindColor(st.kind)}` },
     h(
       'div',
       { class: 'sechead' },
-      h('div', null, h('h2', null, `${i + 1}. ${st.title}`), hint ? h('p', { class: 'muted small' }, hint) : null),
+      h(
+        'div',
+        { class: 'dtitle' },
+        input(`st:${st.id}:title`, st.title, t('h.flow.nodeTitle'), (v) => editStage(st.id, (x) => { x.title = v }), { class: 'ntitle', 'aria-label': t('h.flow.nodeTitle') }),
+        select(`st:${st.id}:kind`, st.kind, kindOptions().some(([id]) => id === st.kind) ? kindOptions() : [[st.kind, st.kind || '-'], ...kindOptions()], (v) => editStage(st.id, (x) => { x.kind = v }, true), t('h.flow.kind'))
+      ),
       h(
         'div',
         { class: 'actions' },
@@ -1067,8 +1170,25 @@ function stageCard(st: FlowStage, i: number): HTMLElement {
           { class: 'chips', role: 'group' },
           FLOW_STATUSES.map((s) => button(t(`h.flow.status.${s}` as MessageKey), () => setStatus(s), `chip fs-${s} ${st.status === s ? 'on' : ''}`, { disabled: !editable(), 'aria-pressed': st.status === s ? 'true' : 'false' }))
         ),
-        button(t('h.flow.discuss'), () => discuss(st), 'btn small')
+        button(t('h.flow.discuss'), () => discuss(st), 'btn small'),
+        del
       )
+    ),
+    hint ? h('p', { class: 'muted small' }, hint) : null,
+    h(
+      'div',
+      { class: 'links' },
+      h('span', { class: 'muted small' }, t('h.flow.inputs')),
+      st.inputs.length
+        ? st.inputs.map((id) =>
+            h('span', { class: 'chip static link' }, title(id), editable() ? button('×', () => removeEdge({ from: id, to: st.id }), 'icon', { title: t('h.flow.removeEdge'), 'aria-label': t('h.flow.removeEdge') }) : null)
+          )
+        : h('span', { class: 'muted small' }, t('h.flow.none')),
+      canTake.length && editable()
+        ? select(`st:${st.id}:addin`, '', [['', `+ ${t('h.flow.addInput')}`], ...canTake.map((x): [string, string] => [x.id, x.title])], (v) => { if (v) connect(v, st.id) }, t('h.flow.addInput'))
+        : null,
+      h('span', { class: 'muted small sep' }, t('h.flow.outputsTo')),
+      outs.length ? outs.map((x) => button(x.title, () => selectNode(x.id), 'chip link')) : h('span', { class: 'muted small' }, t('h.flow.none'))
     ),
     h(
       'div',
@@ -1078,7 +1198,7 @@ function stageCard(st: FlowStage, i: number): HTMLElement {
         'div',
         { class: 'fields two' },
         h('label', { class: 'fl' }, h('span', null, t('h.flow.points')), textarea(`st:${st.id}:points`, st.points.join('\n'), t('h.flow.pointsPh'), (v) => editStage(st.id, (x) => { x.points = splitLines(v) }), 2)),
-        h('label', { class: 'fl' }, h('span', null, t('h.flow.open')), textarea(`st:${st.id}:open`, st.open.join('\n'), '', (v) => editStage(st.id, (x) => { x.open = splitLines(v) }), 2))
+        h('label', { class: 'fl' }, h('span', null, t('h.flow.open')), textarea(`st:${st.id}:open`, st.open.join('\n'), t('h.flow.openPh'), (v) => editStage(st.id, (x) => { x.open = splitLines(v) }), 2))
       ),
       h('label', { class: 'fl' }, h('span', null, t('h.flow.output')), input(`st:${st.id}:output`, st.output, t('h.flow.outputPh'), (v) => editStage(st.id, (x) => { x.output = v }))),
       stageIdeas(st)
@@ -1086,7 +1206,7 @@ function stageCard(st: FlowStage, i: number): HTMLElement {
   )
 }
 
-/** The adopted ideas that belong to this step, so the summary shows where each one went. */
+/** The adopted ideas that belong to this node, so the graph shows where each one went. */
 function stageIdeas(st: FlowStage): HTMLElement | null {
   const ideas = hub.design.ideas.filter((i) => i.stage === st.id && i.status === 'adopted')
   if (!ideas.length) return null
@@ -1094,7 +1214,64 @@ function stageIdeas(st: FlowStage): HTMLElement | null {
     'div',
     { class: 'fl stageideas' },
     h('span', null, t('h.flow.ideas')),
-    h('div', { class: 'chips' }, ideas.map((i) => h('span', { class: `chip adopted ${ideaPending(i) ? 'pendingidea' : ''}`, title: [i.detail, i.how].filter(Boolean).join('\n\n') || i.text }, i.text, ideaPending(i) ? ` · ${t('h.idea.pending')}` : '')))
+    h('div', { class: 'chips' }, ideas.map((i) => button([i.text, ideaPending(i) ? ` · ${t('h.idea.pending')}` : ''], () => { ui.sel = { type: 'idea', id: i.id }; render() }, `chip adopted ${ideaPending(i) ? 'pendingidea' : ''}`, { title: [i.detail, i.how].filter(Boolean).join('\n\n') || i.text })))
+  )
+}
+
+// ------------------------------------------------------------------ idea board (strip)
+
+/** The idea board as one row across the top: small cards; pressing one opens it under the graph. */
+function ideaStrip(): HTMLElement {
+  const ideas = hub.design.ideas
+  const add = () => {
+    const value = ui.ideaDraft.trim()
+    if (!value) return
+    let id = ''
+    update((d) => {
+      id = newId('i')
+      d.design.ideas.push({ id, text: value, status: 'new', author: 'me', note: '', createdAt: new Date().toISOString(), detail: '', how: '', stage: '', applied: '' })
+    }, false)
+    ui.ideaDraft = ''
+    ui.sel = { type: 'idea', id }
+    render()
+  }
+  const box = input('idea:new', ui.ideaDraft, t('h.idea.placeholder'), (v) => { ui.ideaDraft = v }, {
+    onkeydown: (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault()
+        add()
+      }
+    }
+  })
+  const order: Record<IdeaStatus, number> = { adopted: 0, new: 1, hold: 2, dropped: 3 }
+  const sorted = [...ideas].sort((a, b) => order[a.status] - order[b.status])
+  const card = (i: Idea) => {
+    const on = ui.sel?.type === 'idea' && ui.sel.id === i.id
+    return button(
+      [
+        h('span', { class: 'irow' }, h('span', { class: `chip mini ${i.status}` }, t(`h.idea.status.${i.status}` as MessageKey)), h('span', { class: `who ${i.author === 'me' ? '' : 'ai'}` }, authorName(i.author)), ideaPending(i) ? h('span', { class: 'badge pending' }, t('h.idea.pending')) : null),
+        h('span', { class: 'itext' }, truncate(i.text, 70))
+      ],
+      () => { ui.sel = on ? null : { type: 'idea', id: i.id }; ui.selEdge = null; render() },
+      `ichip ${i.status} ${on ? 'on' : ''}`,
+      { 'aria-pressed': on ? 'true' : 'false', title: [i.text, i.detail].filter(Boolean).join('\n\n') }
+    )
+  }
+  return h(
+    'section',
+    { class: 'sec ideastrip', id: 'sec-ideas' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.sec.ideas')), h('p', { class: 'muted small' }, t('h.idea.stripHelp'))),
+      h('div', { class: 'actions' }, resetControl('ideas'), taskButton('meeting', 'small'), ...addedButtons('ideas', 'small'))
+    ),
+    h(
+      'div',
+      { class: 'istrip', dataset: { scroll: 'ideas' } },
+      h('div', { class: 'iadd' }, box, button(t('h.idea.add'), add, 'btn small', { disabled: !editable() })),
+      sorted.length ? sorted.map(card) : h('p', { class: 'muted small empty' }, t('h.idea.empty'))
+    )
   )
 }
 
@@ -1110,44 +1287,25 @@ function legacySection(): HTMLElement | null {
   )
 }
 
-function summaryView(): HTMLElement {
-  const stages = flowStages(hub, skill().sections)
-  return h(
-    'div',
-    { class: 'stage' },
-    h(
-      'div',
-      { class: 'intro' },
-      h('p', { class: 'muted' }, t('h.flow.intro', { skill: skill().title })),
-      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'), taskButton('tidy'), ...addedButtons('summary'))
-    ),
-    stages.length ? flowDiagram(stages) : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto')),
-    stages.map(stageCard),
-    legacySection(),
-    refsSection()
-  )
-}
-
+/**
+ * The design stage on one screen: the idea board across the top; below it the data-flow graph
+ * with the selected node's details under it (left) and the conversation (right), so the design can
+ * be read, edited and talked about at the same time.
+ */
 function designStage(): HTMLElement {
   if (!ui.started) return startScreen()
   return h(
     'div',
-    { class: 'stage' },
+    { class: 'stage designstage' },
+    h('div', { class: 'subbar' }, h('p', { class: 'muted small' }, t('h.flow.intro', { skill: skill().title })), h('span', { class: 'grow' }), skillLine()),
+    skillPanel(),
+    ideaStrip(),
     h(
       'div',
-      { class: 'subbar' },
-      h(
-        'nav',
-        { class: 'subtabs', role: 'tablist' },
-        (['chat', 'summary'] as Sub[]).map((id) =>
-          button(t(id === 'chat' ? 'h.sub.chat' : 'h.sub.summary'), () => { ui.sub = id; render() }, ui.sub === id ? 'on' : '', { role: 'tab', 'aria-selected': ui.sub === id ? 'true' : 'false' })
-        )
-      ),
-      h('span', { class: 'grow' }),
-      skillLine()
-    ),
-    skillPanel(),
-    ui.sub === 'chat' ? chatView() : summaryView()
+      { class: 'designgrid' },
+      h('div', { class: 'dleft', dataset: { scroll: 'left' } }, flowSection(), detailPanel(), legacySection(), refsSection()),
+      chatPane()
+    )
   )
 }
 
@@ -1441,20 +1599,25 @@ function body(): HTMLElement {
 let composing = false
 let lastChatCount = -1
 let renderDeferred = false
+/** A node is being dragged or connected in the graph. */
+let dragging = false
 
 // ------------------------------------------------------------------ the view, per note
 // Switching to another Orca project closes this frame; coming back opens a new one. What the
 // person was looking at (stage, sub-tab, scroll, open cards, an unsent message) is kept per note
 // (its createdAt) in the plugin's storage and put back when the note opens again.
 
-type View = { stage: Stage; sub: Sub; scroll: number; chatDraft: string; openIdeas: string[] }
+type View = { stage: Stage; sel: Sel; scroll: number; chatDraft: string; openIdeas: string[]; flow?: [number, number] }
 const VIEW_KEY = (note: string) => `view:${note}`
 let viewReady = false
 let viewTimer: ReturnType<typeof setTimeout> | null = null
 let lastView = ''
 
 function currentView(): View {
-  return { stage: ui.stage, sub: ui.sub, scroll: app.querySelector('main')?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas] }
+  const canvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+  // the design stage scrolls its left column; other stages scroll the page
+  const left = app.querySelector<HTMLElement>('[data-scroll="left"]')
+  return { stage: ui.stage, sel: ui.sel, scroll: (left ?? app.querySelector('main'))?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas], flow: canvas ? [canvas.scrollLeft, canvas.scrollTop] : undefined }
 }
 
 function saveView(): void {
@@ -1475,15 +1638,18 @@ async function restoreView(): Promise<void> {
     const v = (await orca.storage.get(VIEW_KEY(hub.createdAt))) as Partial<View> | null
     if (!v || typeof v !== 'object') return
     if (STAGES.some(([id]) => id === v.stage)) ui.stage = v.stage as Stage
-    if (v.sub === 'chat' || v.sub === 'summary') ui.sub = v.sub
+    const sel = v.sel as Sel | undefined
+    if (sel && (sel.type === 'node' || sel.type === 'idea') && typeof sel.id === 'string') ui.sel = { type: sel.type, id: sel.id }
     if (typeof v.chatDraft === 'string' && !ui.chatDraft) ui.chatDraft = v.chatDraft
     if (Array.isArray(v.openIdeas)) ui.openIdeas = new Set(v.openIdeas.filter((x): x is string => typeof x === 'string'))
     render()
     const top = typeof v.scroll === 'number' ? v.scroll : 0
     // after layout, so the page is tall enough to scroll back
     requestAnimationFrame(() => {
-      const main = app.querySelector('main')
+      const main = app.querySelector<HTMLElement>('[data-scroll="left"]') ?? app.querySelector('main')
       if (main) main.scrollTop = top
+      const canvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+      if (canvas && Array.isArray(v.flow)) [canvas.scrollLeft, canvas.scrollTop] = [Number(v.flow[0]) || 0, Number(v.flow[1]) || 0]
     })
   } catch {
     // no stored view: the default one
@@ -1494,7 +1660,8 @@ async function restoreView(): Promise<void> {
 
 function render(): void {
   // rebuilding the DOM mid-composition (Korean, Japanese input) would break the syllable being typed
-  if (composing) {
+  // nor mid-drag in the graph (the node under the pointer would be replaced)
+  if (composing || dragging) {
     renderDeferred = true
     return
   }
@@ -1507,6 +1674,10 @@ function render(): void {
   const log = app.querySelector<HTMLElement>('[data-scroll="chat"]')
   const logTop = log?.scrollTop ?? 0
   const logAtEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 40
+  const kept = ['flow', 'ideas', 'left'].map((k) => {
+    const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
+    return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
+  })
   const count = hub.design.chat.length + (ui.thinking ? 1 : 0)
   const grew = count !== lastChatCount
   lastChatCount = count
@@ -1515,7 +1686,15 @@ function render(): void {
     h('main', null, h('div', { class: 'wrap' }, ui.readOnly ? h('p', { class: 'note' }, t('h.readOnly')) : null, noticeBar(), fallbackBox(), body()))
   )
   const main = app.querySelector('main')
-  if (main) main.scrollTop = scroll
+  if (main) {
+    main.scrollTop = scroll
+    // the conversation pane is as tall as the visible page
+    main.style.setProperty('--mainh', `${main.clientHeight}px`)
+  }
+  for (const [k, at] of kept) {
+    const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
+    if (el && at) [el.scrollLeft, el.scrollTop] = at
+  }
   saveView()
   const nextLog = app.querySelector<HTMLElement>('[data-scroll="chat"]')
   if (nextLog) nextLog.scrollTop = logAtEnd || grew ? nextLog.scrollHeight : logTop
@@ -1569,6 +1748,11 @@ async function boot(): Promise<void> {
   await restoreView()
   // scrolling and typing change the view without a render
   document.addEventListener('scroll', saveView, true)
+  // the design stage is as tall as the window
+  window.addEventListener('resize', () => {
+    const main = app.querySelector('main')
+    if (main) main.style.setProperty('--mainh', `${main.clientHeight}px`)
+  })
   document.addEventListener('input', saveView, true)
   reportSeen()
   s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })

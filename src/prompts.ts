@@ -73,23 +73,36 @@ function skillBlock(skill: Skill, lang: Lang): string {
   return [head, body, files, ko ? '--- 스킬 끝 ---' : '--- end of skill ---'].filter(Boolean).join('\n')
 }
 
-/** Which steps design.flow holds: the skill's sections, or the agent picks them once. */
+/** Node kinds every skill has besides its sections: where results are combined, and anything else. */
+export const EXTRA_KINDS = ['merge', 'other'] as const
+
+/** The graph's kinds of node and the nodes it has now (or the starting chain while it is empty). */
 function stepsBlock(hub: Hub, skill: Skill, lang: Lang): string {
   const ko = lang === 'ko'
+  const parts: string[] = []
   if (skill.sections.length) {
-    const list = flowStages(hub, skill.sections).map((s) => {
-      const hint = skill.sections.find((x) => x.id === s.id)?.hint
-      return `- ${s.id} (${s.title})${hint ? `: ${hint}` : ''}`
-    })
-    return [ko ? 'design.flow의 단계 (id와 title을 이대로 써 주세요):' : 'Steps of design.flow (use these ids and titles):', ...list].join('\n')
+    parts.push(ko ? '노드 종류(kind) — 스킬의 단계:' : 'Kinds of node (kind), from the skill:')
+    for (const sec of skill.sections) parts.push(`- ${sec.id} (${sec.title})${sec.hint ? `: ${sec.hint}` : ''}`)
+    parts.push(ko ? '- merge (통합): 여러 노드의 결과를 합치는 곳(앙상블, 융합, 투표 등)\n- other (기타): 위에 맞지 않는 노드' : '- merge: where the results of several nodes are combined (ensemble, fusion, voting…)\n- other: a node none of the above fits')
+  } else {
+    parts.push(ko ? '노드 종류(kind)는 이 스킬에 맞게 정하고(결과를 합치는 곳은 merge), 한 번 정한 노드 id는 바꾸지 마세요.' : 'Choose kinds of node that fit this skill (merge where results are combined); never change a node id once chosen.')
   }
-  if (hub.design.flow.length) {
-    const list = hub.design.flow.map((s) => `- ${s.id} (${s.title})`)
-    return [ko ? 'design.flow의 단계 (이미 정한 id를 그대로 써 주세요):' : 'Steps of design.flow (keep the ids already chosen):', ...list].join('\n')
+  const nodes = flowStages(hub, skill.sections)
+  if (!hub.design.flow.length) {
+    parts.push(
+      nodes.length
+        ? ko
+          ? 'design.flow가 아직 비어 있어서 화면은 아래 기본 연결도를 보여 주고 있어요. 처음 쓸 때는 여기서 출발해 연구에 맞게 노드를 나누거나 더하고 연결을 바꾼 뒤, 전체 노드를 design.flow에 써 주세요:'
+          : 'design.flow is still empty, so the screen shows the starting graph below. On your first write start from it, split, add and reconnect nodes to fit the research, and write all the nodes to design.flow:'
+        : ko
+          ? '이 스킬에 맞는 노드 3~10개로 연결도를 그려 design.flow에 써 주세요.'
+          : 'Draw the graph with 3–10 nodes that fit this skill and write them to design.flow.'
+    )
+  } else {
+    parts.push(ko ? '지금 연결도 (id는 그대로 써 주세요):' : 'The graph now (keep these ids):')
   }
-  return ko
-    ? '이 스킬에 맞는 정리 단계 3~10개를 정해 design.flow에 만들어 주세요. 한 번 정한 단계 id는 바꾸지 마세요.'
-    : 'Choose 3–10 summary steps that fit this skill and create them in design.flow. Never change a step id once chosen.'
+  for (const n of nodes) parts.push(`- ${n.id} (${n.title}, kind ${n.kind || '-'})${n.inputs.length ? ` ← ${n.inputs.join(', ')}` : ''}`)
+  return parts.join('\n')
 }
 
 /** An idea card as agents write it: a short title plus what it is and how to build it. */
@@ -133,8 +146,20 @@ function pendingIdeas(hub: Hub, lang: Lang): string {
 
 function flowFormat(agent: AgentId, lang: Lang): string {
   return lang === 'ko'
-    ? `design.flow의 단계 형식: {"id": "...", "title": "...", "summary": "정해진 내용 한두 문장", "points": ["결정·설정 한 줄씩"], "output": "다음 단계로 넘기는 데이터", "open": ["아직 열린 질문"], "status": "todo" | "discussing" | "decided"}. 사람이 쓴 문장은 지우지 말고, 대화로 바뀐 부분만 고쳐 주세요. 새 아이디어는 design.ideas에 ${ideaFormat(agent, 'ko')}로 추가해요.`
-    : `Format of a design.flow step: {"id": "...", "title": "...", "summary": "what is decided, a sentence or two", "points": ["one decision or setting each"], "output": "the data handed to the next step", "open": ["questions still open"], "status": "todo" | "discussing" | "decided"}. Do not remove what a person wrote; change only what the conversation changed. Add new ideas to design.ideas as ${ideaFormat(agent, 'en')}.`
+    ? [
+        `design.flow는 데이터 흐름 연결도예요. 노드 형식: {"id": "...", "title": "...", "kind": "<노드 종류>", "inputs": ["<데이터를 받는 노드 id>"], "summary": "정해진 내용 한두 문장", "points": ["결정·설정 한 줄씩"], "output": "이 노드가 넘기는 데이터", "open": ["아직 열린 질문"], "status": "todo" | "discussing" | "decided"}.`,
+        '- 연결은 받는 쪽 노드의 inputs로만 나타내요(데이터가 흐르는 방향). 데이터셋 여러 개, 병렬 모델, 결과를 합치는 통합 노드처럼 갈라지고 합쳐지는 구조도 그대로 그리고, 순환은 만들지 마세요.',
+        '- 노드 id는 한 번 정하면 바꾸지 마세요. 노드를 지우면 다른 노드의 inputs에서도 빼요.',
+        '- "pos"는 사람이 끌어 놓은 위치예요. 건드리지 말고 새 노드에는 넣지 마세요(화면이 자동으로 배치해요).',
+        `- 사람이 쓴 문장과 사람이 만든 노드·연결은 지우지 말고, 대화로 바뀐 부분만 고쳐 주세요. 새 아이디어는 design.ideas에 ${ideaFormat(agent, 'ko')}로 추가해요.`
+      ].join('\n')
+    : [
+        `design.flow is the data-flow graph. Node format: {"id": "...", "title": "...", "kind": "<kind of node>", "inputs": ["<ids of the nodes it takes data from>"], "summary": "what is decided, a sentence or two", "points": ["one decision or setting each"], "output": "the data this node hands on", "open": ["questions still open"], "status": "todo" | "discussing" | "decided"}.`,
+        '- A connection is only the receiving node\'s inputs (the way the data flows). Draw branching and merging as it is (several datasets, parallel models, a merge node combining their results); never make a loop.',
+        '- Never change a node id once chosen. When you remove a node, remove it from other nodes\' inputs too.',
+        '- "pos" is where a person placed a node. Leave it alone and give new nodes none (the screen places them).',
+        `- Do not remove what a person wrote or the nodes and connections a person made; change only what the conversation changed. Add new ideas to design.ideas as ${ideaFormat(agent, 'en')}.`
+      ].join('\n')
 }
 
 function baseRules(lang: Lang): string {
@@ -193,7 +218,7 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
     ? [
         '매 턴 할 일:',
         `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>"}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
-        '2. 대화로 정해지거나 바뀐 내용을 design.flow에 반영해요. 논의 중인 단계는 status를 "discussing"으로, 확정된 단계는 "decided"로 해요.',
+        '2. 대화로 정해지거나 바뀐 내용을 design.flow(연결도)에 반영해요. 필요하면 노드를 더하거나 나누고 연결을 고쳐요. 논의 중인 노드는 status를 "discussing"으로, 확정된 노드는 "decided"로 해요. 연구자가 연결도를 고치라고 하면 그대로 고쳐요.',
         '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남기고, 이미 있는 아이디어가 구체화되면 그 카드를 고쳐요(아래 아이디어 카드 규칙).',
         `4. 파일에 답을 쓴 다음, 이 명령으로 사람의 다음 메시지를 기다려요: ${wait}`,
         howToWait(agent, 'ko'),
@@ -205,7 +230,7 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
     : [
         'Each turn:',
         `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>"}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
-        '2. Reflect what the conversation decided or changed in design.flow. Set a step being discussed to "discussing" and a settled one to "decided".',
+        '2. Reflect what the conversation decided or changed in design.flow (the graph): add or split nodes and fix connections when needed. Set a node being discussed to "discussing" and a settled one to "decided". When the researcher asks for a change to the graph, make it.',
         '3. When a new direction or alternative comes up, add it to design.ideas as a card; when an existing idea gets more concrete, update its card (idea card rules below).',
         `4. Once your answer is in the file, wait for the person's next message with this command: ${wait}`,
         howToWait(agent, 'en'),
@@ -386,10 +411,12 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
 
 export function buildPrompt(task: Task, hub: Hub, agent: AgentId, lang: Lang): string {
   const skill = designSkill(hub, lang)
+  // while the file has no graph, the snapshot shows the starting one the screen shows
+  const shown = hub.design.flow.length ? hub : { ...hub, design: { ...hub.design, flow: flowStages(hub, skill.sections) } }
   const body = lang === 'ko' ? taskKo(task, hub, agent, skill) : taskEn(task, hub, agent, skill)
   if (task.kind === 'setupRecording') return body
   const head = lang === 'ko' ? '[연구노트 요청]' : '[Research Note request]'
   const now = lang === 'ko' ? '지금 화면의 내용 (파일보다 최신일 수 있어요. 이 내용을 기준으로 파일에 반영해 주세요):' : 'What the screen shows now (may be newer than the file; write your changes on top of this):'
   const guard = noteGuard(hub, lang)
-  return [head, ...(guard ? [guard, ''] : []), body, '', baseRules(lang), '', now, snapshot(hub, lang)].join('\n')
+  return [head, ...(guard ? [guard, ''] : []), body, '', baseRules(lang), '', now, snapshot(shown, lang)].join('\n')
 }

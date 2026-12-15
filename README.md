@@ -43,30 +43,39 @@ palette.
 - The start screen also takes a **working title** (optional). Leave it empty and the first turn suggests a few titles;
   **Suggest titles with AI** at the top writes new ones any time. Click one to make it the title.
 
-The design stage has two views.
+The design stage puts ideas, design and conversation on one screen: the **idea board** runs across the top; below it
+the **data-flow graph** and the selected node's details are on the left and the **conversation** on the right. Edit
+the design yourself while you read it, or ask the AI in the conversation to change it.
 
 - **Talk with AI**: start from an idea and make the design concrete in conversation. The built-in skill is
   **Data-flow design**: the AI walks problem → dataset → preprocessing & augmentation → model → loss → training →
   post-processing & inference → evaluation, asking 1–3 questions at a time with options, and checks what goes in and
-  out of each step (tensor shapes, formats). Beside it are the summary so far and the **idea cards** (adopt, hold, drop);
-  new directions from the conversation show up as cards.
-- **Idea cards** keep a short title plus **detail** (what and why), **how to build it** and the **step** it touches, so
-  neither you nor the AI has to dig them out of a long conversation; the AI keeps them up to date as the idea gets more
-  concrete. Adopt, hold or drop a card and, once saved, the agent in the conversation carries it into the design:
-  adopted goes into that step of the summary, dropped comes out of it, hold is kept in mind. Cards set one after another
-  are handed over together. The card shows "Not in the design yet" until then, and the summary lists each step's
-  adopted ideas. **Work it out in chat** on a card starts a conversation about it.
-- **Design summary**: what the conversation settles is summarised step by step as a dashboard. The flow at the top
-  labels each arrow with the data passing between steps. Each step card has a summary, decisions and settings, open
-  questions, the data it hands on, and a status (not yet, discussing, decided), all editable. **Continue in chat** picks
-  the conversation up at that step's open question; **Re-summarise from the conversation** rebuilds the summary.
-- **Re-summarise from the conversation** (above the summary and on the idea cards) and **Fill the empty design** (above
-  the summary and under the progress beside the chat) go to the agent of the conversation as a request, shown as a small
+  out of each node (tensor shapes, formats). What the conversation settles goes straight into the graph; new directions
+  show up as idea cards.
+- **Data-flow graph**: the design as nodes and connections. A node is one step (a dataset, a preprocessing, a model, a
+  loss, a merge…); a connection only says which way the data goes. Several datasets combined, or several models whose
+  predictions a **merge** node combines at the end, are drawn as they are. Until something is drawn, the graph starts
+  as the skill's steps in a chain.
+  - Nodes are laid out left to right by their connections. Drag one and it stays where you put it; **Arrange** lays
+    everything out again.
+  - Drag the dot on a node's right onto another node to connect them; press a connection and its × removes it.
+    Connections that would send data back in a loop are refused.
+  - **+ Node** adds a node of the chosen kind; with a node selected, the new one takes its data.
+- **Node details**: press a node and, under the graph, edit its name, kind, status (not yet, discussing, decided),
+  where it takes data from and sends it to, summary, decisions and settings, open questions, the data it hands on and
+  its adopted ideas. **Continue in chat** picks the conversation up at that node's open question.
+- **Idea cards** keep a short title plus **detail** (what and why), **how to build it** and the **node** it touches.
+  Press a card on the idea board to see it under the graph and adopt, hold or drop it. Neither you nor the AI has to dig
+  ideas out of a long conversation; the AI keeps cards up to date as an idea gets more concrete. Once a decision is
+  saved, the agent in the conversation carries it into the design: adopted goes into its node, dropped comes out, hold
+  is kept in mind. Cards set one after another are handed over together, and a card shows "Not in the design yet" until
+  then. **Work it out in chat** on a card starts a conversation about it.
+- **Re-summarise from the conversation** and **Fill the empty design** (above the graph) go to the agent of the conversation as a request, shown as a small
   label in the chat: it already knows the conversation, so nothing is sent again. Re-summarise brings the summary in
   line with the conversation and the adopted ideas. Fill proposes content for every empty step from the conversation
   and adopted ideas, marks it "[Proposal]" and "discussing", leaves decided steps alone and asks what to settle first.
   With no agent in the conversation, the request starts one.
-- **Polish the design** (above the summary) takes the summary as it is written now, your own edits first, as the final
+- **Polish the design** (above the graph) takes the summary as it is written now, your own edits first, as the final
   version and tidies it once: it fixes typos, spelling and notation, makes terms and units consistent, merges duplicate
   lines and tightens each step's summary. Where steps contradict each other (the same setting with two values, an output
   the next step does not take in), it makes them agree when what is written makes it clear, and otherwise leaves the
@@ -128,7 +137,7 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 title: Stats check
 tip: Shown on hover
 mode: agent        # new buttons only: chat (default) or agent
-where: summary     # new buttons only: summary (default), ideas or refs
+where: summary     # new buttons only: summary (default, above the graph), ideas or refs
 hidden: true       # hides the button
 ---
 The request itself. {agent} becomes the agent's name.
@@ -150,7 +159,7 @@ they are built.
 ### More
 
 - **Reset**: **Clear conversation** in the chat (the summary and ideas stay), **Clear ideas** on the idea cards, and
-  **Reset design** above the summary (clears the conversation, summary, ideas and references and goes back to the
+  **Reset design** above the graph (clears the conversation, summary, ideas and references and goes back to the
   start screen; the title and skill stay). Each asks once and offers **Undo**.
 - **Pick the model and reasoning effort**: the ⚙ button next to the agent picker chooses a model (e.g. Opus 5.5, Fable,
   GPT-6.2-Sol, or type one) and an effort (low to max). Default keeps what Claude Code or Codex is set to; a choice

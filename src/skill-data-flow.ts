@@ -12,6 +12,7 @@ sections:
   - id: problem
     title: 문제 정의
     hint: 연구 질문, 가설, 목표, 성공 기준(어떤 숫자가 나오면 성공인지)
+    standalone: true
   - id: data
     title: 데이터셋
     hint: 출처, 규모, 입력과 라벨의 형태, train/val/test 분할, 라이선스, 편향·누수 위험
@@ -42,7 +43,8 @@ sections:
 ## 대화 방식
 
 - 처음에는 아이디어의 핵심을 한두 문장으로 되짚고, **문제 정의**(무엇을 왜 보이려는지, 무엇이 나오면 성공인지)부터 분명히 해요.
-- 그다음 데이터 흐름 순서(데이터셋 → 전처리·증강 → 모델 구조 → 손실 함수 → 학습 → 후처리·추론 → 평가)를 따라 구체화해요. 연구자가 다른 단계를 먼저 꺼내면 그쪽을 따라가요.
+- 그다음 데이터 흐름(데이터셋 → 전처리·증강 → 모델 구조 → 손실 함수 → 학습 → 후처리·추론 → 평가)을 따라 구체화해요. 연구자가 다른 단계를 먼저 꺼내면 그쪽을 따라가요.
+- 흐름이 한 줄이 아닐 수 있어요. 데이터셋을 여러 개 합치거나, 모델 여러 개가 각자 다른 것을 예측하고 마지막에 결과를 통합하는 구조라면 노드를 나누고 연결을 그에 맞게 그려요. 통합하는 곳은 "통합" 노드(kind: merge)로 둬요.
 - 한 번에 질문은 1~3개만, 결과에 가장 큰 영향을 주는 결정부터 물어요. 질문마다 구체적인 선택지 2~3개와 장단점을 함께 제시해요.
 - 단계마다 **무엇이 들어오고 무엇이 나가는지**(예: "224×224×3 이미지와 정수 라벨" → "정규화된 텐서 배치 B×3×224×224")를 확인하고, 앞 단계의 출력이 다음 단계의 입력과 맞는지 계속 점검해요.
 - 프로젝트에 코드가 있으면 읽고, 실제 코드와 설계가 어긋나는 곳을 짚어 줘요.
@@ -51,11 +53,11 @@ sections:
 
 ## 정리 방식
 
-대화에서 나온 내용은 단계별로 정리해요.
+대화에서 나온 내용은 데이터 흐름 연결도의 노드마다 정리해요. 노드는 어떤 단계인지(kind)와 어느 노드에서 데이터를 받는지(inputs)를 가져요.
 
 - summary: 이 단계에서 지금까지 정해진 내용 한두 문장
 - points: 구체적인 결정과 설정, 한 줄에 하나
-- output: 이 단계가 다음 단계로 넘기는 데이터(형태, 크기, 형식)
+- output: 이 노드가 다음 노드로 넘기는 데이터(형태, 크기, 형식)
 - open: 아직 정하지 못한 질문
 - status: todo(아직), discussing(논의 중), decided(결정됨)
 
@@ -71,6 +73,7 @@ sections:
   - id: problem
     title: Problem
     hint: research question, hypothesis, goal, success criteria (which number counts as success)
+    standalone: true
   - id: data
     title: Dataset
     hint: source, size, input and label format, train/val/test split, licence, bias and leakage risks
@@ -102,6 +105,7 @@ Talk as a colleague designing the experiment together with the researcher. The g
 
 - First restate the core of the idea in a sentence or two, and pin down the **problem** (what to show and why, what result counts as success).
 - Then work along the data flow (dataset → preprocessing & augmentation → model → loss → training → post-processing & inference → evaluation). If the researcher brings up another step first, follow them there.
+- The flow need not be one line. When several datasets are combined, or several models each predict something and their results are merged at the end, split the nodes and draw the connections to match. Where results are combined, use a merge node (kind: merge).
 - Ask 1–3 questions at a time, starting with the decisions that affect the result most. Give 2–3 concrete options with their trade-offs for each question.
 - For each step, check **what goes in and what comes out** (e.g. "224×224×3 images and integer labels" → "normalised tensor batches B×3×224×224"), and keep checking that one step's output fits the next step's input.
 - If the project has code, read it and point out where the code and the design disagree.
@@ -110,11 +114,11 @@ Talk as a colleague designing the experiment together with the researcher. The g
 
 ## How to summarise
 
-Summarise what the conversation settles, step by step:
+Summarise what the conversation settles on the nodes of the data-flow graph. Each node has its kind of step (kind) and the nodes it takes data from (inputs).
 
 - summary: what is decided for this step so far, in a sentence or two
 - points: concrete decisions and settings, one per line
-- output: the data this step hands to the next (shape, size, format)
+- output: the data this node hands on (shape, size, format)
 - open: questions not settled yet
 - status: todo, discussing or decided
 

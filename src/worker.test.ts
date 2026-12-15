@@ -102,6 +102,25 @@ test('dashboard.open opens the research note at that version', async () => {
   await worker.deactivate()
 })
 
+test('media.open opens a run image in an Orca tab, and nothing outside .rnote/media/', async () => {
+  const root = await makeProject()
+  const host = hostFor(root)
+  const worker = await mountWorker(main, { host })
+  await fs.mkdir(join(root, '.rnote/media/r1/samples'), { recursive: true })
+  await fs.writeFile(join(root, '.rnote/media/r1/samples/3.png'), 'png')
+  await fs.writeFile(join(root, 'secret.txt'), 'secret')
+  await fs.symlink(join(root, 'secret.txt'), join(root, '.rnote/media/r1/link.png'))
+  assert.deepEqual(await worker.request('media.open', { path: '.rnote/media/r1/samples/3.png' }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'list-1', path: '.rnote/media/r1/samples/3.png' }])
+  for (const path of ['.rnote/media/../../secret.txt', 'secret.txt', '/etc/passwd', '.rnote/media/r1/link.png', '.rnote/media/r1/none.png']) {
+    const r = await worker.request('media.open', { path })
+    assert.equal(r.opened, false, path)
+    assert.ok(r.reason, path)
+  }
+  assert.equal(host.callsOf('editor.open').length, 1)
+  await worker.deactivate()
+})
+
 test('version.update writes status from the panel', async () => {
   const root = await makeProject()
   const worker = await mountWorker(main, { host: hostFor(root) })

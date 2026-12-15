@@ -6,6 +6,7 @@ import type {
   FlowStep,
   HparamChange,
   Json,
+  MediaEntry,
   MetricPoint,
   RunRecord,
   RunSummary,
@@ -18,6 +19,13 @@ import type {
 export const STATUSES: VersionStatus[] = ['draft', 'running', 'done', 'success', 'failed', 'abandoned']
 export const MAX_SERIES = 400
 export const BUNDLE_SCHEMA = 'rnote.bundle/1'
+/** Thumbnails embedded per run and name, evenly spaced over its steps (python/rnote.py THUMB_PICKS). */
+export const THUMB_PICKS = 6
+/** Characters of embedded thumbnails in the note, newest runs first (THUMB_BUDGET). */
+export const THUMB_BUDGET = 600_000
+/** Bytes; a bigger thumbnail file is not embedded (THUMB_FILE_MAX). */
+export const THUMB_FILE_MAX = 200_000
+export const THUMB_MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp' }
 
 export type Bundle = { schema: string; generatedAt: string; versions: VersionRecord[]; runs: RunRecord[] }
 
@@ -171,7 +179,11 @@ export function detailOf(versions: VersionRecord[], runs: RunRecord[], id?: stri
   if (!versions.length) return null
   const version = (id && versions.find((v) => v.id === id)) || versions[versions.length - 1]
   const parent = version.parent ? versions.find((v) => v.id === version.parent) ?? null : null
-  const withSeries = (r: RunRecord) => ({ ...summarizeRun(r), series: thin(Array.isArray(r.metrics) ? r.metrics : []) })
+  const withSeries = (r: RunRecord) => ({
+    ...summarizeRun(r),
+    series: thin(Array.isArray(r.metrics) ? r.metrics : []),
+    media: Array.isArray(r.media) ? r.media.filter((m) => isObject(m) && typeof m.name === 'string' && typeof m.path === 'string') : []
+  })
   const arch = effectiveArchitecture(version, runs)
   return {
     version,
@@ -200,7 +212,7 @@ export function hparamTableOf(versions: VersionRecord[], runs: RunRecord[]) {
  * the run each version's architecture comes from keeps its architecture. python/rnote.py writes
  * the same shape (write_bundle).
  */
-export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generatedAt: string): Bundle {
+export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generatedAt: string, thumbs: Map<string, string> = new Map()): Bundle {
   const keepArch = new Set<string>()
   for (const v of versions) {
     const run = newestRunWith(runsOf(runs, v.id), 'architecture')
@@ -210,12 +222,65 @@ export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generat
     schema: BUNDLE_SCHEMA,
     generatedAt,
     versions,
-    runs: runs.map((r) => ({
-      ...r,
-      metrics: thin(Array.isArray(r.metrics) ? r.metrics : []),
-      architecture: keepArch.has(r.id) ? r.architecture : null
-    }))
+    runs: runs.map((r) => {
+      const out: RunRecord = {
+        ...r,
+        metrics: thin(Array.isArray(r.metrics) ? r.metrics : []),
+        architecture: keepArch.has(r.id) ? r.architecture : null
+      }
+      if (Array.isArray(r.media)) out.media = r.media.filter((m) => isObject(m)).map((m) => mediaOut(m, thumbs))
+      return out
+    })
   }
+}
+
+function mediaOut(entry: MediaEntry, thumbs: Map<string, string>): MediaEntry {
+  const { thumb, thumbData: _, ...out } = entry
+  const data = typeof thumb === 'string' ? thumbs.get(thumb) : undefined
+  return data === undefined ? out : { ...out, thumbData: data }
+}
+
+function extOf(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot).toLowerCase() : ''
+}
+
+/** A media path a record may name and the note may open: relative, under .rnote/media/, no "..". */
+export function mediaPathOk(path: unknown): path is string {
+  return typeof path === 'string' && path.length <= 500 && path.startsWith('.rnote/media/') && !path.includes('\\') && !/[\u0000-\u001f]/.test(path) && !path.split('/').some((p) => p === '..' || p === '.' || p === '')
+}
+
+/** A thumbnail path that may be embedded: a media path of an image type. */
+export function thumbPathOk(path: unknown): path is string {
+  return mediaPathOk(path) && extOf(path) in THUMB_MIME
+}
+
+export function thumbMime(path: string): string {
+  return THUMB_MIME[extOf(path)] ?? 'application/octet-stream'
+}
+
+/**
+ * Thumbnails to embed, most wanted first: newest runs first, per name up to THUMB_PICKS evenly
+ * spaced over its steps. python/rnote.py _thumb_picks picks the same.
+ */
+export function thumbPicks(runs: RunRecord[]): string[] {
+  const key = (r: RunRecord): [string, string] => [typeof r.startedAt === 'string' ? r.startedAt : '', typeof r.id === 'string' ? r.id : '']
+  const cmp = (a: [string, string], b: [string, string]) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0)
+  const order = runs.map((r) => ({ r, k: key(r) })).sort((a, b) => cmp(a.k, b.k))
+  const out: string[] = []
+  for (const { r } of order) {
+    if (!Array.isArray(r.media)) continue
+    const entries = r.media.filter((m) => isObject(m) && typeof m.name === 'string')
+    const names = [...new Set(entries.map((m) => m.name))]
+    for (const n of names) {
+      const cand = entries.filter((m) => m.name === n && thumbPathOk(m.thumb)).map((m) => m.thumb as string)
+      const k = cand.length
+      if (k <= THUMB_PICKS) out.push(...cand)
+      else for (let i = 0; i < THUMB_PICKS; i++) out.push(cand[Math.floor((i * (k - 1)) / (THUMB_PICKS - 1) + 0.5)])
+    }
+  }
+  return out
 }
 
 /** The bundle in a dashboard file, or null when the file holds something else (an old placeholder). */

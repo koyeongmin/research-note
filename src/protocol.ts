@@ -71,6 +71,8 @@ declare module 'orca' {
     /** Opens .rnote/dashboard.rnote in the dashboard editor, showing `id`. */
     /** Opens the research note at this version (its experiment tab). */
     'dashboard.open': { input: { id?: string | null }; output: { opened: boolean; reason?: string } }
+    /** Opens a run's image or video (a path under .rnote/media/) in an Orca tab. */
+    'media.open': { input: { path: string }; output: { opened: boolean; reason?: string } }
     /** The version the research note should show first. */
     'dashboard.selected': { output: { id: string | null } }
     /** The research note tells the worker the versions it carries, so the panel can list a remote project's. */

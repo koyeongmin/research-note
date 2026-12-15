@@ -1792,12 +1792,22 @@ function versionFlowTab(v: VersionRecord, ctx: VCtx): Child[] {
   ]
 }
 
+/** Opens a run's image or video (under .rnote/media/) in an Orca tab, through the worker. */
+async function openMedia(path: string): Promise<string | null> {
+  try {
+    const r = await orca.plugin.request('media.open', { path })
+    return r.opened ? null : r.reason ?? ''
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+}
+
 function versionStage(id: string, notSetUp: boolean): Child[] {
   const rec = records()!
   const v = versionRec(id)!
   const detail = detailOf(rec.bundle.versions, rec.bundle.runs, id)!
   vs.selected = id
-  const ctx: VCtx = { detail, summaries: rec.summaries, table: rec.table, select: (x) => { if (x) pickVersion(x) }, rerender: render }
+  const ctx: VCtx = { detail, summaries: rec.summaries, table: rec.table, select: (x) => { if (x) pickVersion(x) }, rerender: render, openMedia }
   const open = versionOpen(id)
   const note = hub.versionNotes[id] ?? {}
   const sum = rec.summaries.find((s) => s.id === id)

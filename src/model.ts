@@ -99,6 +99,25 @@ export type RunRecord = {
   notes?: string
   error?: string
   git?: GitInfo | null
+  /** Images and videos the training code kept (run.log_image / run.log_video). */
+  media?: MediaEntry[]
+}
+
+/**
+ * One image or video of a run. Files live under .rnote/media/ (out of git); in the note's records
+ * `thumb` (the thumbnail's path) is replaced by `thumbData` (a data URL) for the few embedded.
+ */
+export type MediaEntry = {
+  name: string
+  step: number
+  kind: 'image' | 'video' | string
+  path: string
+  caption?: string
+  w?: number
+  h?: number
+  thumb?: string
+  thumbData?: string
+  at?: string
 }
 
 /** A run without its architecture and metric series (small enough to list them all). */
@@ -160,8 +179,8 @@ export type ProjectState =
 export type VersionDetail = {
   version: VersionRecord
   parent: VersionRecord | null
-  runs: (RunSummary & { series: MetricPoint[] })[]
-  parentRuns: (RunSummary & { series: MetricPoint[] })[]
+  runs: (RunSummary & { series: MetricPoint[]; media?: MediaEntry[] })[]
+  parentRuns: (RunSummary & { series: MetricPoint[]; media?: MediaEntry[] })[]
   hparams: Record<string, Json>
   parentHparams: Record<string, Json> | null
   architecture: Architecture | null

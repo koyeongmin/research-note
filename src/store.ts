@@ -3,7 +3,7 @@
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
@@ -21,7 +21,11 @@ import {
   STATUSES,
   summarize,
   summarizeRun,
-  thin
+  thin,
+  THUMB_BUDGET,
+  THUMB_FILE_MAX,
+  thumbMime,
+  thumbPicks
 } from './derive'
 import type { RunRecord, VersionDetail, VersionRecord, VersionStatus } from './model'
 
@@ -233,16 +237,49 @@ export async function helperOutdated(root: string): Promise<boolean> {
 
 /** Every version and run as the JSON text the research note keeps (`records`); rnote.py's
  *  bundle_text writes the same. */
-export function recordsText(versions: VersionRecord[], runs: RunRecord[]): string {
-  const { generatedAt: _, ...bundle } = makeBundle(versions, runs, '')
+export function recordsText(versions: VersionRecord[], runs: RunRecord[], thumbs?: Map<string, string>): string {
+  const { generatedAt: _, ...bundle } = makeBundle(versions, runs, '', thumbs)
   return JSON.stringify(bundle)
+}
+
+/** The picked thumbnails (thumbPicks) as data URLs, within THUMB_BUDGET; only files inside
+ *  .rnote/media/. rnote.py's _thumb_data reads the same. */
+export async function thumbData(root: string, runs: RunRecord[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const picks = thumbPicks(runs)
+  if (!picks.length) return out
+  let media: string
+  try {
+    media = (await fs.realpath(join(paths(root).base, 'media'))) + sep
+  } catch {
+    return out
+  }
+  let used = 0
+  for (const p of picks) {
+    if (out.has(p)) continue
+    const file = join(root, ...p.split('/'))
+    let data: Buffer
+    try {
+      if (!(await fs.realpath(file)).startsWith(media)) continue
+      const st = await fs.stat(file)
+      if (!st.isFile() || st.size > THUMB_FILE_MAX) continue
+      data = await fs.readFile(file)
+    } catch {
+      continue
+    }
+    const url = `data:${thumbMime(p)};base64,${data.toString('base64')}`
+    if (used + url.length > THUMB_BUDGET) continue
+    used += url.length
+    out.set(p, url)
+  }
+  return out
 }
 
 /** Puts every record into the research note file (`records`), where its experiment tab draws them;
  *  unchanged records aren't written again. The older separate dashboard file is removed. */
 export async function writeBundle(root: string): Promise<boolean> {
   const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
-  const text = recordsText(versions, runs)
+  const text = recordsText(versions, runs, await thumbData(root, runs))
   await fs.rm(paths(root).dashboard, { force: true })
   const hub = await readHub(root)
   if (!hub) return false

@@ -6,10 +6,11 @@
 // for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
 import { watch, type FSWatcher } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { mediaPathOk } from './derive'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type MessageKey } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
@@ -170,7 +171,8 @@ function statusText(state: ProjectState): StatusShown | null {
 /** Files whose change means the records changed (not the bundle we write, not temp files). */
 function isRecordFile(file: string): boolean {
   const name = file.replace(/\\/g, '/')
-  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.') && !name.includes(`/${store.AGENT_DIR}/`)
+  // images and videos (media/) change no record by themselves: the run file that lists them does
+  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.') && !name.includes(`/${store.AGENT_DIR}/`) && name !== 'media' && !name.startsWith('media/')
 }
 
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
@@ -678,6 +680,28 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('dashboard.open', async ({ id }) => openDashboard(id))
+
+  // an image or video a run kept: only a path under .rnote/media/, and locally only a file there
+  orca.panels.handle('media.open', async ({ path }) => {
+    if (!mediaPathOk(path)) return { opened: false, reason: t('w.mediaBad') }
+    const project = await current()
+    if (project.kind !== 'ok' && project.kind !== 'remote') return { opened: false, reason: notLocal(project) }
+    if (project.kind === 'ok') {
+      try {
+        const base = (await realpath(join(project.root, store.DIR, 'media'))) + sep
+        const file = join(project.root, ...path.split('/'))
+        if (!(await realpath(file)).startsWith(base) || !(await stat(file)).isFile()) return { opened: false, reason: t('w.mediaBad') }
+      } catch {
+        return { opened: false, reason: t('w.mediaMissing') }
+      }
+    }
+    try {
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path }))
+      return { opened: true }
+    } catch (e) {
+      return { opened: false, reason: message(e) }
+    }
+  })
 
   orca.panels.handle('dashboard.selected', async () => {
     if (selected === null) {

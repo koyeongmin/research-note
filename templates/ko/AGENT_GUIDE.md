@@ -59,8 +59,19 @@ python .rnote/rnote.py update v004 --author claude \
   for epoch in range(epochs):
       ...
       run.log(epoch=epoch, train_loss=train_loss, val_loss=val_loss, val_acc=val_acc)
+      run.log_image("samples", pred_grid, step=epoch, caption="검증 배치 예측")   # 예측 샘플
+      run.log_video("rollout", "out/rollout.mp4", step=epoch)                    # RL rollout
   run.finish(best_val_acc=best)
   ```
+
+- 예측 샘플 이미지와 rollout 영상은 `run.log_image` / `run.log_video`로 남긴다. 연구노트 학습 지표 탭의 "이미지·영상"에
+  step별로 모인다.
+  - `log_image`: numpy 배열(HxW, HxWxC; 0..1 실수 또는 uint8), torch 텐서(CxHxW, 배치 BxCxHxW는 격자로), PIL 이미지,
+    matplotlib figure, 이미지 파일 경로.
+  - `log_video`: 영상 파일 경로(mp4, webm, gif) 또는 프레임(TxHxWxC 배열, TxCxHxW 텐서; imageio+imageio-ffmpeg가 있으면 mp4,
+    없으면 Pillow로 GIF). `fps=`로 속도를 정한다.
+  - 원본은 `.rnote/media/<실행>/<이름>/<step>.*`에 복사되고 git에서 빠진다. 같은 이름·step을 다시 남기면 바뀐다.
+  - 매 step마다 영상을 남기면 디스크가 커진다. rollout은 몇 epoch마다 한 번이면 충분하다.
 
 - 학습 코드 없이 구조만 설계한 경우에는 구조를 직접 적을 수 있다:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`

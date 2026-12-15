@@ -237,8 +237,17 @@ language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is 
    for epoch in range(epochs):
        ...
        run.log(epoch=epoch, train_loss=tl, val_acc=acc)
+       run.log_image("samples", pred_grid, step=epoch)        # prediction samples
+       run.log_video("rollout", "out/ep.mp4", step=epoch)     # an RL rollout (a file or frames)
    run.finish(best_val_acc=best)
    ```
+
+   Images and videos are copied to `.rnote/media/` (ignored by git) with a small thumbnail. The note embeds up to six
+   thumbnails per run and name, evenly spaced over the steps and newest runs first (about 600 KB in all), so a PC
+   connected to the server sees them too. `log_image` takes numpy arrays, torch tensors (a batch becomes a grid), PIL
+   images, matplotlib figures or a file; `log_video` takes a file (mp4, webm, gif) or frames (mp4 with
+   `imageio`+`imageio-ffmpeg`, else a GIF with Pillow). Thumbnails need Pillow; without it a small image is its own
+   thumbnail and arrays get a small PNG.
 3. **git**: a new version automatically gets the code changes since the previous version (diff stat, changed files).
 
 Records are plain JSON in `.rnote/versions/v001.json` and `.rnote/runs/<id>.json`, so they can live in git with your code.
@@ -258,6 +267,9 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   changed against the version it came from: new and changed layers in the architecture, new (green) and changed
   (orange) nodes in the data-flow graph (the design tab's graph, one copy per version), changed values in the
   hyperparameter table.
+- **Metrics** draws each metric's curves (the version's runs side by side, the previous version dashed) and, below,
+  **Images & videos**: one block per name with a step slider (dots mark steps with a preview) and the runs side by
+  side; a video shows ▶ over its thumbnail. **Open original** (or the thumbnail) opens the file in an Orca tab.
 - **New version** asks which version to copy (the newest by default) and opens the next version as a **draft**. Copying
   an older version also puts the project's code back as it was for that version (your current code is kept in git
   first, at `refs/rnote/backup/<time>`; branches and commits are untouched). Only one draft is open at a time.

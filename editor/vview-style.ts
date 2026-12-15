@@ -121,5 +121,26 @@ html.dark .vview {
 .vview .tip .r { display: flex; gap: 6px; align-items: center; }
 .vview .tip .r b { font-variant-numeric: tabular-nums; }
 
+.vview .media { margin-top: 18px; }
+.vview .media .mblock { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 12px; }
+.vview .media .mtop { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.vview .media .mtop h4 { margin: 0; font-family: var(--mono); font-size: 13px; }
+.vview .media .mslide { position: relative; flex: 1; min-width: 140px; max-width: 420px; padding-bottom: 6px; }
+.vview .media .mslide input[type=range] { width: 100%; margin: 0; accent-color: var(--primary); }
+.vview .media .mslide .ticks { position: absolute; left: 8px; right: 8px; bottom: 0; height: 4px; }
+.vview .media .mslide .ticks i { position: absolute; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--muted-fg); }
+.vview .media .mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.vview .media .mcell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vview .media .mhead { font-size: 11px; color: var(--muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vview .media .mthumb { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; padding: 0; background: var(--muted); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; cursor: pointer; color: inherit; font: inherit; }
+.vview .media .mthumb:disabled { cursor: default; }
+.vview .media .mthumb:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.vview .media .mthumb img { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; }
+.vview .media .mthumb .play { position: absolute; width: 36px; height: 36px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; font-size: 14px; padding-left: 3px; box-sizing: border-box; }
+.vview .media .mcell.none .mthumb { cursor: default; border-style: dashed; }
+.vview .media .mcap { color: var(--muted-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.vview .media .mrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vview .media-hint { margin-top: 14px; }
+
 @media (max-width: 900px) { .vview .archwrap { grid-template-columns: 1fr; } }
 `

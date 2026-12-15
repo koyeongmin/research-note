@@ -60,8 +60,19 @@ python .rnote/rnote.py update v004 --author claude \
   for epoch in range(epochs):
       ...
       run.log(epoch=epoch, train_loss=train_loss, val_loss=val_loss, val_acc=val_acc)
+      run.log_image("samples", pred_grid, step=epoch, caption="val batch predictions")  # prediction samples
+      run.log_video("rollout", "out/rollout.mp4", step=epoch)                           # an RL rollout
   run.finish(best_val_acc=best)
   ```
+
+- Keep prediction sample images and rollout videos with `run.log_image` / `run.log_video`. They gather by step under
+  "Images & videos" in the research note's Metrics tab.
+  - `log_image`: a numpy array (HxW, HxWxC; float 0..1 or uint8), a torch tensor (CxHxW; a BxCxHxW batch becomes a grid),
+    a PIL image, a matplotlib figure, or an image file's path.
+  - `log_video`: a video file's path (mp4, webm, gif) or frames (a TxHxWxC array, a TxCxHxW tensor; mp4 with
+    imageio+imageio-ffmpeg, else a GIF with Pillow). `fps=` sets the speed.
+  - The original is copied to `.rnote/media/<run>/<name>/<step>.*`, out of git. Keeping the same name and step again replaces it.
+  - A video every step fills the disk; a rollout every few epochs is enough.
 
 - If you only designed an architecture without training code, you can write it directly:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`

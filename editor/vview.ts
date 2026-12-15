@@ -4,7 +4,7 @@
 import { fmtDate, fmtMetrics, fmtNumber, fmtParams, fmtShape, fmtValue, runStatusLabel, statusLabel } from '../src/format'
 import { t } from '../src/i18n'
 import type { hparamTableOf } from '../src/derive'
-import type { FlowStep, Json, VersionDetail, VersionStatus, VersionSummary } from '../src/model'
+import type { FlowStep, Json, MediaEntry, VersionDetail, VersionStatus, VersionSummary } from '../src/model'
 import { lineChart, seriesOf, xKey, type Series } from './charts'
 import { h, type Child } from './dom'
 import { buildView, collapsibleGroups, diffArchitectures, layout, renderGraph, type Placed } from './graph'
@@ -15,6 +15,8 @@ export type VCtx = {
   table: ReturnType<typeof hparamTableOf>
   select: (id: string | null) => void
   rerender: () => void
+  /** Opens a run's image or video file in an Orca tab; resolves to an error message or null. */
+  openMedia?: (path: string) => Promise<string | null>
 }
 
 const SERIES_VARS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8']
@@ -28,7 +30,9 @@ export const vs = {
   /** The version shown (its column is marked in the hyperparameter table). */
   selected: null as string | null,
   hpChangedOnly: true,
-  showDiff: true
+  showDiff: true,
+  /** The step picked per version and media name ("v003/samples"). */
+  mediaStep: new Map<string, number>()
 }
 
 export function statusChip(status: VersionStatus, running = false): HTMLElement {
@@ -375,8 +379,10 @@ export function hparamsAcrossTab(ctx: VCtx): HTMLElement {
 export function metricsTab(ctx: VCtx): HTMLElement {
   const d = ctx.detail
   const runs = d.runs.filter((r) => r.series.length)
+  const media = mediaSection(ctx)
   if (!runs.length) {
-    return h('div', { class: 'empty' }, t('e.metrics.none1'), h('br'), t('e.metrics.none2'))
+    const empty = h('div', { class: 'empty' }, t('e.metrics.none1'), h('br'), t('e.metrics.none2'))
+    return media ? h('div', null, media, empty) : empty
   }
   const ref = [...d.parentRuns].reverse().find((r) => r.series.length)
   const keys = [...new Set(runs.flatMap((r) => r.metricKeys))].filter((k) => k !== 'step' && k !== 'epoch')
@@ -392,6 +398,94 @@ export function metricsTab(ctx: VCtx): HTMLElement {
   const out = h('div')
   if (runs.length > SERIES_VARS.length) out.appendChild(h('div', { class: 'note' }, t('e.metrics.capped', { count: runs.length, max: SERIES_VARS.length })))
   out.appendChild(charts)
+  if (media) out.appendChild(media)
+  else out.appendChild(h('p', { class: 'muted small media-hint' }, t('e.media.hint')))
+  return out
+}
+
+const MEDIA_RUNS = 6
+const DATA_IMAGE = /^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/
+
+type MediaRun = VersionDetail['runs'][number]
+
+/** The newest entry of `name` at or before `step` (runs log at their own steps). */
+function entryAt(run: MediaRun, name: string, step: number): MediaEntry | undefined {
+  let best: MediaEntry | undefined
+  for (const m of run.media ?? []) {
+    if (m.name !== name || typeof m.step !== 'number' || m.step > step) continue
+    if (!best || m.step >= best.step) best = m
+  }
+  return best
+}
+
+function mediaCell(ctx: VCtx, run: MediaRun, label: string, e: MediaEntry | undefined, step: number): HTMLElement {
+  if (!e) return h('div', { class: 'mcell none' }, h('div', { class: 'mhead' }, label), h('div', { class: 'mthumb' }, h('span', { class: 'muted small' }, t('e.media.none'))))
+  const status = h('span', { class: 'muted small merr', role: 'status' })
+  const open = async () => {
+    if (!ctx.openMedia) return
+    status.textContent = ''
+    const err = await ctx.openMedia(e.path)
+    if (err) status.textContent = t('e.media.failed', { error: err })
+  }
+  const video = e.kind === 'video'
+  const pic = typeof e.thumbData === 'string' && DATA_IMAGE.test(e.thumbData)
+    ? h('img', { src: e.thumbData, alt: `${e.name} ${e.step}`, loading: 'lazy' })
+    : video ? null : h('span', { class: 'muted small' }, t('e.media.noThumb'))
+  return h(
+    'div',
+    { class: `mcell ${video ? 'video' : ''}` },
+    h('div', { class: 'mhead' }, label, e.step !== step ? h('span', { class: 'muted small' }, ` · ${t('e.media.step', { step: e.step })}`) : null),
+    h('button', { class: 'mthumb', type: 'button', title: t('e.media.openTip'), onclick: () => void open(), disabled: !ctx.openMedia }, pic, video ? h('span', { class: 'play', 'aria-hidden': 'true' }, '▶') : null),
+    e.caption ? h('div', { class: 'mcap small' }, e.caption) : null,
+    h('div', { class: 'mrow' }, h('button', { class: 'btn small ghost', type: 'button', onclick: () => void open(), disabled: !ctx.openMedia }, t('e.media.open')), status)
+  )
+}
+
+/** "Images & videos": one block per name, a step slider, the version's runs side by side. */
+function mediaSection(ctx: VCtx): HTMLElement | null {
+  const d = ctx.detail
+  const all = d.runs.filter((r) => r.media?.length)
+  if (!all.length) return null
+  // the newest few, shown oldest first like the charts' legend
+  const runs = [...all].sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0)).slice(0, MEDIA_RUNS).reverse()
+  const names: string[] = []
+  for (const r of runs) for (const m of r.media ?? []) if (!names.includes(m.name)) names.push(m.name)
+  const label = (r: MediaRun) => (runs.length > 1 ? `${r.name} ${r.id.slice(-6)}` : r.name)
+  const out = h('div', { class: 'media' }, h('h3', { class: 'subhead' }, t('e.media.title')))
+  if (all.length > MEDIA_RUNS) out.appendChild(h('div', { class: 'note' }, t('e.media.capped', { count: all.length, max: MEDIA_RUNS })))
+  for (const name of names) {
+    const steps = [...new Set(runs.flatMap((r) => (r.media ?? []).filter((m) => m.name === name && typeof m.step === 'number').map((m) => m.step)))].sort((a, b) => a - b)
+    if (!steps.length) continue
+    const key = `${d.version.id}/${name}`
+    const remembered = vs.mediaStep.get(key)
+    let idx = remembered !== undefined && steps.includes(remembered) ? steps.indexOf(remembered) : steps.length - 1
+    const grid = h('div', { class: 'mgrid' })
+    const stepLabel = h('span', { class: 'mono small' })
+    const fill = () => {
+      const step = steps[idx]
+      stepLabel.textContent = `${t('e.media.step', { step })} · ${t('e.media.stepOf', { i: idx + 1, n: steps.length })}`
+      grid.replaceChildren(...runs.filter((r) => r.media?.some((m) => m.name === name)).map((r) => mediaCell(ctx, r, label(r), entryAt(r, name, step), step)))
+    }
+    const slider = steps.length > 1
+      ? h('input', {
+          type: 'range', min: '0', max: String(steps.length - 1), step: '1', value: String(idx), 'aria-label': `${name} step`,
+          oninput: (ev: Event) => {
+            idx = Number((ev.target as HTMLInputElement).value) || 0
+            vs.mediaStep.set(key, steps[idx])
+            fill()
+          }
+        })
+      : null
+    fill()
+    // marks under the slider where previews are
+    const shown = new Set(runs.flatMap((r) => (r.media ?? []).filter((m) => m.name === name && m.thumbData).map((m) => m.step)))
+    const ticks = slider && shown.size
+      ? h('div', { class: 'ticks', 'aria-hidden': 'true' }, steps.map((st, i) => (shown.has(st) ? h('i', { style: `left: ${(i / (steps.length - 1)) * 100}%` }) : null)))
+      : null
+    const slide = slider ? h('div', { class: 'mslide', title: t('e.media.ticks') }, slider, ticks) : null
+    out.appendChild(h('div', { class: 'mblock' }, h('div', { class: 'mtop' }, h('h4', null, name), slide, stepLabel), grid))
+  }
+  out.appendChild(h('p', { class: 'muted small' }, t('e.media.note')))
   return out
 }
 

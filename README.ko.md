@@ -214,8 +214,16 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
    for epoch in range(epochs):
        ...
        run.log(epoch=epoch, train_loss=tl, val_acc=acc)
+       run.log_image("samples", pred_grid, step=epoch)        # 예측 샘플
+       run.log_video("rollout", "out/ep.mp4", step=epoch)     # RL rollout (파일 또는 프레임)
    run.finish(best_val_acc=best)
    ```
+
+   이미지·영상은 `.rnote/media/`(git에서 제외)에 복사되고 작은 썸네일이 함께 만들어져요. 연구노트에는 실행·이름마다 step에
+   고르게 퍼진 썸네일 최대 6장이 최근 실행부터(전체 약 600KB까지) 담겨서, 서버에 연결한 PC에서도 보여요. `log_image`는 numpy
+   배열, torch 텐서(배치는 격자로), PIL 이미지, matplotlib figure, 파일을 받고, `log_video`는 파일(mp4, webm, gif)이나
+   프레임을 받아요(프레임은 `imageio`+`imageio-ffmpeg`가 있으면 mp4, 없으면 Pillow로 GIF). 썸네일은 Pillow로 만들고, 없으면
+   작은 이미지 파일은 그 자체를, 배열은 작은 PNG를 써요.
 3. **git**: 버전을 만들 때 이전 버전 이후의 코드 변경(diff stat, 바뀐 파일)이 자동으로 붙습니다.
 
 기록은 `.rnote/versions/v001.json`, `.rnote/runs/<id>.json`에 평범한 JSON으로 저장되어 git으로 함께 관리할 수 있어요.
@@ -233,6 +241,9 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
 - 버전을 누르면 **개요 · 신경망 구조 · 데이터 흐름 · 하이퍼파라미터 · 학습 지표** 탭이 나와요. 복사해 온 버전과 비교해 바뀐 점을
   표시해요. 신경망 구조는 추가·변경된 층, 데이터 흐름(실험 설계 탭의 연결도, 버전마다 한 벌)은 새 노드(초록)와 바뀐 노드(주황),
   하이퍼파라미터 표는 바뀐 값.
+- **학습 지표**는 지표마다 곡선(이 버전의 실행들을 나란히, 이전 버전은 점선)을 그리고, 그 아래 **이미지·영상**에 이름마다
+  step 슬라이더(점은 미리보기가 있는 step)와 실행별 썸네일을 나란히 보여줘요. 영상은 썸네일 위에 ▶가 있어요.
+  **원본 열기**(또는 썸네일)를 누르면 원본이 Orca 탭에서 열려요.
 - **새 버전 개발**은 어느 버전을 복사할지(기본은 최신) 물어본 뒤 다음 버전을 **초안**으로 열어요. 옛 버전을 복사하면 프로젝트
   코드도 그 버전 때로 되돌려요(지금 코드는 먼저 git의 `refs/rnote/backup/<시각>`에 보관되고, 브랜치·커밋은 건드리지 않아요).
   초안은 한 번에 하나만 열려요.

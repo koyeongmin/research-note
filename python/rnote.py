@@ -12,6 +12,8 @@ Training code:
     run = rnote.log(model, hparams=cfg, example_input=x, optimizer=opt, dataloader=train_dl)
     for epoch in ...:
         run.log(epoch=epoch, loss=loss, val_acc=acc)
+        run.log_image("samples", pred_grid, step=epoch)        # numpy / tensor / PIL / figure / file
+        run.log_video("rollout", "out/ep.mp4", step=epoch)     # a file, or frames (T,H,W,C)
     run.finish(val_acc=best)
 
 Agents / terminal:
@@ -31,10 +33,12 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import datetime as _dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -209,10 +213,12 @@ def _thin(series: List[Any], max_points: int = MAX_SERIES) -> List[Any]:
 
 def bundle_text(root: str) -> str:
     """Every version and run as one compact JSON text. Same shape as makeBundle in the plugin's
-    src/derive.ts (without generatedAt): metric series thinned, and only the run each version's
-    architecture comes from keeps its architecture."""
+    src/derive.ts (without generatedAt): metric series thinned, only the run each version's
+    architecture comes from keeps its architecture, and a few image/video thumbnails are embedded
+    (thumbData) in place of their file paths."""
     versions = list_versions(root)
     runs = list_runs(root)
+    thumbs = _thumb_data(root, runs)
     keep = set()
     for v in versions:
         mine = [r for r in runs if r.get("version") == v.get("id") and (r.get("architecture") or {}).get("nodes")]
@@ -224,6 +230,8 @@ def bundle_text(root: str) -> str:
         r["metrics"] = _thin(r.get("metrics") or [])
         if r.get("id") not in keep:
             r["architecture"] = None
+        if isinstance(r.get("media"), list):
+            r["media"] = [_media_out(m, thumbs) for m in r["media"] if isinstance(m, dict)]
         slim.append(r)
     return json.dumps({"schema": BUNDLE_SCHEMA, "versions": versions, "runs": slim},
                       ensure_ascii=False, separators=(",", ":"), default=_json_default)
@@ -1186,6 +1194,346 @@ def _auto_dataflow(dataloader: Any, model: Any, loss_fn: Any = None) -> List[Dic
     return steps
 
 
+# ---------------------------------------------------------------------------- media (images, videos)
+#
+# run.log_image / run.log_video keep the file under .rnote/media/<run>/<name>/<step>.<ext> (out of
+# git) with a small thumbnail beside it. The note embeds a few thumbnails per name (the bundle), so a
+# PC sees them without the files; the original opens in an Orca tab.
+
+THUMB_SIDE = 224
+THUMB_PICKS = 6            # thumbnails embedded per run and name, evenly spaced over its steps
+THUMB_BUDGET = 600_000     # characters of embedded thumbnails in the note, newest runs first
+THUMB_FILE_MAX = 200_000   # bytes; a bigger thumbnail file is not embedded
+THUMB_RAW_MAX = 24_000     # without Pillow, a small image file is its own thumbnail
+_THUMB_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+               ".webp": "image/webp"}
+
+
+def _media_slug(name: Any) -> str:
+    return (re.sub(r"[^\w.-]+", "_", str(name)).strip("._") or "media")[:60]
+
+
+def _media_dir(root: str, run_id: str, name: str) -> str:
+    base = os.path.join(root, ".rnote", "media")
+    os.makedirs(base, exist_ok=True)
+    ignore = os.path.join(base, ".gitignore")
+    if not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")
+    d = os.path.join(base, _media_slug(run_id), _media_slug(name))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _to_uint8(value: Any, frames: bool = False) -> Any:
+    """A numpy uint8 array from a numpy array or torch tensor: HxWxC (C 1, 3 or 4; a batch becomes
+    a grid), or TxHxWx3 when `frames`. None when it isn't array-like."""
+    try:
+        import numpy as np
+    except Exception:
+        return None
+    v = value
+    for attr in ("detach", "cpu"):
+        if hasattr(v, attr) and not isinstance(v, np.ndarray):
+            v = getattr(v, attr)()
+    if not isinstance(v, np.ndarray):
+        if hasattr(v, "numpy"):
+            v = v.numpy()
+        elif isinstance(v, (list, tuple)) and v:
+            v = np.stack([np.asarray(_to_uint8(x) if not isinstance(x, np.ndarray) else x) for x in v])
+        else:
+            return None
+    a = np.asarray(v)
+    if a.dtype == bool:
+        a = a.astype(np.uint8) * 255
+    elif a.dtype != np.uint8:
+        a = np.nan_to_num(a.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        lo, hi = (float(a.min()), float(a.max())) if a.size else (0.0, 1.0)
+        if lo >= 0 and hi <= 1:
+            a = a * 255
+        elif not (lo >= 0 and hi <= 255):
+            a = (a - lo) / ((hi - lo) or 1) * 255
+        a = np.clip(a + 0.5, 0, 255).astype(np.uint8)
+
+    def channels_last(x: Any, axis: int) -> Any:
+        if x.shape[axis] in (1, 3, 4) and x.shape[-1] not in (1, 3, 4):
+            return np.moveaxis(x, axis, -1)
+        return x
+
+    if frames:
+        if a.ndim == 3:
+            a = a[..., None]
+        if a.ndim != 4:
+            return None
+        a = channels_last(a, 1)
+        if a.shape[-1] == 1:
+            a = np.repeat(a, 3, axis=-1)
+        return np.ascontiguousarray(a[..., :3])
+    if a.ndim == 4:  # a batch: a grid of up to 64
+        a = channels_last(a, 1)[:64]
+        n, hh, ww, c = a.shape
+        cols = int(np.ceil(np.sqrt(n)))
+        rows = -(-n // cols)
+        grid = np.full((rows * (hh + 2) + 2, cols * (ww + 2) + 2, c), 255, np.uint8)
+        for i in range(n):
+            y, x = 2 + (i // cols) * (hh + 2), 2 + (i % cols) * (ww + 2)
+            grid[y:y + hh, x:x + ww] = a[i]
+        a = grid
+    elif a.ndim == 3:
+        a = channels_last(a, 0)
+    elif a.ndim != 2:
+        return None
+    if a.ndim == 3:
+        c = a.shape[-1]
+        a = a[..., 0] if c in (1, 2) else a if c in (3, 4) else a[..., :3]
+    return np.ascontiguousarray(a)
+
+
+def _png_bytes(a: Any) -> bytes:
+    """A PNG of a uint8 HxW / HxWx3 / HxWx4 array, without Pillow."""
+    import struct
+    import zlib
+    h, w = a.shape[:2]
+    color = {2: 0, 3: {3: 2, 4: 6}.get(a.shape[-1], 2)}[a.ndim]
+    raw = b"".join(b"\x00" + a[y].tobytes() for y in range(h))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def _thumb_pil(im: Any, base: str) -> str:
+    from PIL import Image
+    im = im.copy()
+    if im.mode not in ("RGB", "L"):
+        im = im.convert("RGBA")
+        back = Image.new("RGB", im.size, (255, 255, 255))
+        back.paste(im, mask=im.split()[-1])
+        im = back
+    im.thumbnail((THUMB_SIDE, THUMB_SIDE))
+    path = base + ".thumb.jpg"
+    im.save(path, format="JPEG", quality=70)
+    return path
+
+
+def _thumb_array(a: Any, base: str) -> Optional[str]:
+    try:
+        from PIL import Image
+    except ImportError:
+        side = 128  # PNG without Pillow: smaller, it doesn't compress like JPEG
+        s = max(1, -(-max(a.shape[:2]) // side))
+        path = base + ".thumb.png"
+        with open(path, "wb") as f:
+            f.write(_png_bytes(a[::s, ::s].copy()))
+        return path
+    return _thumb_pil(Image.fromarray(a), base)
+
+
+def _thumb_file(path: str, base: str, info: Dict[str, Any]) -> None:
+    """Size and thumbnail of an image file (the middle frame of a GIF)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        ext = os.path.splitext(path)[1].lower()
+        if ext in _THUMB_MIME and os.path.getsize(path) <= THUMB_RAW_MAX:
+            info["thumb"] = path
+        return
+    try:
+        with Image.open(path) as im:
+            info["w"], info["h"] = im.size
+            frames = getattr(im, "n_frames", 1)
+            if frames > 1:
+                im.seek(frames // 2)
+            info["thumb"] = _thumb_pil(im, base)
+    except Exception:
+        pass
+
+
+def _video_frame(path: str) -> Any:
+    """The middle frame of a video file as an RGB uint8 array, or None (cv2, imageio or Pillow)."""
+    if path.lower().endswith(".gif"):
+        try:
+            import numpy as np
+            from PIL import Image
+            with Image.open(path) as im:
+                im.seek(getattr(im, "n_frames", 1) // 2)
+                return np.asarray(im.convert("RGB"))
+        except Exception:
+            return None
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if n > 1:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, n // 2)
+        ok, frame = cap.read()
+        cap.release()
+        if ok and frame is not None:
+            return frame[..., ::-1].copy() if frame.ndim == 3 else frame
+    except Exception:
+        pass
+    try:
+        import imageio.v2 as iio
+        reader = iio.get_reader(path)
+        try:
+            n = reader.count_frames()
+        except Exception:
+            n = 0
+        frame = reader.get_data(n // 2 if n > 1 else 0)
+        reader.close()
+        return _to_uint8(frame)
+    except Exception:
+        return None
+
+
+def _write_frames(frames: Any, base: str, fps: float) -> Optional[str]:
+    """Frames (TxHxWx3 uint8) as an mp4 (imageio + ffmpeg: H.264 plays in Orca), else a GIF."""
+    path = base + ".mp4"
+    try:
+        import imageio.v2 as iio
+        iio.mimwrite(path, list(frames), fps=fps)
+        if os.path.getsize(path) > 0:
+            return path
+    except Exception:
+        pass
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    try:
+        from PIL import Image
+        ims = [Image.fromarray(f) for f in frames]
+        path = base + ".gif"
+        ims[0].save(path, save_all=True, append_images=ims[1:], duration=max(20, int(1000 / fps)), loop=0)
+        return path
+    except Exception:
+        return None
+
+
+def _save_image(value: Any, base: str) -> Dict[str, Any]:
+    if isinstance(value, (str, os.PathLike)):
+        src = os.fspath(value)
+        path = base + (os.path.splitext(src)[1].lower() or ".png")
+        shutil.copyfile(src, path)
+        info: Dict[str, Any] = {"path": path}
+        _thumb_file(path, base, info)
+        return info
+    if hasattr(value, "savefig"):  # a matplotlib figure
+        path = base + ".png"
+        value.savefig(path, format="png", dpi=100, bbox_inches="tight")
+        info = {"path": path}
+        _thumb_file(path, base, info)
+        return info
+    if hasattr(value, "save") and hasattr(value, "size") and hasattr(value, "mode"):  # a PIL image
+        path = base + ".png"
+        value.save(path, format="PNG")
+        return {"path": path, "w": value.size[0], "h": value.size[1], "thumb": _thumb_pil(value, base)}
+    a = _to_uint8(value)
+    if a is None:
+        raise TypeError(f"not an image: {type(value).__name__}")
+    path = base + ".png"
+    try:
+        from PIL import Image
+        Image.fromarray(a).save(path, format="PNG")
+    except ImportError:
+        with open(path, "wb") as f:
+            f.write(_png_bytes(a))
+    return {"path": path, "w": int(a.shape[1]), "h": int(a.shape[0]), "thumb": _thumb_array(a, base)}
+
+
+def _save_video(value: Any, base: str, fps: Optional[float]) -> Dict[str, Any]:
+    if isinstance(value, (str, os.PathLike)):
+        src = os.fspath(value)
+        path = base + (os.path.splitext(src)[1].lower() or ".mp4")
+        shutil.copyfile(src, path)
+        frame = _video_frame(path)
+    else:
+        frames = _to_uint8(value, frames=True)
+        if frames is None or not len(frames):
+            raise TypeError(f"not a video or frames (T,H,W,C): {type(value).__name__}")
+        written = _write_frames(frames, base, float(fps or 30))
+        if not written:
+            raise RuntimeError("no video writer: pip install imageio imageio-ffmpeg (or Pillow for a GIF)")
+        path, frame = written, frames[len(frames) // 2]
+    info: Dict[str, Any] = {"path": path}
+    if frame is not None:
+        info["h"], info["w"] = int(frame.shape[0]), int(frame.shape[1])
+        try:
+            info["thumb"] = _thumb_array(frame, base)
+        except Exception:
+            pass
+    return info
+
+
+def _thumb_ok(path: Any) -> bool:
+    """A thumbnail path that may be embedded (thumbPathOk in src/derive.ts): relative, under
+    .rnote/media/, no "..", an image type."""
+    return (isinstance(path, str) and len(path) <= 500 and path.startswith(".rnote/media/") and "\\" not in path
+            and not re.search(r"[\x00-\x1f]", path) and not any(p in ("..", ".", "") for p in path.split("/"))
+            and os.path.splitext(path)[1].lower() in _THUMB_MIME)
+
+
+def _thumb_picks(runs: List[Dict[str, Any]]) -> List[str]:
+    """Thumbnails to embed, most wanted first: newest runs first, per name up to THUMB_PICKS
+    evenly spaced over its steps. Same as thumbPicks in the plugin's src/derive.ts."""
+    def key(r: Dict[str, Any]) -> Any:
+        s, i = r.get("startedAt"), r.get("id")
+        return (s if isinstance(s, str) else "", i if isinstance(i, str) else "")
+
+    out: List[str] = []
+    for r in sorted(runs, key=key, reverse=True):
+        media = r.get("media")
+        if not isinstance(media, list):
+            continue
+        entries = [m for m in media if isinstance(m, dict) and isinstance(m.get("name"), str)]
+        names: List[str] = []
+        for m in entries:
+            if m["name"] not in names:
+                names.append(m["name"])
+        for n in names:
+            cand = [m["thumb"] for m in entries if m["name"] == n and _thumb_ok(m.get("thumb"))]
+            k = len(cand)
+            if k <= THUMB_PICKS:
+                out.extend(cand)
+            else:
+                out.extend(cand[int(i * (k - 1) / (THUMB_PICKS - 1) + 0.5)] for i in range(THUMB_PICKS))
+    return out
+
+
+def _thumb_data(root: str, runs: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Picked thumbnail path -> data URL, within THUMB_BUDGET. Only files inside .rnote/media/."""
+    media = os.path.realpath(os.path.join(root, ".rnote", "media")) + os.sep
+    out: Dict[str, str] = {}
+    used = 0
+    for p in _thumb_picks(runs):
+        if p in out:
+            continue
+        f = os.path.join(root, *p.split("/"))
+        try:
+            if not os.path.realpath(f).startswith(media) or not os.path.isfile(f) or os.path.getsize(f) > THUMB_FILE_MAX:
+                continue
+            with open(f, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        url = f"data:{_THUMB_MIME[os.path.splitext(p)[1].lower()]};base64,{base64.b64encode(data).decode('ascii')}"
+        if used + len(url) > THUMB_BUDGET:
+            continue
+        used += len(url)
+        out[p] = url
+    return out
+
+
+def _media_out(entry: Dict[str, Any], thumbs: Dict[str, str]) -> Dict[str, Any]:
+    out = {k: v for k, v in entry.items() if k not in ("thumb", "thumbData")}
+    t = entry.get("thumb")
+    if isinstance(t, str) and t in thumbs:
+        out["thumbData"] = thumbs[t]
+    return out
+
+
 # ---------------------------------------------------------------------------- runs
 
 
@@ -1233,6 +1581,54 @@ class Run:
     def note(self, text: str) -> None:
         self.record["notes"] = (self.record.get("notes", "") + "\n" + text).strip()
         self.flush(force=True)
+
+    def log_image(self, name: str, image: Any, step: Optional[int] = None, caption: str = "") -> Optional[Dict[str, Any]]:
+        """Keep an image, e.g. prediction samples: run.log_image("samples", grid, step=epoch).
+        `image`: a numpy array (HxW, HxWxC; float 0..1 or uint8), a torch tensor (CxHxW; a batch
+        becomes a grid), a PIL image, a matplotlib figure, or an image file's path."""
+        return self._media("image", name, image, step, caption, None)
+
+    def log_video(self, name: str, video: Any, step: Optional[int] = None, caption: str = "",
+                  fps: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """Keep a video, e.g. an RL rollout: run.log_video("rollout", "out/ep10.mp4", step=epoch).
+        `video`: a video file's path (mp4, webm, gif) or frames (TxHxWxC array or TxCxHxW tensor;
+        written as mp4 with imageio + imageio-ffmpeg, else as GIF with Pillow)."""
+        return self._media("video", name, video, step, caption, fps)
+
+    def _media(self, kind: str, name: str, value: Any, step: Optional[int], caption: str,
+               fps: Optional[float]) -> Optional[Dict[str, Any]]:
+        if self.dry:
+            return None
+        name = str(name)
+        try:
+            with self._lock:
+                media = self.record.setdefault("media", [])
+                if step is None:
+                    step = sum(1 for m in media if isinstance(m, dict) and m.get("name") == name)
+            step = int(step)
+            base = os.path.join(_media_dir(self.root, self.id, name), str(step))
+            info = _save_image(value, base) if kind == "image" else _save_video(value, base, fps)
+        except Exception as exc:
+            print(f"rnote: {kind} {name!r} not recorded ({exc})", file=sys.stderr)
+            return None
+
+        def rel(path: str) -> str:
+            return os.path.relpath(path, self.root).replace(os.sep, "/")
+
+        entry: Dict[str, Any] = {"name": name, "step": step, "kind": kind, "path": rel(info["path"])}
+        if caption:
+            entry["caption"] = str(caption)[:500]
+        if info.get("w") and info.get("h"):
+            entry["w"], entry["h"] = int(info["w"]), int(info["h"])
+        if info.get("thumb"):
+            entry["thumb"] = rel(info["thumb"])
+        entry["at"] = _now()
+        with self._lock:
+            media = self.record.setdefault("media", [])
+            media[:] = [m for m in media if not (isinstance(m, dict) and m.get("name") == name and m.get("step") == step)]
+            media.append(entry)
+        self.flush()
+        return entry
 
     def finish(self, status: str = "finished", **final: Any) -> None:
         """Mark the run done; keyword arguments become its final/summary metrics."""

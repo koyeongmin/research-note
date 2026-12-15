@@ -219,6 +219,9 @@ textarea:disabled, input:disabled { opacity: .7; }
 .composer { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; border-top: 1px solid var(--border); padding-top: 10px; margin-top: auto; }
 .composer textarea { flex: 1 1 0; min-width: 0; width: auto; }
 .needsave { margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, #f59f00 16%, transparent); color: var(--fg); }
+.msg.task { justify-content: flex-end; }
+.taskpill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px dashed var(--border); color: var(--muted-fg); background: var(--card); cursor: help; }
+.mini .row { margin-top: 8px; }
 .liveline { flex-basis: 100%; display: flex; align-items: center; gap: 6px; }
 .livedot { width: 7px; height: 7px; border-radius: 50%; background: #2f9e44; }
 .thinking .row { display: flex; gap: 6px; margin-top: 6px; }

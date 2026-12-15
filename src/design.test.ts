@@ -261,3 +261,13 @@ test('prompts carry the idea rules and the decisions still to carry into the des
     assert.ok(buildPrompt({ kind: 'meeting' }, hub, 'codex', lang).includes('"detail"'))
   }
 })
+
+test('a button request in the conversation keeps which request it was', () => {
+  const hub = normalizeHub({ design: { chat: [{ id: 'm-1', role: 'me', text: '[Re-summarise request] ...', task: 'organize' }, { id: 'm-2', role: 'me', text: 'x', task: 'rm -rf' }] } })
+  assert.equal(hub.design.chat[0].task, 'organize')
+  assert.equal(hub.design.chat[1].task, undefined)
+  assert.deepEqual(normalizeHub(encodeHub(hub)).design.chat, hub.design.chat)
+  // the agent gets the request's full text as the newest message
+  hub.design.chatId = 'c-abc123'
+  assert.ok(buildPrompt({ kind: 'chat' }, { ...hub, design: { ...hub.design, chat: [hub.design.chat[0]] } }, 'claude', 'en').includes('[Re-summarise request]'))
+})

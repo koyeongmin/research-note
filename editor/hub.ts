@@ -20,6 +20,7 @@ import {
   newId,
   normalizeHub,
   type ChatMessage,
+  type ChatTask,
   type DesignField,
   type FlowStage,
   type FlowStatus,
@@ -304,6 +305,31 @@ async function chatTurn(fresh = false): Promise<void> {
     ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
   }
   render()
+}
+
+/**
+ * A button's request (re-summarise, fill the empty design) goes to the conversation's agent like a
+ * message: it already knows the conversation, so nothing is sent again; with no agent waiting, the
+ * request starts the conversation's agent.
+ */
+function sendTask(task: ChatTask): void {
+  if (!editable()) return
+  update((d) => {
+    d.design.chat.push({ id: newId('m'), role: 'me', text: t(`h.task.${task}.msg` as MessageKey), createdAt: new Date().toISOString(), task })
+  })
+  void chatTurn().then(() => {
+    if (ui.sub !== 'chat' && !ui.fallback) {
+      ui.notice = { tone: 'info', text: t('h.task.sent', { agent: AGENT_NAME[ui.agent] }) }
+      render()
+    }
+  })
+}
+
+function taskButton(task: ChatTask, extra = ''): HTMLButtonElement {
+  return button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t(`h.task.${task}.button` as MessageKey)], () => sendTask(task), `btn ai ${extra}`, {
+    disabled: !editable(),
+    title: t(`h.task.${task}.tip` as MessageKey, { agent: AGENT_NAME[ui.agent] })
+  })
 }
 
 function sendChat(text: string): void {
@@ -603,7 +629,7 @@ function ideasSection(): HTMLElement {
     'ideas',
     'h.sec.ideas',
     'h.sec.ideas.desc',
-    [resetControl('ideas'), aiButton(t('h.idea.ask', { agent: AGENT_NAME[ui.agent] }), { kind: 'meeting' })],
+    [resetControl('ideas'), taskButton('organize', 'small'), aiButton(t('h.idea.ask', { agent: AGENT_NAME[ui.agent] }), { kind: 'meeting' })],
     h('div', { class: 'addrow' }, box, button(t('h.idea.add'), add, 'btn', { disabled: !editable() })),
     sorted.length ? h('div', { class: 'ideas' }, sorted.map(ideaCard)) : h('p', { class: 'muted empty' }, t('h.idea.empty'))
   )
@@ -831,6 +857,9 @@ function richText(text: string): Child[] {
 
 function chatMessage(m: ChatMessage): HTMLElement {
   const mine = m.role === 'me'
+  if (mine && m.task) {
+    return h('div', { class: 'msg me task' }, h('span', { class: 'taskpill', title: m.text }, '✦ ', t(`h.task.${m.task}` as MessageKey)))
+  }
   return h(
     'div',
     { class: `msg ${mine ? 'me' : 'ai'}` },
@@ -924,7 +953,8 @@ function flowMini(): HTMLElement {
     h('div', { class: 'sechead' }, h('h2', null, t('h.chat.progress')), button(t('h.chat.openSummary'), () => { ui.sub = 'summary'; render() }, 'btn small ghost')),
     stages.length
       ? h('ol', { class: 'ministeps' }, stages.map((st) => h('li', { class: st.status, title: t(`h.flow.status.${st.status}` as MessageKey) }, h('span', { class: 'dot' }), st.title)))
-      : h('p', { class: 'muted small' }, t('h.skill.sectionsAuto'))
+      : h('p', { class: 'muted small' }, t('h.skill.sectionsAuto')),
+    h('div', { class: 'row' }, taskButton('fill', 'small'))
   )
 }
 
@@ -1057,7 +1087,7 @@ function summaryView(): HTMLElement {
       'div',
       { class: 'intro' },
       h('p', { class: 'muted' }, t('h.flow.intro', { skill: skill().title })),
-      h('div', { class: 'actions' }, resetControl('design'), aiButton(t('h.flow.organize'), { kind: 'organize' }))
+      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'))
     ),
     stages.length ? flowDiagram(stages) : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto')),
     stages.map(stageCard),

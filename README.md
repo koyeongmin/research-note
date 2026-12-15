@@ -60,6 +60,12 @@ The design stage has two views.
   labels each arrow with the data passing between steps. Each step card has a summary, decisions and settings, open
   questions, the data it hands on, and a status (not yet, discussing, decided), all editable. **Continue in chat** picks
   the conversation up at that step's open question; **Re-summarise from the conversation** rebuilds the summary.
+- **Re-summarise from the conversation** (above the summary and on the idea cards) and **Fill the empty design** (above
+  the summary and under the progress beside the chat) go to the agent of the conversation as a request, shown as a small
+  label in the chat: it already knows the conversation, so nothing is sent again. Re-summarise brings the summary in
+  line with the conversation and the adopted ideas. Fill proposes content for every empty step from the conversation
+  and adopted ideas, marks it "[Proposal]" and "discussing", leaves decided steps alone and asks what to settle first.
+  With no agent in the conversation, the request starts one.
 - One agent serves the whole conversation. The first message starts Claude Code or Codex with the skill and the note;
   after each answer the agent waits in that same tab (`.rnote/agent/chat_wait.py`) and picks up your next message as
   soon as the note is saved, so the skill and the earlier conversation are never sent again. Turn on auto save in

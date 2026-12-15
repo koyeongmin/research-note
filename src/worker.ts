@@ -15,7 +15,7 @@ import { CHAT_ID_RE, helperPass, resetHelperState, type HelperChat } from './hel
 import { HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
-import { AGENT_NAME, AGENTS, type AgentId } from './prompts'
+import { AGENT_NAME, AGENTS, LAUNCH_PROMPT_MAX, promptPointer, type AgentId } from './prompts'
 import './protocol'
 import * as store from './store'
 import { PLUGIN_VERSION } from './version'
@@ -177,7 +177,7 @@ function statusText(state: ProjectState): StatusShown | null {
 /** Files whose change means the records changed (not the bundle we write, not temp files). */
 function isRecordFile(file: string): boolean {
   const name = file.replace(/\\/g, '/')
-  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.')
+  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.') && !name.includes(`/${store.PROMPTS_DIR}/`)
 }
 
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
@@ -212,7 +212,14 @@ export default function activate(orca: OrcaWorkerApi): void {
    * agent.launch.before hook, which adds them to this launch only (a person's own launches are
    * never touched).
    */
-  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice): Promise<string> {
+  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, root?: string): Promise<string> {
+    if (prompt.length > LAUNCH_PROMPT_MAX) {
+      // Orca takes at most 4096 characters here: the whole prompt goes to a file in the project and
+      // the agent is told to read it. Without the project's disk (a remote one) this fails, and the
+      // hub hands the request to the server's helper, which has it.
+      if (!root) throw new Error(t('w.promptTooLong', { length: prompt.length }))
+      prompt = promptPointer(await store.writePromptFile(root, prompt), prompt)
+    }
     const c = cleanChoice(agent, choice)
     const entry = { agent, choice: c, at: Date.now() }
     if (!isDefault(c)) pendingLaunches.push(entry)
@@ -487,7 +494,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
     const attempts: Attempt[] = []
     try {
-      await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice), attempts)
+      await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice, project.kind === 'ok' ? project.root : undefined), attempts)
       return { ok: true }
     } catch (e) {
       const reason = project.kind === 'remote' && project.guessed
@@ -543,7 +550,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const attempts: Attempt[] = []
     try {
-      const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }), attempts)
+      const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }, project.kind === 'ok' ? project.root : undefined), attempts)
       await orca.storage.set(CHAT_KEY(chat), { terminalId, agent, at: Date.now() })
       return { ok: true, mode: 'launched', terminalId }
     } catch (e) {
@@ -670,12 +677,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   // where it launches the agents the hub queued in each workspace's .rnote/project.rnote.
 
   /** The helper's launch: a conversation turn first tries the conversation's running agent. */
-  async function helperLaunch(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, chat?: HelperChat): Promise<string> {
+  async function helperLaunch(root: string, workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, chat?: HelperChat): Promise<string> {
     if (chat) {
       const known = (await orca.storage.get(CHAT_KEY(chat.id))) as { terminalId?: string; agent?: string } | null
       if (known?.terminalId && known.agent === agent && chat.followUp && (await sendFollowUp(known.terminalId, chat.followUp))) return known.terminalId
     }
-    const terminalId = await launchAgent(workspaceId, agent, prompt, choice)
+    const terminalId = await launchAgent(workspaceId, agent, prompt, choice, root)
     if (chat) await orca.storage.set(CHAT_KEY(chat.id), { terminalId, agent, at: Date.now() })
     return terminalId
   }
@@ -688,7 +695,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       setTimeout(() => {
         helperDebounce.delete(root)
         codexModels()
-          .then((models) => helperPass(root, (agent, prompt, choice, chat) => helperLaunch(workspaceId, agent, prompt, choice, chat), PLUGIN_VERSION, () => Date.now(), models))
+          .then((models) => helperPass(root, (agent, prompt, choice, chat) => helperLaunch(root, workspaceId, agent, prompt, choice, chat), PLUGIN_VERSION, () => Date.now(), models))
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
       }, 300)

@@ -379,3 +379,27 @@ test('a shell prompt is told apart from an agent screen', () => {
   assert.ok(!looksLikeShell(['  ? for shortcuts']))
   assert.ok(!looksLikeShell([]))
 })
+
+test('a prompt longer than agent.launch takes goes through a file in the project', async () => {
+  const root = await makeProject()
+  const host = mockHost({
+    storage: { lang: 'ko' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: 'local' }], truncated: false },
+      'statusBar.update': { ok: true },
+      'agent.launch': { terminalId: 'term-1' }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const long = `연구노트 대화 요청이에요.\n${'가'.repeat(9000)}`
+  const r = await worker.request('chat.send', { agent: 'claude' as const, chat: 'c-long01', prompt: long, followUp: 'x' })
+  assert.equal(r.ok, true)
+  const sent = (host.callsOf('agent.launch')[0] as { prompt: string }).prompt
+  assert.ok(sent.length < 4096)
+  const path = /(\.rnote\/prompts\/p-\d+-[a-z0-9]+\.md)/.exec(sent)?.[1]
+  assert.ok(path, sent)
+  assert.equal(await fs.readFile(join(root, path), 'utf8'), long)
+  assert.equal(await fs.readFile(join(root, '.rnote/prompts/.gitignore'), 'utf8'), '*\n')
+  await worker.deactivate()
+})

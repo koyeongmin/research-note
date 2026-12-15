@@ -28,6 +28,15 @@ const PATH = `.rnote/${HUB_FILE}`
 const SNAPSHOT_MAX = 12000
 const SKILL_IN_PROMPT_MAX = 12000
 const FOLLOW_UP_MAX = 2000
+/** agent.launch refuses a prompt longer than 4096 characters; longer ones go through a file. */
+export const LAUNCH_PROMPT_MAX = 4000
+
+/** The short prompt that launches an agent whose real prompt waits in a file (same language). */
+export function promptPointer(path: string, prompt: string): string {
+  return /[\uac00-\ud7a3]/.test(prompt)
+    ? `연구노트 요청이에요. 요청문이 길어서 파일로 넘겨요: ${path} 파일을 끝까지 읽고 그 안의 지시대로 해 주세요. 이 파일은 고치거나 지우지 마세요.`
+    : `A Research Note request. It is too long to pass directly, so it is in a file: read ${path} to the end and do what it says. Don't edit or delete that file.`
+}
 
 /**
  * The hub as the agent should see it: without the helper's bookkeeping and the skill (given

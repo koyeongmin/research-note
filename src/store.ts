@@ -141,6 +141,28 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   await fs.rename(tmp, file)
 }
 
+/** Where long agent prompts are handed over (agent.launch takes at most 4096 characters). */
+export const PROMPTS_DIR = 'prompts'
+const PROMPT_KEEP_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Writes a prompt too long for agent.launch to .rnote/prompts/ and returns its path relative to the
+ * project. The folder ignores itself in git; files older than a day are removed on the way.
+ */
+export async function writePromptFile(root: string, prompt: string, now = Date.now()): Promise<string> {
+  const dir = join(paths(root).base, PROMPTS_DIR)
+  await fs.mkdir(dir, { recursive: true })
+  if (!(await exists(join(dir, '.gitignore')))) await writeAtomic(join(dir, '.gitignore'), '*\n')
+  for (const name of await fs.readdir(dir)) {
+    if (!/^p-\d+-[a-z0-9]+\.md$/.test(name)) continue
+    const stamp = Number(name.split('-')[1])
+    if (now - stamp > PROMPT_KEEP_MS) await fs.rm(join(dir, name), { force: true })
+  }
+  const name = `p-${now}-${Math.random().toString(36).slice(2, 8)}.md`
+  await writeAtomic(join(dir, name), prompt)
+  return `${DIR}/${PROMPTS_DIR}/${name}`
+}
+
 /** Replaces (or appends) the marked rules block in CLAUDE.md / AGENTS.md. */
 const TEMPLATES: Record<Lang, { guide: string; rules: string }> = {
   ko: { guide: agentGuideKo, rules: agentRulesKo },

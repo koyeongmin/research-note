@@ -264,6 +264,7 @@ AI가 `rnote.py run`으로 시작해도 같은 환경에서 돌아요.
   스크립트의 `docker run`에 `--name "$RNOTE_CONTAINER"`를 붙이면 중지 버튼이 컨테이너까지 멈추고, `-e RNOTE_JOB -e RNOTE_ROOT=<컨테이너 안
   프로젝트 경로>`를 넘기면 학습 기록이 실행 기록에 이어져요. 터미널 없이 실행되니 `-it`는 빼 주세요.
 - 명령줄에서는 `rnote.py run --docker-image <이미지>` 또는 `--docker-script <파일>`, 연구노트 설정을 무시하려면 `--host`.
+  실행하지 않고 실행 환경만 정하려면 `rnote.py runner --docker-image <이미지>` / `--docker-script <파일>` / `--host`. AI도 대화에서 정한 환경을 이걸로 남겨요.
 
 학습이 하루 이틀 걸려도 에이전트가 그동안 붙잡고 기다릴 필요가 없도록, 학습은 **따로 떨어진 실행기**로 시작해요.
 에이전트의 기다림에는 시간 제한이 있어요(Claude Code의 백그라운드 명령은 2시간). 실행기는 에이전트·터미널과 분리된

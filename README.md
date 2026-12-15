@@ -300,6 +300,7 @@ lets you change them.
   container too, and pass `-e RNOTE_JOB -e RNOTE_ROOT=<project path in the container>` to link the run records. It runs
   without a terminal, so leave out `-it`.
 - From the command line: `rnote.py run --docker-image <image>` or `--docker-script <file>`; `--host` ignores the note's setting.
+  To set the run environment without running anything: `rnote.py runner --docker-image <image>` / `--docker-script <file>` / `--host`. The AI records an environment settled in the conversation this way too.
 
 So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's
 waits are time-limited (Claude Code's background commands stop after two hours); the runner is a process of its own, so

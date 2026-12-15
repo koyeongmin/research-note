@@ -72,6 +72,12 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
   Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.
 - To run somewhere other than the research note says, give it outright: `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
   An environment given outright stays as the research note's run environment, so the person can run the same again with one button.
+- When the conversation settles the run environment (a docker image, a run script on the server), record it in the note even before running:
+  `python .rnote/rnote.py runner --docker-image IMAGE` / `--docker-script SCRIPT_FILE` / `--host` (see it: `python .rnote/rnote.py runner`).
+- If a run script the person named can't be used as it is (it doesn't mount the project, it enters a long-lived container, ...), make an
+  adapted copy inside the project (e.g. `scripts/docker_run.sh`) and use it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
+  `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command (`"$@"` or `$RNOTE_COMMAND`) without `-it`.
+  If you ran it differently from what was asked, say plainly in the conversation what you changed and how.
 - If you made a version, mark it `update <version> --status running` when training starts, and update it as below once the results are in.
 
 ## Hyperparameters live in one config file

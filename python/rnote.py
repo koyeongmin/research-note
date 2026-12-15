@@ -1936,6 +1936,26 @@ def cmd_config(args: argparse.Namespace) -> None:
                           "(no config file set: python .rnote/rnote.py config configs/train.yaml)"))
 
 
+def _runner_line(runner: Dict[str, Any]) -> str:
+    if not runner.get("docker"):
+        return _say("실행 환경: 서버에서 바로", "run environment: on the server itself")
+    use = str(runner.get("use") or ("text" if runner.get("script") else "default"))
+    image = runner.get("image") or "-"
+    how = {"file": f"script file {runner.get('scriptFile') or '-'}", "text": "own script (written in the note)"}.get(use, "default script")
+    return _say(f"실행 환경: 도커, 이미지 {image}, {how}", f"run environment: docker, image {image}, {how}")
+
+
+def cmd_runner(args: argparse.Namespace) -> None:
+    """Shows or sets the research note's run environment (what the start button and `run` use)."""
+    if args.host or args.docker_image is not None or args.docker_script is not None:
+        if not os.path.exists(_hub_path(args.root)):
+            raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                                  "There is no research note (.rnote/project.rnote) here; open the research note first."))
+        docker = _docker_settings(args.root, args.docker_image, None, args.docker_script, args.host)
+        _remember_runner(args.root, docker)
+    print(_runner_line(note_runner(args.root)))
+
+
 def cmd_jobs(args: argparse.Namespace) -> None:
     jobs = list_jobs(args.root)
     if not jobs:
@@ -2053,6 +2073,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("runner", help="show or set the run environment the research note's start button and `run` use")
+    sp.add_argument("--docker-image", help="run in a container of this image (default run script)")
+    sp.add_argument("--docker-script", help="run with this run script file on this machine (in place)")
+    sp.add_argument("--host", action="store_true", help="run on this machine itself")
+    sp.set_defaults(func=cmd_runner)
 
     sp = sub.add_parser("config", help="show or set the hyperparameter config file the research note edits")
     sp.add_argument("path", nargs="?", help="YAML or JSON file, relative to the project")

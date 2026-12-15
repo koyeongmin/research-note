@@ -166,13 +166,13 @@ function baseRules(lang: Lang): string {
   return lang === 'ko'
     ? [
         `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
-        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener, jobs와 runner(연구자가 정한 실행 환경)는 건드리지 마세요. 하이퍼파라미터 config 파일은 python .rnote/rnote.py config <경로> 로 정해요.',
+        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener, jobs와 runner(연구자가 정한 실행 환경)는 건드리지 마세요. 실행 환경은 python .rnote/rnote.py runner (--docker-image / --docker-script / --host)로, 하이퍼파라미터 config 파일은 python .rnote/rnote.py config <경로> 로 정해요.',
         '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 한국어로, 짧고 구체적으로 써 주세요.',
         '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 "확인 필요"라고 적어 주세요.'
       ].join('\n')
     : [
         `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
-        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills, listener, jobs and runner (the run environment the researcher set) alone. Name the hyperparameter config file with python .rnote/rnote.py config <path>.',
+        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills, listener, jobs and runner (the run environment the researcher set) alone. Set the run environment with python .rnote/rnote.py runner (--docker-image / --docker-script / --host) and the hyperparameter config file with python .rnote/rnote.py config <path>.',
         "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
         '- Never invent facts (paper titles, numbers); if unsure, write "needs checking".'
       ].join('\n')

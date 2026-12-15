@@ -2051,7 +2051,7 @@ function jobRow(j: Job): HTMLElement {
         took ? (live ? t('h.job.for', { d: took }) : t('h.job.took', { d: took })) : '',
         j.exitCode !== undefined && j.exitCode !== 0 && !live ? t('h.job.exit', { code: j.exitCode }) : '',
         j.gpu ? `GPU ${j.gpu}` : '',
-        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) : use === 'host' && j.use ? t('h.job.host') : '',
+        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) + (use === 'default' ? t('h.job.defaultScript') : use === 'text' && j.image !== '(script)' ? t('h.job.ownScript') : '') : use === 'host' && j.use ? t('h.job.host') : '',
         j.script ? t('h.job.script', { path: j.script }) : '',
         j.config ? t('h.job.config', { path: j.config }) : '',
         j.author ?? '',

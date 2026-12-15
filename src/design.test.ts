@@ -1,7 +1,7 @@
 // The design conversation, its data-flow summary and skills.
 import { readFileSync } from 'node:fs'
 import { assert, test } from 'orca/testing'
-import { designProgress, designSkill, emptyHub, encodeHub, flowStages, ideaPending, isPristine, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
+import { designProgress, designSkill, emptyHub, encodeHub, flowStages, ideaPending, isPristine, legacyFields, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
 import { buildPrompt, lastMine, waitCommand } from './prompts'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import { builtinSkill, parseSkill, readFrontMatter, skillFromFiles } from './skills'
@@ -270,4 +270,29 @@ test('a button request in the conversation keeps which request it was', () => {
   // the agent gets the request's full text as the newest message
   hub.design.chatId = 'c-abc123'
   assert.ok(buildPrompt({ kind: 'chat' }, { ...hub, design: { ...hub.design, chat: [hub.design.chat[0]] } }, 'claude', 'en').includes('[Re-summarise request]'))
+})
+
+test('design fields from the earlier layout are asked about, never folded in unasked', () => {
+  const hub = normalizeHub({ design: { question: 'old ablation question', goal: 'old goal', background: 'related work' } })
+  assert.deepEqual(legacyFields(hub), ['question', 'goal'])
+  for (const lang of ['ko', 'en'] as const) {
+    const chat = buildPrompt({ kind: 'chat' }, hub, 'claude', lang)
+    assert.ok(chat.includes('design.question, design.goal'))
+    assert.ok(!chat.includes('design.background'))
+    assert.ok(lang === 'ko' ? chat.includes('먼저 물어봐') : chat.includes('ask the researcher'))
+    const organize = buildPrompt({ kind: 'organize' }, hub, 'claude', lang)
+    assert.ok(lang === 'ko' ? organize.includes('옮기지 말고') : organize.includes('do not move them'))
+  }
+  // nothing to say once they are empty
+  const empty = normalizeHub({ design: { background: 'related work' } })
+  assert.ok(!buildPrompt({ kind: 'chat' }, empty, 'claude', 'en').includes('earlier layout'))
+})
+
+test('the polish request is a button request with its own text in both languages', () => {
+  const hub = normalizeHub({ design: { chat: [{ id: 'm-1', role: 'me', text: '[Polish request] ...', task: 'tidy' }] } })
+  assert.equal(hub.design.chat[0].task, 'tidy')
+  const ko = read('src/i18n-hub.ts')
+  for (const key of ['h.task.tidy', 'h.task.tidy.button', 'h.task.tidy.tip', 'h.task.tidy.msg', 'h.reset.legacy', 'h.reset.confirmLegacy', 'h.reset.doneLegacy']) {
+    assert.equal(ko.split(`'${key}':`).length - 1, 2, key)
+  }
 })

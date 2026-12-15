@@ -7,7 +7,7 @@
 // launches an agent with the whole context; after each answer the agent waits for the next message
 // itself (.rnote/agent/chat_wait.py, see chat-wait.ts), so it stays in one terminal and keeps the
 // conversation in its own memory: later turns send nothing but the message, through the file.
-import { designSkill, encodeHub, flowStages, HUB_FILE, DESIGN_FIELDS, ideaPending, type Hub } from './hub'
+import { designSkill, encodeHub, flowStages, HUB_FILE, ideaPending, legacyFields, type Hub } from './hub'
 import type { Lang } from './i18n'
 import type { Skill } from './skills'
 
@@ -229,13 +229,33 @@ export function lastMine(hub: Hub): string {
   return ''
 }
 
-/** Design fields from before the conversation, when any is filled (an agent can fold them in). */
-function legacyNote(hub: Hub, lang: Lang): string {
-  const filled = DESIGN_FIELDS.filter((f) => hub.design[f].trim())
+/**
+ * Design fields from the earlier fixed layout, when any is filled. They may belong to research the
+ * note held before, so they are never folded in unasked: in the conversation the agent asks first,
+ * and a one-off re-summarise leaves them alone.
+ */
+function legacyNote(hub: Hub, lang: Lang, mode: 'chat' | 'organize'): string {
+  const filled = legacyFields(hub)
   if (!filled.length) return ''
+  const list = `design.${filled.join(', design.')}`
+  if (mode === 'organize') {
+    return lang === 'ko'
+      ? `\n이전 방식으로 쓴 설계 항목(${list})이 남아 있지만, 지금 연구와 같은 연구인지 알 수 없으니 design.flow에 옮기지 말고 그대로 두세요.`
+      : `\nThere are design fields left from the earlier layout (${list}). They may belong to other research, so do not move them into design.flow; leave them as they are.`
+  }
   return lang === 'ko'
-    ? `\n이전 방식으로 쓴 설계 항목(design.${filled.join(', design.')})이 있어요. 해당하는 단계에 그 내용을 반영해 주세요(원래 항목은 그대로 두세요).`
-    : `\nThere are design fields written the earlier way (design.${filled.join(', design.')}). Fold their content into the matching steps (leave the fields themselves as they are).`
+    ? [
+        `\n이전 방식으로 쓴 설계 항목(${list})이 남아 있어요. 예전에 이 노트에서 하던 다른 연구일 수 있으니 design.flow나 아이디어에 마음대로 옮기지 마세요.`,
+        '- 대화에서 아직 정하지 않았다면, 적당한 때에 그 내용을 한두 줄로 소개하고 이어서 쓸지 연구자에게 먼저 물어봐 주세요.',
+        '- 쓰겠다고 하면 필요한 부분만 해당 단계에 지금 연구의 내용으로 녹여 넣고("이전 …" 같은 표시는 붙이지 말고), 그 항목들은 빈 문자열로 비워 주세요.',
+        '- 쓰지 않겠다고 하면 그 항목들을 빈 문자열로 비워 주세요. 비운 항목은 다시 묻지 않아요.'
+      ].join('\n')
+    : [
+        `\nThere are design fields left from the earlier layout (${list}). They may be other research this note held before, so do not move them into design.flow or the ideas on your own.`,
+        '- If the conversation has not settled it yet, at a good moment introduce them in a line or two and ask the researcher whether to carry them on.',
+        '- If yes, work only the parts that fit into the matching steps, written as part of this research (no "earlier ..." labels), then set those fields to empty strings.',
+        '- If no, set those fields to empty strings. Emptied fields are not asked about again.'
+      ].join('\n')
 }
 
 function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
@@ -249,7 +269,7 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         chatTurn(hub, agent, 'ko'),
         flowFormat(agent, 'ko'),
         ideaRules('ko'),
-        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + pendingIdeas(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko', 'chat') + pendingIdeas(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
         '',
         `사람의 새 메시지: ${lastMine(hub) || '(아직 없음: 아이디어를 함께 구체화하자고 첫 인사와 첫 질문을 해 주세요)'}`
       ].join('\n')
@@ -261,7 +281,7 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         flowFormat(agent, 'ko'),
         ideaRules('ko'),
-        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + pendingIdeas(hub, 'ko')
+        stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko', 'organize') + pendingIdeas(hub, 'ko')
       ].join('\n')
     case 'title':
       return TITLE_KO
@@ -291,7 +311,7 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         chatTurn(hub, agent, 'en'),
         flowFormat(agent, 'en'),
         ideaRules('en'),
-        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + pendingIdeas(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en', 'chat') + pendingIdeas(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
         '',
         `The person's new message: ${lastMine(hub) || '(none yet: greet them and ask a first question to make the idea concrete together)'}`
       ].join('\n')
@@ -303,7 +323,7 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         flowFormat(agent, 'en'),
         ideaRules('en'),
-        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + pendingIdeas(hub, 'en')
+        stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en', 'organize') + pendingIdeas(hub, 'en')
       ].join('\n')
     case 'title':
       return TITLE_EN

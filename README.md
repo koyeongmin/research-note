@@ -66,6 +66,11 @@ The design stage has two views.
   line with the conversation and the adopted ideas. Fill proposes content for every empty step from the conversation
   and adopted ideas, marks it "[Proposal]" and "discussing", leaves decided steps alone and asks what to settle first.
   With no agent in the conversation, the request starts one.
+- **Polish the design** (above the summary) takes the summary as it is written now, your own edits first, as the final
+  version and tidies it once: it fixes typos, spelling and notation, makes terms and units consistent, merges duplicate
+  lines and tightens each step's summary. Where steps contradict each other (the same setting with two values, an output
+  the next step does not take in), it makes them agree when what is written makes it clear, and otherwise leaves the
+  question in that step's open questions and lists it in the chat. It does not change what was decided.
 - One agent serves the whole conversation. The first message starts Claude Code or Codex with the skill and the note;
   after each answer the agent waits in that same tab (`.rnote/agent/chat_wait.py`) and picks up your next message as
   soon as the note is saved, so the skill and the earlier conversation are never sent again. Turn on auto save in
@@ -76,7 +81,9 @@ The design stage has two views.
   Nothing is ever typed into a terminal from outside. The agent writes its answer and the summary into
   `.rnote/project.rnote`.
 - Design fields written in earlier versions (research question, hypothesis…) stay under **Design fields from the
-  earlier layout** in the summary; **Re-summarise from the conversation** folds them into the flow.
+  earlier layout** in the summary. They may belong to research the note held before, so nothing is folded in unasked:
+  in the conversation the agent asks whether to carry them on, works them into the flow only if you say so, and then
+  empties them. **Delete earlier fields** there removes them yourself (with Undo).
 
 ### Changing the skill
 

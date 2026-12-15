@@ -58,6 +58,13 @@ export const DESIGN_FIELDS = [
 ] as const
 export type DesignField = (typeof DESIGN_FIELDS)[number]
 
+/** Fields from the earlier fixed layout that the step flow replaced ('background' still shows with the references). */
+export const LEGACY_FIELDS: DesignField[] = DESIGN_FIELDS.filter((f) => f !== 'background')
+/** The earlier-layout fields that still hold something. */
+export function legacyFields(hub: Hub): DesignField[] {
+  return LEGACY_FIELDS.filter((f) => hub.design[f].trim())
+}
+
 /** How the design screen groups the fields (ideas and references are their own sections). */
 export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fields: DesignField[] }[] = [
   { id: 'question', fields: ['question', 'goal', 'success'] },
@@ -67,9 +74,9 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
 ]
 
 /** One message of the design conversation; `role` is 'me' or the agent that wrote it. */
-/** A request from a button rather than typed (re-summarise, fill the empty design), sent to the
+/** A request from a button rather than typed (re-summarise, fill the empty design, polish), sent to the
  *  conversation's agent like a message; the screen shows it as a small label. */
-export const CHAT_TASKS = ['organize', 'fill'] as const
+export const CHAT_TASKS = ['organize', 'fill', 'tidy'] as const
 export type ChatTask = (typeof CHAT_TASKS)[number]
 export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: ChatTask }
 

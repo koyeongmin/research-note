@@ -14,6 +14,8 @@ import {
   flowStages,
   IDEA_STATUSES,
   isPristine,
+  LEGACY_FIELDS,
+  legacyFields,
   ideaPending,
   liveListener,
   mergeHub,
@@ -46,7 +48,7 @@ const STAGES: [Stage, MessageKey][] = [
   ['paper', 'h.stage.paper']
 ]
 type Sub = 'chat' | 'summary'
-type ResetKind = 'ideas' | 'design' | 'chat'
+type ResetKind = 'ideas' | 'design' | 'chat' | 'legacy'
 const AGENT_KEY = 'agent'
 const MODEL_KEY = 'agentModel'
 const CUSTOM = '__custom'
@@ -1068,12 +1070,13 @@ function stageIdeas(st: FlowStage): HTMLElement | null {
 }
 
 function legacySection(): HTMLElement | null {
-  const filled = DESIGN_FIELDS.filter((f) => f !== 'background' && hub.design[f].trim())
-  if (!filled.length) return null
+  const filled = legacyFields(hub)
+  if (!filled.length && ui.confirm !== 'legacy') return null
   return h(
     'details',
-    { class: 'sec legacy' },
+    { class: 'sec legacy', open: ui.confirm === 'legacy' || undefined },
     h('summary', null, h('strong', null, t('h.flow.legacy')), ' ', h('span', { class: 'muted small' }, t('h.flow.legacyDesc'))),
+    h('div', { class: 'actions' }, resetControl('legacy')),
     h('div', { class: 'fields two' }, filled.map(field))
   )
 }
@@ -1087,7 +1090,7 @@ function summaryView(): HTMLElement {
       'div',
       { class: 'intro' },
       h('p', { class: 'muted' }, t('h.flow.intro', { skill: skill().title })),
-      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'))
+      h('div', { class: 'actions' }, resetControl('design'), taskButton('fill'), taskButton('organize'), taskButton('tidy'))
     ),
     stages.length ? flowDiagram(stages) : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto')),
     stages.map(stageCard),
@@ -1325,6 +1328,13 @@ function doReset(kind: ResetKind): void {
   ui.undo = { design: structuredClone(hub.design), filledBy: { ...hub.filledBy }, started: ui.started }
   ui.confirm = null
   update((d) => {
+    if (kind === 'legacy') {
+      for (const f of LEGACY_FIELDS) {
+        d.design[f] = ''
+        delete d.filledBy[`design.${f}`]
+      }
+      return
+    }
     if (kind !== 'chat') d.design.ideas = []
     if (kind !== 'ideas') {
       // a new conversation id: the next message starts a fresh agent
@@ -1338,10 +1348,10 @@ function doReset(kind: ResetKind): void {
       for (const k of Object.keys(d.filledBy)) if (k.startsWith('design.')) delete d.filledBy[k]
     }
   })
-  ui.thinking = null
+  if (kind !== 'legacy') ui.thinking = null
   // a reset design starts over from the start screen
   if (kind === 'design') ui.started = false
-  ui.notice = { tone: 'info', text: t(kind === 'design' ? 'h.reset.doneDesign' : kind === 'chat' ? 'h.reset.doneChat' : 'h.reset.doneIdeas'), undo: true }
+  ui.notice = { tone: 'info', text: t(RESET_TEXT[kind].done), undo: true }
   render()
 }
 
@@ -1358,11 +1368,26 @@ function undoReset(): void {
   render()
 }
 
-/** "Clear ideas" / "Clear conversation" / "Reset design", asking once inline before it deletes anything. */
+const RESET_TEXT: Record<ResetKind, { button: MessageKey; ask: MessageKey; done: MessageKey }> = {
+  ideas: { button: 'h.reset.ideas', ask: 'h.reset.confirmIdeas', done: 'h.reset.doneIdeas' },
+  chat: { button: 'h.reset.chat', ask: 'h.reset.confirmChat', done: 'h.reset.doneChat' },
+  design: { button: 'h.reset.design', ask: 'h.reset.confirmDesign', done: 'h.reset.doneDesign' },
+  legacy: { button: 'h.reset.legacy', ask: 'h.reset.confirmLegacy', done: 'h.reset.doneLegacy' }
+}
+
+/** How many things a reset would delete (0: nothing to reset). */
+function resetCount(kind: ResetKind): number {
+  if (kind === 'ideas') return hub.design.ideas.length
+  if (kind === 'chat') return hub.design.chat.length
+  if (kind === 'legacy') return legacyFields(hub).length
+  return isPristine({ ...hub, title: '' }) ? 0 : 1
+}
+
+/** "Clear ideas" / "Clear conversation" / "Reset design" / "Delete earlier fields", asking once inline before it deletes anything. */
 function resetControl(kind: ResetKind): HTMLElement | null {
-  const empty = kind === 'ideas' ? !hub.design.ideas.length : kind === 'chat' ? !hub.design.chat.length : isPristine({ ...hub, title: '' })
-  if (empty && ui.confirm !== kind) return null
-  const ask = kind === 'ideas' ? t('h.reset.confirmIdeas', { n: hub.design.ideas.length }) : kind === 'chat' ? t('h.reset.confirmChat', { n: hub.design.chat.length }) : t('h.reset.confirmDesign')
+  const n = resetCount(kind)
+  if (!n && ui.confirm !== kind) return null
+  const ask = t(RESET_TEXT[kind].ask, { n })
   if (ui.confirm === kind) {
     return h(
       'span',
@@ -1372,7 +1397,7 @@ function resetControl(kind: ResetKind): HTMLElement | null {
       button(t('h.reset.no'), () => { ui.confirm = null; render() }, 'btn small ghost')
     )
   }
-  return button(t(kind === 'ideas' ? 'h.reset.ideas' : kind === 'chat' ? 'h.reset.chat' : 'h.reset.design'), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
+  return button(t(RESET_TEXT[kind].button), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
 }
 
 function body(): HTMLElement {

@@ -11,7 +11,8 @@ import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type AgentRe
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
 import type { HpFile } from './hparams'
-import type { DockerImage } from './runner'
+import { parseDockerContainers, type DockerImage } from './runner'
+import { promises as fs } from 'node:fs'
 import * as store from './store'
 
 /** Starts the agent; resolves to its terminal when known. */
@@ -60,7 +61,9 @@ export async function helperPass(
   codexModels: ModelOption[] = [],
   startJob?: StartJob,
   /** The server's docker images, stamped so the PC can offer them (null: unknown, keep the stamp). */
-  dockerImages: DockerImage[] | null = null
+  dockerImages: DockerImage[] | null = null,
+  /** `docker ps -a` output (store.dockerPs), stamped as this project's container list (null: keep). */
+  dockerPs: string | null = null
 ): Promise<{ launched: number; wrote: boolean }> {
   const hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
@@ -69,6 +72,13 @@ export async function helperPass(
   // compared as stored (ids and efforts), since labels aren't kept in the file
   const modelsKey = (m: ModelOption[] | undefined) => JSON.stringify(encodeModelList(m ?? []))
   let hparams = await hparamsStamp(root, hub.runner.config)
+  let realRoot = root
+  try {
+    realRoot = await fs.realpath(root)
+  } catch {
+    // keep the path as given
+  }
+  const containers = dockerPs === null ? null : parseDockerContainers(dockerPs, realRoot)
   const stale =
     !hub.helper ||
     hub.helper.protocol !== HELPER_PROTOCOL ||
@@ -76,7 +86,8 @@ export async function helperPass(
     !hub.helper.nonce ||
     modelsKey(hub.helper.codexModels) !== modelsKey(codexModels) ||
     (dockerImages !== null && JSON.stringify(hub.helper.dockerImages ?? []) !== JSON.stringify(dockerImages)) ||
-    JSON.stringify(hub.helper.hparams ?? null) !== JSON.stringify(hparams)
+    JSON.stringify(hub.helper.hparams ?? null) !== JSON.stringify(hparams) ||
+    (containers !== null && JSON.stringify(hub.helper.dockerContainers ?? []) !== JSON.stringify(containers))
   if (!pending.length && !stale) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
@@ -128,6 +139,7 @@ export async function helperPass(
     }
     trimHandled(h)
     const images = dockerImages ?? h.helper?.dockerImages ?? []
+    const prevContainers = h.helper?.dockerContainers ?? []
     h.helper = {
       protocol: HELPER_PROTOCOL,
       version,
@@ -138,6 +150,8 @@ export async function helperPass(
     }
     if (images.length) h.helper.dockerImages = images
     if (hparams) h.helper.hparams = hparams
+    const ctrs = containers ?? prevContainers
+    if (ctrs.length) h.helper.dockerContainers = ctrs
   })
   return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }
 }

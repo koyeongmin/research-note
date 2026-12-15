@@ -6,7 +6,7 @@
 import { cleanHpPath } from './hparams'
 import type { Lang } from './i18n'
 
-export const SCRIPT_USES = ['default', 'text', 'file'] as const
+export const SCRIPT_USES = ['default', 'text', 'file', 'exec'] as const
 export type ScriptUse = (typeof SCRIPT_USES)[number]
 export type Runner = {
   docker: boolean
@@ -16,6 +16,47 @@ export type Runner = {
   scriptFile: string
   /** The hyperparameter config the training reads (relative to the project; '' = look for one). */
   config: string
+  /** use 'exec': a container that is already there, the project's path inside it ('' = from its
+   *  mounts), and whether to run as the person (not the container's own user, often root). */
+  container: string
+  workdir: string
+  asUser: boolean
+}
+
+/** A container on the server, as `docker ps -a` lists it; `sees`: it mounts the project folder. */
+export type DockerContainer = { name: string; image: string; running: boolean; status: string; sees: boolean }
+/** The `docker ps -a --no-trunc` format parseDockerContainers reads (mount sources last). */
+export const DOCKER_PS_FORMAT = '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Mounts}}'
+export const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
+export const WORKDIR_RE = /^\/[^\n\r\0]{0,499}$/
+
+/** `docker ps -a` output to a list; `sees` from whether a mounted folder holds `root` (the mount
+ *  paths themselves are not kept: the list goes into the note file). */
+export function parseDockerContainers(text: string, root: string): DockerContainer[] {
+  const out: DockerContainer[] = []
+  const base = root.replace(/[\\/]+$/, '')
+  for (const line of text.split('\n')) {
+    const [name = '', image = '', state = '', status = '', mounts = ''] = line.trim().split('\t')
+    if (!CONTAINER_RE.test(name) || out.some((c) => c.name === name)) continue
+    const sees = mounts.split(',').some((m) => m.startsWith('/') && (base === m.replace(/\/+$/, '') || base.startsWith(m.replace(/\/+$/, '') + '/')))
+    out.push({ name, image: image.slice(0, 255), running: state === 'running', status: status.slice(0, 60), sees })
+    if (out.length >= 100) break
+  }
+  return out
+}
+
+export function normDockerContainers(v: unknown): DockerContainer[] {
+  if (!Array.isArray(v)) return []
+  const out: DockerContainer[] = []
+  for (const x of v) {
+    const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : {}
+    const name = typeof o.name === 'string' ? o.name : ''
+    if (!CONTAINER_RE.test(name) || out.some((c) => c.name === name)) continue
+    const s = (k: string, n: number) => (typeof o[k] === 'string' ? (o[k] as string).slice(0, n) : '')
+    out.push({ name, image: s('image', 255), running: o.running === true, status: s('status', 60), sees: o.sees === true })
+    if (out.length >= 100) break
+  }
+  return out
 }
 
 /** A docker image on the server, as `docker images` lists it. */
@@ -87,7 +128,7 @@ export function dockerScriptTemplate(lang: Lang): string {
 }
 
 export function defaultRunner(): Runner {
-  return { docker: false, image: '', use: 'default', script: '', scriptFile: '', config: '' }
+  return { docker: false, image: '', use: 'default', script: '', scriptFile: '', config: '', container: '', workdir: '', asUser: true }
 }
 
 export function normRunner(v: unknown): Runner {
@@ -98,11 +139,13 @@ export function normRunner(v: unknown): Runner {
   // before `use` existed, a written script meant using it
   const use = SCRIPT_USES.includes(o.use as ScriptUse) ? (o.use as ScriptUse) : script ? 'text' : 'default'
   const config = typeof o.config === 'string' ? cleanHpPath(o.config) : ''
-  return { docker: o.docker === true, image, use, script, scriptFile, config }
+  const container = typeof o.container === 'string' ? o.container.trim().slice(0, 128) : ''
+  const workdir = typeof o.workdir === 'string' ? o.workdir.trim().slice(0, 500) : ''
+  return { docker: o.docker === true, image, use, script, scriptFile, config, container, workdir, asUser: o.asUser !== false }
 }
 
 export function runnerIsDefault(r: Runner): boolean {
-  return !r.docker && !r.image && !r.script && !r.scriptFile && r.use === 'default' && !r.config
+  return !r.docker && !r.image && !r.script && !r.scriptFile && r.use === 'default' && !r.config && !r.container && !r.workdir && r.asUser
 }
 
 /** A script path as it may be handed to rnote.py ('' when it can't be). */
@@ -112,8 +155,9 @@ export function cleanScriptPath(v: string): string {
 }
 
 /** What a docker run needs, or why it can't start: '' when fine. */
-export function runnerProblem(r: Runner): '' | 'image' | 'missing' | 'file' {
+export function runnerProblem(r: Runner): '' | 'image' | 'missing' | 'file' | 'container' | 'workdir' {
   if (!r.docker) return ''
+  if (r.use === 'exec') return !CONTAINER_RE.test(r.container) ? 'container' : r.workdir && !WORKDIR_RE.test(r.workdir) ? 'workdir' : ''
   if (r.image && !DOCKER_IMAGE_RE.test(r.image)) return 'image'
   if (r.use === 'file') return cleanScriptPath(r.scriptFile) ? '' : 'file'
   if (r.use === 'text') return r.script.trim() ? '' : 'missing'
@@ -121,7 +165,10 @@ export function runnerProblem(r: Runner): '' | 'image' | 'missing' | 'file' {
 }
 
 /** The run's docker part as the start request carries it (null: not in docker). */
-export function runnerStart(r: Runner): { image: string; script: string; scriptFile: string } | null {
+export type DockerStart = { image: string; script: string; scriptFile: string; container?: string; workdir?: string; asUser?: boolean }
+
+export function runnerStart(r: Runner): DockerStart | null {
   if (!r.docker) return null
+  if (r.use === 'exec') return { image: '', script: '', scriptFile: '', container: r.container.trim(), workdir: r.workdir.trim(), asUser: r.asUser }
   return { image: r.image, script: r.use === 'text' ? r.script : '', scriptFile: r.use === 'file' ? r.scriptFile.trim() : '' }
 }

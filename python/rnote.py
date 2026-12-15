@@ -952,6 +952,59 @@ DOCKER_SCRIPT = """exec docker run --rm --init --name "$RNOTE_CONTAINER" --gpus 
   -e RNOTE_JOB -e RNOTE_VERSION -e RNOTE_ROOT=/workspace -e PYTHONUNBUFFERED=1 \\
   "$RNOTE_IMAGE" bash -lc "$RNOTE_COMMAND"
 """
+# The run script for a container that is already there (one a team script keeps for interactive
+# work): started if it is stopped, the command run inside it with docker exec. The process's pid goes
+# into a file inside, so a stop reaches it there: stopping the docker exec client alone would leave it
+# running, and the container itself is never stopped.
+EXEC_SCRIPT = """if [ "$(docker inspect -f '{{.State.Running}}' "$RNOTE_EXEC_CONTAINER")" != true ]; then
+  docker start "$RNOTE_EXEC_CONTAINER" >/dev/null || exit 1
+fi
+set --
+if [ -n "$RNOTE_EXEC_USER" ]; then set -- --user "$RNOTE_EXEC_USER" -e HOME=/tmp; fi
+if [ -n "$RNOTE_CUDA" ]; then set -- "$@" -e CUDA_VISIBLE_DEVICES="$RNOTE_CUDA"; fi
+exec docker exec -w "$RNOTE_WORKDIR" "$@" -e RNOTE_JOB -e RNOTE_VERSION -e RNOTE_ROOT="$RNOTE_WORKDIR" \\
+  -e PYTHONUNBUFFERED=1 -e RNOTE_COMMAND -e RNOTE_PIDFILE \\
+  "$RNOTE_EXEC_CONTAINER" bash -c 'echo $$ > "$RNOTE_PIDFILE"; exec bash -lc "$RNOTE_COMMAND"'
+"""
+EXEC_KILL = 'p=$(cat "$0" 2>/dev/null) && [ -n "$p" ] && { kill -s "$1" "-$p" 2>/dev/null || kill -s "$1" "$p"; }'
+CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _exec_pidfile(job_id: str) -> str:
+    return f"/tmp/rnote-{job_id}.pid"
+
+
+def _container_info(name: str) -> Dict[str, Any]:
+    """`docker inspect` of a container: its image and mounts (SystemExit when there is no such one)."""
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{json .Config.Image}}\t{{json .Mounts}}", name],
+                             capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(_say(f"docker를 실행하지 못했어요: {exc}", f"Could not run docker: {exc}"))
+    if out.returncode != 0:
+        raise SystemExit(_say(f"컨테이너가 없어요: {name}", f"No such container: {name}"))
+    image, mounts = out.stdout.strip().split("\t", 1)
+    return {"image": json.loads(image) or "", "mounts": json.loads(mounts) or []}
+
+
+def _container_workdir(root: str, info: Dict[str, Any], name: str) -> str:
+    """Where the project folder is inside the container, from its mounts (the deepest that holds it)."""
+    real = os.path.realpath(root)
+    best = None
+    for m in info["mounts"]:
+        src = os.path.realpath(str(m.get("Source") or ""))
+        dst = str(m.get("Destination") or "")
+        if src and dst and (real == src or real.startswith(src.rstrip("/") + "/")):
+            if best is None or len(src) > len(best[0]):
+                best = (src, dst)
+    if best is None:
+        raise SystemExit(_say(
+            f"컨테이너 {name}에 이 프로젝트 폴더가 연결되어 있지 않아요. 프로젝트를 그 컨테이너에 연결된 폴더 안으로 옮기거나, "
+            f"컨테이너를 만들 때 -v 로 프로젝트 폴더를 연결하거나, 컨테이너 안의 프로젝트 경로를 직접 적어 주세요.",
+            f"The container {name} does not mount this project folder. Move the project into a folder it mounts, mount the "
+            f"project with -v when creating it, or give the project's path inside the container."))
+    rel = os.path.relpath(real, best[0])
+    return best[1].rstrip("/") + ("" if rel == "." else "/" + rel.replace(os.sep, "/"))
 
 
 def _job_path(root: str, job_id: str, ext: str = "json") -> str:
@@ -1109,7 +1162,12 @@ def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(job.get("docker"), dict):
         dk = job["docker"]
         entry["image"] = dk.get("image") or "(script)"
-        if dk.get("scriptFile"):
+        if dk.get("exec"):
+            entry["use"] = "exec"
+            entry["container"] = str(dk.get("container") or "")[:128]
+            if dk.get("workdir"):
+                entry["workdir"] = str(dk["workdir"])[:300]
+        elif dk.get("scriptFile"):
             entry["script"] = str(dk["scriptFile"])[:300]
             entry["use"] = "file"
         else:
@@ -1198,7 +1256,9 @@ def _remember_runner(root: str, docker: Optional[Dict[str, str]]) -> bool:
         old = hub.get("runner") if isinstance(hub.get("runner"), dict) else {}
         new = dict(old)
         new["docker"] = bool(docker)
-        if docker:
+        if docker and docker.get("exec"):
+            new["use"], new["container"], new["workdir"], new["asUser"] = "exec", docker["exec"], docker["workdir"], docker["asUser"]
+        elif docker:
             new["image"] = docker["image"]
             if docker["file"]:
                 new["use"], new["scriptFile"] = "file", docker["file"]
@@ -1267,21 +1327,37 @@ def note_runner(root: str) -> Dict[str, Any]:
     return runner if isinstance(runner, dict) else {}
 
 
-def _docker_settings(root: str, image: Optional[str], script: Optional[str], script_file: Optional[str], host: bool) -> Optional[Dict[str, str]]:
-    """How to run in a container: an image with the default script, the person's script text, or a
-    run script already on this machine (run in place). None: on this machine itself."""
+def _docker_settings(root: str, image: Optional[str], script: Optional[str], script_file: Optional[str], host: bool,
+                     exec_container: Optional[str] = None, workdir: Optional[str] = None, as_user: bool = True) -> Optional[Dict[str, Any]]:
+    """How to run in a container: an image with the default script, the person's script text, a
+    run script already on this machine (run in place), or inside a container that is already there
+    (docker exec). None: on this machine itself."""
     if host:
         return None
-    if image is None and script is None and script_file is None:
+    if image is None and script is None and script_file is None and exec_container is None:
         note = note_runner(root)
         if not note.get("docker"):
             return None
         use = str(note.get("use") or ("text" if note.get("script") else "default"))
+        if use == "exec":
+            exec_container = str(note.get("container") or "")
+            workdir = str(note.get("workdir") or "")
+            as_user = as_user and note.get("asUser") is not False  # --container-user wins
+            if not exec_container:
+                raise SystemExit(_say("연구노트에 컨테이너 이름이 비어 있어요.", "The research note's container name is empty."))
         image = str(note.get("image") or "")
         script = str(note.get("script") or "") if use == "text" else ""
         script_file = str(note.get("scriptFile") or "") if use == "file" else None
         if use == "file" and not script_file:
             raise SystemExit(_say("연구노트에 실행 스크립트 파일 경로가 비어 있어요.", "The research note's run script path is empty."))
+    if exec_container is not None:
+        name = exec_container.strip()
+        wd = (workdir or "").strip()
+        if not CONTAINER_RE.match(name):
+            raise SystemExit(_say(f"컨테이너 이름이 올바르지 않아요: {name!r}", f"Not a container name: {name!r}"))
+        if wd and (not wd.startswith("/") or "\n" in wd or len(wd) > 500):
+            raise SystemExit(_say("컨테이너 안의 경로는 /로 시작해야 해요.", "The path inside the container has to start with /."))
+        return {"image": "", "script": "", "file": "", "exec": name, "workdir": wd, "asUser": bool(as_user)}
     image = (image or "").strip()
     script = (script or "").strip()
     path = ""
@@ -1297,7 +1373,7 @@ def _docker_settings(root: str, image: Optional[str], script: Optional[str], scr
                               "Running in docker needs an image name (or a run script)."))
     if len(script) > DOCKER_SCRIPT_MAX:
         raise SystemExit(_say("실행 스크립트가 너무 길어요.", "The run script is too long."))
-    return {"image": image, "script": script, "file": path}
+    return {"image": image, "script": script, "file": path, "exec": ""}
 
 
 def start_job(
@@ -1312,6 +1388,9 @@ def start_job(
     docker_script: Optional[str] = None,
     host: bool = False,
     docker_script_file: Optional[str] = None,
+    docker_exec: Optional[str] = None,
+    docker_workdir: Optional[str] = None,
+    container_user: bool = False,
 ) -> Dict[str, Any]:
     """Starts `command` under a detached supervisor and returns its job record. In a container when
     a docker image or run script is given, or (unless `host`) when the research note's run settings
@@ -1320,7 +1399,12 @@ def start_job(
     d = _ensure(root)
     os.makedirs(d["jobs"], exist_ok=True)
     _jobs_gitignore(d["jobs"])
-    docker = _docker_settings(root, docker_image, docker_script, docker_script_file, host)
+    docker = _docker_settings(root, docker_image, docker_script, docker_script_file, host, docker_exec, docker_workdir, not container_user)
+    exec_info: Dict[str, Any] = {}
+    if docker and docker["exec"]:
+        # checked before anything starts: the container is there and can see the project
+        info = _container_info(docker["exec"])
+        exec_info = {"image": info["image"], "workdir": docker["workdir"] or _container_workdir(root, info, docker["exec"])}
     if not command and not (docker and docker["file"]):  # a script file may hold the whole run
         raise SystemExit(_say("실행할 명령이 없어요: rnote.py run -- python train.py ...",
                               "Nothing to run: rnote.py run -- python train.py ..."))
@@ -1371,7 +1455,12 @@ def start_job(
                 job["config"] = {"file": config, "text": f.read(CONFIG_MAX)}
         except (OSError, UnicodeDecodeError):
             pass
-    if docker and docker["file"]:
+    if docker and docker["exec"]:
+        job["docker"] = {"image": exec_info["image"], "container": docker["exec"], "exec": True,
+                         "workdir": exec_info["workdir"], "asUser": docker["asUser"]}
+        with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/usr/bin/env bash\n" + EXEC_SCRIPT)
+    elif docker and docker["file"]:
         # the person's own script, run where it is (it may use files beside it)
         job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": True, "scriptFile": docker["file"]}
     elif docker:
@@ -1379,7 +1468,7 @@ def start_job(
         with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/usr/bin/env bash\n" + (docker["script"] or DOCKER_SCRIPT).rstrip() + "\n")
     _write_json(_job_path(root, job_id), job)
-    if host or docker_image is not None or docker_script is not None or docker_script_file is not None:
+    if host or docker_image is not None or docker_script is not None or docker_script_file is not None or docker_exec is not None:
         try:
             _remember_runner(root, docker)
         except Exception:
@@ -1468,7 +1557,12 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
     if job.get("version"):
         env["RNOTE_VERSION"] = job["version"]
     docker = job.get("docker") if isinstance(job.get("docker"), dict) else None
-    if docker:
+    if docker and docker.get("exec"):
+        env.update({"RNOTE_EXEC_CONTAINER": docker["container"], "RNOTE_WORKDIR": docker["workdir"],
+                    "RNOTE_PIDFILE": _exec_pidfile(job_id), "RNOTE_CUDA": str(job.get("gpu") or ""),
+                    "RNOTE_EXEC_USER": f"{os.getuid()}:{os.getgid()}" if docker.get("asUser") and hasattr(os, "getuid") else "",
+                    "RNOTE_COMMAND": job.get("runCommand", job.get("commandLine")) or "", "RNOTE_VERSION": job.get("version") or ""})
+    elif docker:
         gpu = str(job.get("gpu") or "")
         env.update({"RNOTE_IMAGE": docker.get("image") or "", "RNOTE_COMMAND": job.get("runCommand", job.get("commandLine")) or "",
                     "RNOTE_GPUS": f'"device={gpu}"' if gpu else "all", "RNOTE_CONTAINER": docker["container"],
@@ -1533,13 +1627,19 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
             if wanted:
                 stop_at = now
                 job["stopRequestedAt"] = _now()
-                _kill(proc, hard=False)
-                if docker:
-                    _docker(["stop", "-t", str(STOP_GRACE_S - 5), docker["container"]])
+                if docker and docker.get("exec"):
+                    # only the run inside; the docker exec client ends with it, the container stays
+                    _docker(["exec", "-u", "0", docker["container"], "sh", "-c", EXEC_KILL, _exec_pidfile(job_id), "TERM"])
+                else:
+                    _kill(proc, hard=False)
+                    if docker:
+                        _docker(["stop", "-t", str(STOP_GRACE_S - 5), docker["container"]])
                 last_beat = 0
         elif not killed and now - stop_at > STOP_GRACE_S:
             killed = True
-            if docker:
+            if docker and docker.get("exec"):
+                _docker(["exec", "-u", "0", docker["container"], "sh", "-c", EXEC_KILL, _exec_pidfile(job_id), "KILL"])
+            elif docker:
                 _docker(["kill", docker["container"]])
             _kill(proc, hard=True)
         if now - last_beat >= JOB_BEAT_S:
@@ -1888,9 +1988,13 @@ def _job_cmd(args: argparse.Namespace) -> List[str]:
 def cmd_run(args: argparse.Namespace) -> None:
     job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu,
                     docker_image=args.docker_image, docker_script=args.docker_script_text, host=args.host,
-                    docker_script_file=args.docker_script)
+                    docker_script_file=args.docker_script, docker_exec=args.docker_exec,
+                    docker_workdir=args.docker_workdir, container_user=args.container_user)
     print(_job_line(job))
-    if isinstance(job.get("docker"), dict):
+    if isinstance(job.get("docker"), dict) and job["docker"].get("exec"):
+        print(_say(f"  기존 컨테이너 {job['docker']['container']} 안에서 ({job['docker']['workdir']})",
+                   f"  inside the existing container {job['docker']['container']} ({job['docker']['workdir']})"))
+    elif isinstance(job.get("docker"), dict):
         print(_say(f"  도커: {job['docker'].get('image') or '(스크립트)'}, 컨테이너 {job['docker']['container']}",
                    f"  docker: {job['docker'].get('image') or '(script)'}, container {job['docker']['container']}"))
     if job.get("status") in JOB_DONE:
@@ -1941,17 +2045,22 @@ def _runner_line(runner: Dict[str, Any]) -> str:
         return _say("실행 환경: 서버에서 바로", "run environment: on the server itself")
     use = str(runner.get("use") or ("text" if runner.get("script") else "default"))
     image = runner.get("image") or "-"
+    if use == "exec":
+        wd = runner.get("workdir") or _say("자동", "auto")
+        return _say(f"실행 환경: 기존 컨테이너 {runner.get('container') or '-'} 안에서 (경로 {wd})",
+                    f"run environment: inside the existing container {runner.get('container') or '-'} (path {wd})")
     how = {"file": f"script file {runner.get('scriptFile') or '-'}", "text": "own script (written in the note)"}.get(use, "default script")
     return _say(f"실행 환경: 도커, 이미지 {image}, {how}", f"run environment: docker, image {image}, {how}")
 
 
 def cmd_runner(args: argparse.Namespace) -> None:
     """Shows or sets the research note's run environment (what the start button and `run` use)."""
-    if args.host or args.docker_image is not None or args.docker_script is not None:
+    if args.host or args.docker_image is not None or args.docker_script is not None or args.docker_exec is not None:
         if not os.path.exists(_hub_path(args.root)):
             raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
                                   "There is no research note (.rnote/project.rnote) here; open the research note first."))
-        docker = _docker_settings(args.root, args.docker_image, None, args.docker_script, args.host)
+        docker = _docker_settings(args.root, args.docker_image, None, args.docker_script, args.host,
+                                  args.docker_exec, args.docker_workdir, not args.container_user)
         _remember_runner(args.root, docker)
     print(_runner_line(note_runner(args.root)))
 
@@ -1974,6 +2083,8 @@ def _print_job(root: str, job: Dict[str, Any], lines: int) -> None:
     if isinstance(job.get("docker"), dict):
         dk = job["docker"]
         own = f", script {dk['scriptFile']}" if dk.get("scriptFile") else (", own script" if dk.get("custom") else "")
+        if dk.get("exec"):
+            own = f", docker exec in {dk.get('workdir')}, the container is left running"
         print(f"  docker: {dk.get('image') or '-'} (container {dk.get('container')}{own})")
     if isinstance(job.get("config"), dict) and job["config"].get("file"):
         print(f"  config: {job['config']['file']} (as it was at the start: python .rnote/rnote.py job {job['id']} --json)")
@@ -2070,6 +2181,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--docker-image", help="run in a container of this image (default: the research note's run settings)")
     sp.add_argument("--docker-script", metavar="FILE", help="run this script of yours (in place) to start the container; it gets the command as arguments and RNOTE_* values (see DOCKER_SCRIPT in rnote.py)")
     sp.add_argument("--docker-script-text", help=argparse.SUPPRESS)
+    sp.add_argument("--docker-exec", metavar="CONTAINER", help="run inside this existing container (docker exec; started if stopped, never stopped)")
+    sp.add_argument("--docker-workdir", metavar="PATH", help="with --docker-exec: the project's path inside the container (default: found from its mounts)")
+    sp.add_argument("--container-user", action="store_true", help="with --docker-exec: run as the container's own user (default: as you, so files aren't root's)")
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
@@ -2077,6 +2191,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("runner", help="show or set the run environment the research note's start button and `run` use")
     sp.add_argument("--docker-image", help="run in a container of this image (default run script)")
     sp.add_argument("--docker-script", help="run with this run script file on this machine (in place)")
+    sp.add_argument("--docker-exec", metavar="CONTAINER", help="run inside this existing container (docker exec; started if stopped, never stopped)")
+    sp.add_argument("--docker-workdir", metavar="PATH", help="with --docker-exec: the project's path inside the container (default: found from its mounts)")
+    sp.add_argument("--container-user", action="store_true", help="with --docker-exec: run as the container's own user (default: as you, so files aren't root's)")
     sp.add_argument("--host", action="store_true", help="run on this machine itself")
     sp.set_defaults(func=cmd_runner)
 

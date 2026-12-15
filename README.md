@@ -299,8 +299,16 @@ lets you change them.
   leave the command empty when the script sets it. Add `--name "$RNOTE_CONTAINER"` to its `docker run` so Stop stops the
   container too, and pass `-e RNOTE_JOB -e RNOTE_ROOT=<project path in the container>` to link the run records. It runs
   without a terminal, so leave out `-it`.
-- From the command line: `rnote.py run --docker-image <image>` or `--docker-script <file>`; `--host` ignores the note's setting.
-  To set the run environment without running anything: `rnote.py runner --docker-image <image>` / `--docker-script <file>` / `--host`. The AI records an environment settled in the conversation this way too.
+- **Existing container**: run inside a container a team script created and keeps around. Pick it from the server's
+  container list, which also says whether each one mounts this project folder ("mounts the project / can't see the
+  project"). It is started if stopped and the training command runs inside it with `docker exec`. The project's path
+  inside is found from the folders it mounts (or typed), and the GPU field becomes `CUDA_VISIBLE_DEVICES`. **Stop** stops
+  only the training inside; the container keeps running. By default it runs as you, so output files aren't root's; untick
+  that to run as the container's own user (often root). If the container doesn't mount the project, you're told before
+  anything starts.
+- From the command line: `rnote.py run --docker-image <image>`, `--docker-script <file>`, `--docker-exec <container>`
+  (`--docker-workdir <path>`, `--container-user`); `--host` ignores the note's setting.
+  To set the run environment without running anything: `rnote.py runner --docker-image <image>` / `--docker-script <file>` / `--docker-exec <container>` / `--host`. The AI records an environment settled in the conversation this way too.
 
 So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's
 waits are time-limited (Claude Code's background commands stop after two hours); the runner is a process of its own, so

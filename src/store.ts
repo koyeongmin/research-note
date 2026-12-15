@@ -8,7 +8,7 @@ import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from 
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
 import { applyHparams, cleanHpPath, hpFormat, HP_CANDIDATES, HP_DIRS, HP_MAX_BYTES, type HpFile } from './hparams'
-import { DOCKER_IMAGES_FORMAT, parseDockerImages, type DockerImage } from './runner'
+import { DOCKER_IMAGES_FORMAT, DOCKER_PS_FORMAT, parseDockerContainers, parseDockerImages, type DockerContainer, type DockerImage } from './runner'
 import {
   detailOf,
   effectiveArchitecture,
@@ -392,6 +392,28 @@ export async function writeHparams(root: string, file: string, edits: Record<str
   return (await readHparams(root, cur.file))!
 }
 
+/** `docker ps -a` as text (parseDockerContainers reads it for a project); error when docker can't run. */
+export async function dockerPs(): Promise<{ text: string; error: string }> {
+  return new Promise((resolve) => {
+    execFile('docker', ['ps', '-a', '--no-trunc', '--format', DOCKER_PS_FORMAT], { timeout: 15000, windowsHide: true, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+      if (err) resolve({ text: '', error: (`${stderr}`.trim() || err.message).slice(0, 300) })
+      else resolve({ text: `${stdout}`, error: '' })
+    })
+  })
+}
+
+/** The containers on this computer, each marked whether it mounts the project at `root`. */
+export async function dockerContainers(root: string): Promise<{ containers: DockerContainer[]; error: string }> {
+  const r = await dockerPs()
+  let real = root
+  try {
+    real = await fs.realpath(root)
+  } catch {
+    // keep the path as given
+  }
+  return { containers: r.error ? [] : parseDockerContainers(r.text, real), error: r.error }
+}
+
 /** Pythons to try, in order: the first one that exists runs rnote.py. */
 const PYTHONS = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']
 
@@ -417,7 +439,11 @@ export async function startJob(root: string, command: string, job: JobStart, aut
   if (job.version) args.push('--version', job.version)
   if (job.gpu) args.push('--gpu', job.gpu)
   // the environment is always said, so a run started here never depends on a not-yet-saved note
-  if (job.docker) {
+  if (job.docker?.container) {
+    args.push('--docker-exec', job.docker.container)
+    if (job.docker.workdir) args.push('--docker-workdir', job.docker.workdir)
+    if (job.docker.asUser === false) args.push('--container-user')
+  } else if (job.docker) {
     if (job.docker.image) args.push('--docker-image', job.docker.image)
     if (job.docker.scriptFile) args.push('--docker-script', job.docker.scriptFile)
     else if (job.docker.script.trim()) args.push('--docker-script-text', job.docker.script)

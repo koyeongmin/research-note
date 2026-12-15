@@ -292,7 +292,7 @@ test('docker: the note\'s run settings are used by rnote.py run (unless --host),
   const root = await project()
   const hub = normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
   // a stand-in for docker run: shows what the script gets, then runs the command here
-  hub.runner = { docker: true, image: 'pytorch/pytorch:2.4.0', use: 'text', scriptFile: '', config: '', script: 'echo "IMG=$RNOTE_IMAGE GPUS=$RNOTE_GPUS NAME=$RNOTE_CONTAINER JOB=$RNOTE_JOB"\nexec bash -lc "$RNOTE_COMMAND"' }
+  hub.runner = { docker: true, image: 'pytorch/pytorch:2.4.0', use: 'text', scriptFile: '', config: '', container: '', workdir: '', asUser: true, script: 'echo "IMG=$RNOTE_IMAGE GPUS=$RNOTE_GPUS NAME=$RNOTE_CONTAINER JOB=$RNOTE_JOB"\nexec bash -lc "$RNOTE_COMMAND"' }
   await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
   assert.ok(encodeHub(hub).includes('"runner"'))
 
@@ -326,9 +326,9 @@ test('docker: the note\'s run settings are used by rnote.py run (unless --host),
 
 test('docker settings: normalised, validated, merged, and the default script matches rnote.py', () => {
   // a script written before `use` existed is still used
-  assert.deepEqual(normRunner({ docker: true, image: ' img:1 ', script: 'x' }), { docker: true, image: 'img:1', use: 'text', script: 'x', scriptFile: '', config: '' })
-  assert.deepEqual(normRunner('nonsense'), { docker: false, image: '', use: 'default', script: '', scriptFile: '', config: '' })
-  const r = (x: Partial<Runner>): Runner => ({ docker: true, image: '', use: 'default', script: '', scriptFile: '', config: '', ...x })
+  assert.deepEqual(normRunner({ docker: true, image: ' img:1 ', script: 'x' }), { docker: true, image: 'img:1', use: 'text', script: 'x', scriptFile: '', config: '', container: '', workdir: '', asUser: true })
+  assert.deepEqual(normRunner('nonsense'), { docker: false, image: '', use: 'default', script: '', scriptFile: '', config: '', container: '', workdir: '', asUser: true })
+  const r = (x: Partial<Runner>): Runner => ({ docker: true, image: '', use: 'default', script: '', scriptFile: '', config: '', container: '', workdir: '', asUser: true, ...x })
   assert.equal(runnerProblem(r({ image: 'a b' })), 'image')
   assert.equal(runnerProblem(r({ use: 'text', script: ' ' })), 'missing')
   assert.equal(runnerProblem(r({})), 'missing')
@@ -349,7 +349,7 @@ test('docker settings: normalised, validated, merged, and the default script mat
   outside.runner.image = 'img:from-pc'
   const mine = structuredClone(base)
   mine.runner.docker = true
-  assert.deepEqual(mergeHub(base, outside, mine).runner, { docker: true, image: 'img:from-pc', use: 'default', script: '', scriptFile: '', config: '' })
+  assert.deepEqual(mergeHub(base, outside, mine).runner, { docker: true, image: 'img:from-pc', use: 'default', script: '', scriptFile: '', config: '', container: '', workdir: '', asUser: true })
 
   const m = /DOCKER_SCRIPT = """([\s\S]*?)"""/.exec(rnotePy)
   assert.ok(m)
@@ -363,7 +363,7 @@ test('a run script file on the server runs in place, with the command as its arg
   // an existing team script: a stand-in for its docker run, taking the command as "$@"
   await fs.writeFile(join(root, 'tools/run.sh'), 'cd "$(dirname "$0")/.."\necho "ARGS=$* CMD=$RNOTE_COMMAND NAME=$RNOTE_CONTAINER"\nif [ $# -eq 0 ]; then set -- python3 train.py 1; fi\nexec "$@"\n')
   const hub = normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
-  hub.runner = { docker: true, image: '', use: 'file', script: 'ignored', scriptFile: 'tools/run.sh', config: '' }
+  hub.runner = { docker: true, image: '', use: 'file', script: 'ignored', scriptFile: 'tools/run.sh', config: '', container: '', workdir: '', asUser: true }
   await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
 
   const id = jobIdOf((await rnote(root, ['run', '--', 'python3 train.py 2'])).out)

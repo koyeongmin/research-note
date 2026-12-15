@@ -73,8 +73,11 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
 - To run somewhere other than the research note says, give it outright: `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
   An environment given outright stays as the research note's run environment, so the person can run the same again with one button.
 - When the conversation settles the run environment (a docker image, a run script on the server), record it in the note even before running:
-  `python .rnote/rnote.py runner --docker-image IMAGE` / `--docker-script SCRIPT_FILE` / `--host` (see it: `python .rnote/rnote.py runner`).
-- If a run script the person named can't be used as it is (it doesn't mount the project, it enters a long-lived container, ...), make an
+  `python .rnote/rnote.py runner --docker-image IMAGE` / `--docker-script SCRIPT_FILE` / `--docker-exec CONTAINER` / `--host` (see it: `python .rnote/rnote.py runner`).
+- To run in an existing long-lived container, use `--docker-exec CONTAINER`: it is started if stopped, the command runs inside it with `docker exec`,
+  and a stop stops only the training inside (the container keeps running). The container has to mount the project folder (the path inside
+  is found from its mounts; give `--docker-workdir` otherwise). It runs as the person's user by default; `--container-user` runs as the container's own.
+- If a run script the person named can't be used as it is (it doesn't mount the project, ...), make an
   adapted copy inside the project (e.g. `scripts/docker_run.sh`) and use it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command (`"$@"` or `$RNOTE_COMMAND`) without `-it`.
   If you ran it differently from what was asked, say plainly in the conversation what you changed and how.

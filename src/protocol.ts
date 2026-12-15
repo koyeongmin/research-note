@@ -4,7 +4,7 @@ import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from 
 import type { ModelOption } from './models'
 import type { AgentId } from './prompts'
 import type { HpFile } from './hparams'
-import type { DockerImage } from './runner'
+import type { DockerContainer, DockerImage, DockerStart } from './runner'
 
 export {}
 
@@ -33,7 +33,7 @@ declare module 'orca' {
      * `remote`: the project is elsewhere, so the hub queues it for the server helper instead.
      */
     'job.start': {
-      input: { command: string; title?: string; version?: string; gpu?: string; docker?: { image: string; script: string; scriptFile: string }; note?: string }
+      input: { command: string; title?: string; version?: string; gpu?: string; docker?: DockerStart; note?: string }
       /** `failed`: it ran but ended at once (its output is in `reason`). */
       output: { ok: boolean; id?: string; remote?: boolean; failed?: boolean; reason?: string }
     }
@@ -47,6 +47,9 @@ declare module 'orca' {
     }
     /** The docker images where the focused project is, when that is this computer (`remote`: the
      *  server helper stamps them into project.rnote instead). */
+    /** The containers where the focused project is, each marked whether it mounts the project
+     *  (`remote`: the server helper stamps them into project.rnote instead). */
+    'docker.containers': { output: { ok: boolean; remote?: boolean; containers: DockerContainer[]; error?: string } }
     'docker.images': { output: { ok: boolean; remote?: boolean; images: DockerImage[]; error?: string } }
     /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */
     'agent.models': { output: { codex: ModelOption[] } }

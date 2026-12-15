@@ -10,6 +10,7 @@ import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
 import { cleanHpPath, HP_MAX_ENTRIES, HP_VALUE_MAX, normHpFile, type HpFile } from './hparams'
+import { CONTAINER_RE, normDockerContainers, WORKDIR_RE, type DockerContainer, type DockerStart } from './runner'
 import { cleanScriptPath, DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normDockerImages, normRunner, runnerIsDefault, type DockerImage, type Runner } from './runner'
 
 export const HUB_SCHEMA = 'rnote.project/1'
@@ -217,15 +218,18 @@ export type Job = {
   runCommand?: string
   /** The hyperparameter config it started with (a copy is in its .rnote/jobs record). */
   config?: string
+  /** use 'exec': the existing container it ran in, and the project's path there. */
+  container?: string
+  workdir?: string
 }
-export const JOB_USES = ['host', 'default', 'text', 'file'] as const
+export const JOB_USES = ['host', 'default', 'text', 'file', 'exec'] as const
 export type JobUse = (typeof JOB_USES)[number]
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
 export const JOB_SILENT_MS = 15 * 60 * 1000
 
 /** A training run the note asks to start (the command itself travels as the request's prompt).
  *  With `docker`, it runs in a container (an image, and the person's run script if any). */
-export type JobStart = { title: string; version: string; gpu: string; docker?: { image: string; script: string; scriptFile: string } }
+export type JobStart = { title: string; version: string; gpu: string; docker?: DockerStart }
 const VERSION_ARG_RE = /^v?\d{1,6}$/
 const GPU_ARG_RE = /^[0-9, ]{0,40}$/
 
@@ -238,6 +242,12 @@ export function cleanJobStart(v: unknown): JobStart | null {
   if ((version && !VERSION_ARG_RE.test(version)) || !GPU_ARG_RE.test(gpu)) return null
   if (o.docker === undefined || o.docker === null || o.docker === false) return { title, version, gpu }
   const dk = obj(o.docker)
+  const container = str(dk.container).trim()
+  if (container) {
+    const workdir = str(dk.workdir).trim()
+    if (!CONTAINER_RE.test(container) || (workdir && !WORKDIR_RE.test(workdir))) return null
+    return { title, version, gpu, docker: { image: '', script: '', scriptFile: '', container, workdir, asUser: dk.asUser !== false } }
+  }
   const image = str(dk.image).trim()
   const script = str(dk.script)
   const rawFile = str(dk.scriptFile).trim()
@@ -273,6 +283,8 @@ export type HelperInfo = {
   dockerImages?: DockerImage[]
   /** The hyperparameter config on the server, so the PC can show and edit it. */
   hparams?: HpFile
+  /** The containers on the server, so the PC can pick one to run in. */
+  dockerContainers?: DockerContainer[]
 }
 
 export type Hub = {
@@ -430,6 +442,8 @@ function normHelper(v: unknown): HelperInfo | null {
   if (models.length) info.codexModels = models
   const images = normDockerImages(o.dockerImages)
   if (images.length) info.dockerImages = images
+  const containers = normDockerContainers(o.dockerContainers)
+  if (containers.length) info.dockerContainers = containers
   const hp = normHpFile(o.hparams)
   if (hp) info.hparams = hp
   return info
@@ -443,7 +457,7 @@ function normListener(v: unknown): Listener | null {
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 
-const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'script', 'runCommand', 'config', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
+const JOB_TEXT = ['version', 'title', 'author', 'gpu', 'image', 'script', 'runCommand', 'config', 'container', 'workdir', 'createdAt', 'startedAt', 'endedAt', 'heartbeatAt', 'note', 'tail', 'stop', 'stoppedAt'] as const
 
 function normJob(v: unknown): Job | null {
   const o = obj(v)

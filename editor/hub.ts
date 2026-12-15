@@ -41,7 +41,7 @@ import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/s
 import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
-import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerImage, type ScriptUse } from '../src/runner'
+import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
 import { clampZoom, flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
@@ -155,6 +155,8 @@ const ui = {
   hpFilter: '',
   /** The docker images where the project is: asked here, or stamped by the server helper. */
   images: null as null | { list: DockerImage[]; from: 'here' | 'helper'; error?: string; loading?: boolean },
+  /** The containers where the project is (for "existing container"), the same way. */
+  containers: null as null | { list: DockerContainer[]; from: 'here' | 'helper'; error?: string; loading?: boolean },
   /** The run couldn't be started from here: the command to run in the project's terminal. */
   runManual: null as null | { reason: string; command: string; copied?: boolean; failed?: boolean },
   /** An agent was asked and nothing arrived since: the next outside write is announced. */
@@ -1541,6 +1543,11 @@ function loadJob(j: Job): void {
     d.runner.docker = use !== 'host'
     if (use === 'host') return
     d.runner.use = use
+    if (use === 'exec') {
+      d.runner.container = j.container ?? d.runner.container
+      if (j.workdir) d.runner.workdir = j.workdir
+      return
+    }
     d.runner.image = j.image && j.image !== '(script)' ? j.image : ''
     if (use === 'file' && j.script) d.runner.scriptFile = j.script
   })
@@ -1554,6 +1561,7 @@ function manualRun(command: string, job: JobStart): string {
     job.title ? ` --title ${q(job.title)}` : '',
     job.version ? ` --version ${job.version}` : '',
     job.gpu ? ` --gpu ${job.gpu}` : '',
+    job.docker?.container ? ` --docker-exec ${job.docker.container}${job.docker.workdir ? ` --docker-workdir ${q(job.docker.workdir)}` : ''}${job.docker.asUser === false ? ' --container-user' : ''}` : '',
     job.docker?.image ? ` --docker-image ${job.docker.image}` : '',
     job.docker?.scriptFile ? ` --docker-script ${q(job.docker.scriptFile)}` : job.docker?.script.trim() ? ' --docker-script <script.sh>' : '',
     job.docker ? '' : ' --host',
@@ -1585,7 +1593,7 @@ async function startTraining(): Promise<void> {
   const problem = runnerProblem(r0)
   const job = problem ? null : cleanJobStart({ ...f, docker: runnerStart(r0) ?? undefined })
   if (!job) {
-    ui.notice = { tone: 'error', text: t(problem === 'image' ? 'h.run.badImage' : problem === 'missing' ? 'h.run.needImage' : problem === 'file' ? 'h.run.needFile' : 'h.run.badArgs') }
+    ui.notice = { tone: 'error', text: t(problem === 'image' ? 'h.run.badImage' : problem === 'missing' ? 'h.run.needImage' : problem === 'file' ? 'h.run.needFile' : problem === 'container' ? 'h.run.needContainer' : problem === 'workdir' ? 'h.run.badWorkdir' : 'h.run.badArgs') }
     render()
     return
   }
@@ -1677,6 +1685,56 @@ function imagePicker(): HTMLElement {
   )
 }
 
+/** Asks for the containers where the project is (or takes the server helper's list). */
+async function loadContainers(): Promise<void> {
+  ui.containers = { list: ui.containers?.list ?? [], from: ui.containers?.from ?? 'here', loading: true }
+  render()
+  try {
+    const r = await orca.plugin.request('docker.containers')
+    ui.containers = r.remote ? { list: [], from: 'helper' } : { list: r.containers, from: 'here', ...(r.error ? { error: r.error } : {}) }
+  } catch (e) {
+    ui.containers = { list: [], from: 'here', error: message(e) }
+  }
+  render()
+}
+
+function containerList(): DockerContainer[] {
+  return ui.containers?.from === 'helper' ? (hub.helper?.dockerContainers ?? []) : (ui.containers?.list ?? [])
+}
+
+/** "Existing container": which one, where the project is in it, and as whom it runs. */
+function execBlock(): HTMLElement {
+  if (!ui.containers) void loadContainers()
+  const c = ui.containers
+  const r = hub.runner
+  const list = containerList()
+  // ones that can see the project first
+  const sorted = [...list].sort((a, b) => Number(b.sees) - Number(a.sees) || Number(b.running) - Number(a.running))
+  const label = (x: DockerContainer) => [x.name, x.image, t(x.running ? 'h.run.containerRunning' : 'h.run.containerStopped'), t(x.sees ? 'h.run.containerSees' : 'h.run.containerBlind')].join(' · ')
+  const options: [string, string][] = [['', list.length ? t('h.run.containersPick', { count: list.length }) : t(c?.loading ? 'h.run.imagesLoading' : 'h.run.containersNone')], ...sorted.map((x): [string, string] => [x.name, label(x)])]
+  const pick = select('run:containerpick', list.some((x) => x.name === r.container) ? r.container : '', options, (v) => { if (v) update((d) => { d.runner.container = v }, true) }, t('h.run.containersPick', { count: list.length }))
+  pick.disabled = !editable() || !list.length
+  const chosen = list.find((x) => x.name === r.container)
+  const box = h('input', { type: 'checkbox', disabled: !editable(), onchange: (e: Event) => update((d) => { d.runner.asUser = (e.target as HTMLInputElement).checked }, true) })
+  box.checked = r.asUser
+  return h(
+    'div',
+    { class: 'runform docker' },
+    h('label', { class: 'wide' }, h('span', null, t('h.run.container')), input('run:container', r.container, 'my_container', (v) => update((d) => { d.runner.container = v.trim() }), { class: 'mono', spellcheck: 'false' })),
+    h(
+      'div',
+      { class: 'wide imagepick' },
+      pick,
+      button(t('h.run.imagesRefresh'), () => void loadContainers(), 'btn small ghost', { disabled: !!c?.loading, title: t(c?.from === 'helper' ? 'h.run.imagesHelperTip' : 'h.run.imagesRefreshTip') }),
+      c?.error ? h('span', { class: 'muted small' }, t('h.run.imagesError', { error: c.error })) : c?.from === 'helper' && !list.length ? h('span', { class: 'muted small' }, t('h.run.containersHelperNone')) : null
+    ),
+    chosen && !chosen.sees && !r.workdir.trim() ? h('p', { class: 'note wide' }, t('h.run.execBlind')) : null,
+    h('label', { class: 'wide' }, h('span', null, t('h.run.workdir')), input('run:workdir', r.workdir, t('h.run.workdirPh'), (v) => update((d) => { d.runner.workdir = v.trim() }), { class: 'mono', spellcheck: 'false' })),
+    h('label', { class: 'check wide' }, box, h('span', null, t('h.run.asUser'))),
+    h('p', { class: 'muted small wide' }, t('h.run.execHelp'))
+  )
+}
+
 /** Where runs happen, kept in the note (rnote.py reads it too, so an agent's runs go there as well). */
 function envBlock(): HTMLElement {
   const r = hub.runner
@@ -1698,6 +1756,8 @@ function envBlock(): HTMLElement {
       ta,
       h('div', { class: 'row' }, h('span', { class: 'muted small' }, t('h.run.scriptHelp')), h('span', { class: 'spacer' }), button(t('h.run.scriptReset'), () => update((d) => { d.runner.script = dockerScriptTemplate(getLang()) }, true), 'btn small ghost', { disabled: !editable() }))
     )
+  } else if (r.docker && r.use === 'exec') {
+    script = execBlock()
   } else if (r.docker && r.use === 'file') {
     script = h(
       'div',
@@ -1708,7 +1768,7 @@ function envBlock(): HTMLElement {
   } else if (r.docker) {
     script = h('details', { class: 'scriptview' }, h('summary', { class: 'muted small' }, t('h.run.scriptShow')), h('pre', { class: 'jobtail' }, DOCKER_SCRIPT))
   }
-  const uses: [ScriptUse, MessageKey][] = [['default', 'h.run.useDefault'], ['text', 'h.run.useText'], ['file', 'h.run.useFile']]
+  const uses: [ScriptUse, MessageKey][] = [['default', 'h.run.useDefault'], ['text', 'h.run.useText'], ['file', 'h.run.useFile'], ['exec', 'h.run.useExec']]
   return h(
     'div',
     { class: 'runenv' },
@@ -1722,19 +1782,21 @@ function envBlock(): HTMLElement {
         button(t('h.run.envHost'), () => setDocker(false), r.docker ? '' : 'on', { role: 'radio', 'aria-checked': r.docker ? 'false' : 'true', disabled: !editable() }),
         button(t('h.run.envDocker'), () => setDocker(true), r.docker ? 'on' : '', { role: 'radio', 'aria-checked': r.docker ? 'true' : 'false', disabled: !editable() })
       ),
-      h('span', { class: 'muted small' }, t(r.docker ? 'h.run.envDockerDesc' : 'h.run.envHostDesc'))
+      h('span', { class: 'muted small' }, t(r.docker ? (r.use === 'exec' ? 'h.run.envExecDesc' : 'h.run.envDockerDesc') : 'h.run.envHostDesc'))
     ),
     r.docker
       ? h(
           'div',
           { class: 'runform docker' },
-          h(
-            'label',
-            { class: 'wide' },
-            h('span', null, t(r.use === 'file' ? 'h.run.imageOptional' : 'h.run.image')),
-            input('run:image', r.image, 'pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime', (v) => update((d) => { d.runner.image = v.trim() }), { class: 'mono', spellcheck: 'false' })
-          ),
-          h('div', { class: 'wide' }, imagePicker()),
+          r.use === 'exec'
+            ? null
+            : h(
+                'label',
+                { class: 'wide' },
+                h('span', null, t(r.use === 'file' ? 'h.run.imageOptional' : 'h.run.image')),
+                input('run:image', r.image, 'pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime', (v) => update((d) => { d.runner.image = v.trim() }), { class: 'mono', spellcheck: 'false' })
+              ),
+          r.use === 'exec' ? null : h('div', { class: 'wide' }, imagePicker()),
           h(
             'div',
             { class: 'row wide' },
@@ -1748,7 +1810,7 @@ function envBlock(): HTMLElement {
         )
       : null,
     script,
-    r.docker && problem ? h('p', { class: 'note error' }, t(problem === 'image' ? 'h.run.badImage' : problem === 'file' ? 'h.run.needFile' : 'h.run.needImage')) : null
+    r.docker && problem ? h('p', { class: 'note error' }, t(problem === 'image' ? 'h.run.badImage' : problem === 'file' ? 'h.run.needFile' : problem === 'container' ? 'h.run.needContainer' : problem === 'workdir' ? 'h.run.badWorkdir' : 'h.run.needImage')) : null
   )
 }
 
@@ -2051,7 +2113,7 @@ function jobRow(j: Job): HTMLElement {
         took ? (live ? t('h.job.for', { d: took }) : t('h.job.took', { d: took })) : '',
         j.exitCode !== undefined && j.exitCode !== 0 && !live ? t('h.job.exit', { code: j.exitCode }) : '',
         j.gpu ? `GPU ${j.gpu}` : '',
-        j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) + (use === 'default' ? t('h.job.defaultScript') : use === 'text' && j.image !== '(script)' ? t('h.job.ownScript') : '') : use === 'host' && j.use ? t('h.job.host') : '',
+        use === 'exec' && j.container ? t('h.job.exec', { name: j.container }) : j.image ? t('h.job.docker', { image: j.image === '(script)' ? t('h.job.dockerScript') : j.image }) + (use === 'default' ? t('h.job.defaultScript') : use === 'text' && j.image !== '(script)' ? t('h.job.ownScript') : '') : use === 'host' && j.use ? t('h.job.host') : '',
         j.script ? t('h.job.script', { path: j.script }) : '',
         j.config ? t('h.job.config', { path: j.config }) : '',
         j.author ?? '',

@@ -632,6 +632,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, reason: hparamsError(e), ...(e instanceof store.HparamsError && e.code === 'changed' ? { changed: true } : {}) }
     }
   })
+  orca.panels.handle('docker.containers', async () => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true, containers: [] }
+    if (project.kind !== 'ok') return { ok: false, containers: [], error: notLocal(project) }
+    const r = await store.dockerContainers(project.root)
+    return { ok: !r.error, containers: r.containers, ...(r.error ? { error: r.error } : {}) }
+  })
   orca.panels.handle('docker.images', async () => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true, images: [] }
@@ -708,14 +715,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   // where it launches the agents the hub queued in each workspace's .rnote/project.rnote.
 
   /** This machine's docker images for the helper's stamp, asked at most once a minute. */
-  let imagesCache: { at: number; images: DockerImage[] | null } = { at: 0, images: null }
-  async function helperImages(): Promise<DockerImage[] | null> {
+  let imagesCache: { at: number; images: DockerImage[] | null; ps: string | null } = { at: 0, images: null, ps: null }
+  async function helperImages(): Promise<{ images: DockerImage[] | null; ps: string | null }> {
     if (Date.now() - imagesCache.at > 60000) {
-      const r = await store.dockerImages()
+      const [r, ps] = await Promise.all([store.dockerImages(), store.dockerPs()])
       // no docker here: nothing to stamp (an earlier stamp is kept)
-      imagesCache = { at: Date.now(), images: r.error ? null : r.images }
+      imagesCache = { at: Date.now(), images: r.error ? null : r.images, ps: ps.error ? null : ps.text }
     }
-    return imagesCache.images
+    return imagesCache
   }
 
   function helperSchedule(root: string, workspaceId: string): void {
@@ -726,7 +733,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       setTimeout(() => {
         helperDebounce.delete(root)
         Promise.all([codexModels(), helperImages()])
-          .then(([models, images]) =>
+          .then(([models, docker]) =>
             helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root), PLUGIN_VERSION, () => Date.now(), models, async (command, job) => {
               try {
                 const id = await store.startJob(root, command, job)
@@ -735,7 +742,7 @@ export default function activate(orca: OrcaWorkerApi): void {
               } catch (e) {
                 throw new Error(jobError(e))
               }
-            }, images)
+            }, docker.images, docker.ps)
           )
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))

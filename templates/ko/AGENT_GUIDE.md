@@ -72,8 +72,11 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
 - 연구노트와 다른 환경으로 돌려야 하면 `--docker-image 이미지`, `--docker-script 스크립트파일`, `--host`로 직접 정한다.
   이렇게 직접 정한 환경은 연구노트의 실행 환경으로 남아서, 사람이 다음에 버튼 하나로 같은 실행을 할 수 있다.
 - 대화에서 실행 환경(도커 이미지, 서버의 실행 스크립트)을 정했으면 실행하기 전이라도 연구노트에 남긴다:
-  `python .rnote/rnote.py runner --docker-image 이미지` / `--docker-script 스크립트파일` / `--host` (지금 설정 보기: `python .rnote/rnote.py runner`).
-- 사람이 말한 실행 스크립트를 그대로 쓸 수 없으면(프로젝트 폴더를 연결하지 않음, 늘 켜 두는 컨테이너에 들어감 등) 프로젝트 안에
+  `python .rnote/rnote.py runner --docker-image 이미지` / `--docker-script 스크립트파일` / `--docker-exec 컨테이너` / `--host` (지금 설정 보기: `python .rnote/rnote.py runner`).
+- 늘 켜 두는 기존 컨테이너에서 돌리려면 `--docker-exec 컨테이너`를 쓴다. 멈춰 있으면 켜고 그 안에서 `docker exec`로 실행하며,
+  중지는 컨테이너 안의 학습만 멈춘다(컨테이너는 그대로). 그 컨테이너가 프로젝트 폴더를 연결하고 있어야 한다
+  (컨테이너 안의 경로는 자동으로 찾고, 다르면 `--docker-workdir`). 기본은 사람의 사용자 권한으로, `--container-user`면 컨테이너의 사용자로 실행한다.
+- 사람이 말한 실행 스크립트를 그대로 쓸 수 없으면(프로젝트 폴더를 연결하지 않음 등) 프로젝트 안에
   맞게 고친 사본(예: `scripts/docker_run.sh`)을 만들어 `--docker-script`로 쓴다. 사본은 `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<경로>`, `-e RNOTE_JOB -e RNOTE_ROOT=<경로>`를 넘기고 `-it` 없이 명령(`"$@"` 또는 `$RNOTE_COMMAND`)을 실행한다.
   말한 것과 다르게 실행했다면 무엇을 어떻게 바꿨는지 대화창에 분명히 적는다.

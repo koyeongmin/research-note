@@ -216,3 +216,58 @@ test('rnote.py runner: an environment settled in the conversation goes into the 
   await rnote(root, ['runner', '--host'])
   assert.equal((await store.readHub(root))!.runner.docker, false)
 })
+
+test('existing container: listed with whether it sees the project, validated, stamped without mount paths', async () => {
+  const { parseDockerContainers, normRunner, runnerProblem, runnerStart } = await import('./runner')
+  const { cleanJobStart } = await import('./hub')
+  const ps = [
+    'team_env\tlab/train:v2\texited\tExited (0) 3 weeks ago\t/dev,/srv/shared,code_data',
+    'other\tlab/train:v2\trunning\tUp 2 hours\t/srv/elsewhere',
+    'bad name!\tx\trunning\tUp\t/srv/shared'
+  ].join('\n')
+  const list = parseDockerContainers(ps, '/srv/shared/lab/proj')
+  assert.deepEqual(list.map((c) => [c.name, c.running, c.sees]), [['team_env', false, true], ['other', true, false]])
+  assert.ok(!JSON.stringify(list).includes('/srv'), 'mount paths are not kept')
+
+  const r = normRunner({ docker: true, use: 'exec', container: ' team_env ', workdir: '' })
+  assert.deepEqual([r.use, r.container, r.asUser], ['exec', 'team_env', true])
+  assert.equal(runnerProblem(r), '')
+  assert.equal(runnerProblem({ ...r, container: '' }), 'container')
+  assert.equal(runnerProblem({ ...r, workdir: 'rel/path' }), 'workdir')
+  assert.deepEqual(runnerStart({ ...r, asUser: false }), { image: '', script: '', scriptFile: '', container: 'team_env', workdir: '', asUser: false })
+  assert.deepEqual(cleanJobStart({ gpu: '0', docker: { container: 'team_env', workdir: '/w/p' } })?.docker, { image: '', script: '', scriptFile: '', container: 'team_env', workdir: '/w/p', asUser: true })
+  assert.equal(cleanJobStart({ docker: { container: 'x; rm -rf /' } }), null)
+  assert.equal(cleanJobStart({ docker: { container: 'ok', workdir: 'relative' } }), null)
+
+  resetHelperState()
+  const root = await project()
+  const hub = emptyHub('t0')
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  const real = await fs.realpath(root)
+  await helperPass(root, async () => {}, PLUGIN_VERSION, () => Date.now(), [], undefined, null, `team_env\timg\trunning\tUp\t${real}\nother\timg\texited\tExited\t/nowhere`)
+  const stamped = (await store.readHub(root))!.helper!.dockerContainers!
+  assert.deepEqual(stamped.map((c) => [c.name, c.sees]), [['team_env', true], ['other', false]])
+  assert.ok(!(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8')).includes(real), 'the project path is not written')
+})
+
+test('rnote.py: an existing container is checked before anything starts, and remembered as the note’s', async () => {
+  const root = await project()
+  const bin = await fs.mkdtemp(join(tmpdir(), 'rnote-fakedocker-'))
+  await fs.writeFile(join(bin, 'docker'), '#!/bin/sh\necho "Error: No such object: $5" >&2\nexit 1\n', { mode: 0o755 })
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RNOTE_LANG: 'en', LANG: 'C' }
+  const run = (args: string[]) =>
+    new Promise<{ out: string; code: number }>((resolve) => {
+      execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env }, (err, stdout, stderr) => resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 }))
+    })
+  const missing = await run(['run', '--docker-exec', 'team_env', '--', 'true'])
+  assert.equal(missing.code, 1)
+  assert.ok(missing.out.includes('No such container: team_env'), missing.out)
+  assert.equal((await fs.readdir(join(root, '.rnote/jobs')).catch(() => [])).filter((f) => f.endsWith('.json')).length, 0, 'no job recorded')
+  assert.equal((await run(['runner', '--docker-exec', 'bad name'])).code, 1)
+  const set = await run(['runner', '--docker-exec', 'team_env', '--docker-workdir', '/w/proj', '--container-user'])
+  assert.equal(set.code, 0, set.out)
+  assert.ok(set.out.includes('team_env') && set.out.includes('/w/proj'), set.out)
+  const r = (await store.readHub(root))!.runner
+  assert.deepEqual([r.docker, r.use, r.container, r.workdir, r.asUser], [true, 'exec', 'team_env', '/w/proj', false])
+})

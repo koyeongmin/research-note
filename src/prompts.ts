@@ -4,8 +4,9 @@
 // versions say the same thing; the UI language picks one (and the language the agent writes in).
 //
 // The design conversation follows the stage's skill (built-in: data-flow design). Its first turn
-// launches an agent with the whole context; later turns are typed into that agent's terminal as a
-// one-line follow-up while it still runs, so the agent keeps the conversation in its own memory.
+// launches an agent with the whole context; after each answer the agent waits for the next message
+// itself (.rnote/agent/chat_wait.py, see chat-wait.ts), so it stays in one terminal and keeps the
+// conversation in its own memory: later turns send nothing but the message, through the file.
 import { designSkill, encodeHub, flowStages, HUB_FILE, DESIGN_FIELDS, type Hub } from './hub'
 import type { Lang } from './i18n'
 import type { Skill } from './skills'
@@ -27,7 +28,6 @@ export type Task =
 const PATH = `.rnote/${HUB_FILE}`
 const SNAPSHOT_MAX = 12000
 const SKILL_IN_PROMPT_MAX = 12000
-const FOLLOW_UP_MAX = 2000
 /** agent.launch refuses a prompt longer than 4096 characters; longer ones go through a file. */
 export const LAUNCH_PROMPT_MAX = 4000
 
@@ -43,7 +43,7 @@ export function promptPointer(path: string, prompt: string): string {
  * separately); when too long, the oldest messages go first, then the text is cut.
  */
 function snapshot(hub: Hub, lang: Lang): string {
-  const lean: Hub = { ...hub, requests: [], helper: null, skills: {} }
+  const lean: Hub = { ...hub, requests: [], helper: null, skills: {}, listener: null }
   let text = encodeHub(lean)
   let chat = hub.design.chat
   while (text.length > SNAPSHOT_MAX && chat.length > 4) {
@@ -96,33 +96,48 @@ function baseRules(lang: Lang): string {
   return lang === 'ko'
     ? [
         `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
-        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills는 건드리지 마세요.',
+        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener는 건드리지 마세요.',
         '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 한국어로, 짧고 구체적으로 써 주세요.',
         '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 "확인 필요"라고 적어 주세요.'
       ].join('\n')
     : [
         `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
-        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper and skills alone.',
+        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills and listener alone.',
         "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
         '- Never invent facts (paper titles, numbers); if unsure, write "needs checking".'
       ].join('\n')
 }
 
-function chatTurn(agent: AgentId, lang: Lang): string {
+/** The command the conversation's agent waits with; `after` is the message the launch answers. */
+export function waitCommand(hub: Hub, agent: AgentId, lang: Lang): string {
+  const after = lastMineId(hub)
+  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${after ? ` --after ${after}` : ''}`
+}
+
+function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
+  const wait = waitCommand(hub, agent, lang)
   return lang === 'ko'
     ? [
         '매 턴 할 일:',
         `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>"}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
         '2. 대화로 정해지거나 바뀐 내용을 design.flow에 반영해요. 논의 중인 단계는 status를 "discussing"으로, 확정된 단계는 "decided"로 해요.',
         '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남겨요. status는 사람이 정하니 바꾸지 마세요.',
-        '그다음 사람의 다음 메시지를 기다려요. 다음 메시지는 이 터미널로 "[연구노트 대화]"로 시작해 들어와요.'
+        `4. 파일에 답을 쓴 다음, 이 명령으로 사람의 다음 메시지를 기다려요: ${wait}`,
+        '   - 명령 실행 제한 시간을 600000ms(10분)로 해 주세요. 새 메시지가 오면 그 내용과 다음에 실행할 명령이 출력돼요.',
+        '   - 출력에 나온 메시지에 1~3번대로 답하고, 출력에 나온 명령으로 다시 기다리기를 반복해요. 새 메시지가 없다고 나오면 같은 명령을 다시 실행해요.',
+        '   - "STOP"이 나오면 더 기다리지 말고 끝내요. 기다리는 동안 다른 작업은 하지 마세요.',
+        '   - python3이 없으면 python으로 실행해요. 파일이 없거나 명령이 실패하면 그 사실을 터미널에 알리고 끝내요.'
       ].join('\n')
     : [
         'Each turn:',
         `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>"}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
         '2. Reflect what the conversation decided or changed in design.flow. Set a step being discussed to "discussing" and a settled one to "decided".',
         '3. When a new direction or alternative comes up, add it to design.ideas as a card. Leave status alone; people decide it.',
-        'Then wait for the next message. It arrives in this terminal, starting with "[Research Note chat]".'
+        `4. Once your answer is in the file, wait for the person's next message with this command: ${wait}`,
+        '   - Give the command a 600000 ms (10 minute) timeout. When a message comes, it prints the message and the command to run next.',
+        '   - Answer the printed message as in 1–3, then wait again with the printed command, and so on. If it says there is no new message yet, run the same command again.',
+        '   - On "STOP", stop waiting and finish. Do nothing else while waiting.',
+        '   - Use python if python3 is missing. If the file is missing or the command fails, say so in the terminal and finish.'
       ].join('\n')
 }
 
@@ -132,6 +147,12 @@ const TITLE_EN =
   'From the research note (working title, conversation, design summary, adopted ideas), write 3–5 title ideas for the research or paper and put them in the top-level key "titleCandidates" as an array of strings (replacing earlier ideas is fine). Keep them short and specific, in different styles (descriptive, question, method-first…). Leave "title" alone, the person picks; set filledBy["titleCandidates"] to your agent name.'
 const TITLE_TAIL_KO = '\n첫 턴에는, "title"이 비어 있으니 최상위 키 "titleCandidates"에 제목 후보 3개도 문자열 배열로 넣어 주세요("title"은 사람이 고르니 바꾸지 마세요).'
 const TITLE_TAIL_EN = '\nOn this first turn, since "title" is empty, also put 3 title ideas in the top-level key "titleCandidates" as an array of strings (leave "title" itself to the person).'
+
+/** The id of the newest message the person wrote in the conversation. */
+export function lastMineId(hub: Hub): string {
+  for (let i = hub.design.chat.length - 1; i >= 0; i--) if (hub.design.chat[i].role === 'me') return hub.design.chat[i].id
+  return ''
+}
 
 /** The newest message the person wrote in the conversation. */
 export function lastMine(hub: Hub): string {
@@ -156,7 +177,7 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         skillBlock(skill, 'ko'),
         '',
-        chatTurn(agent, 'ko'),
+        chatTurn(hub, agent, 'ko'),
         flowFormat(agent, 'ko'),
         stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
         '',
@@ -196,7 +217,7 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         '',
         skillBlock(skill, 'en'),
         '',
-        chatTurn(agent, 'en'),
+        chatTurn(hub, agent, 'en'),
         flowFormat(agent, 'en'),
         stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
         '',
@@ -235,29 +256,4 @@ export function buildPrompt(task: Task, hub: Hub, agent: AgentId, lang: Lang): s
   const head = lang === 'ko' ? '[연구노트 요청]' : '[Research Note request]'
   const now = lang === 'ko' ? '지금 화면의 내용 (파일보다 최신일 수 있어요. 이 내용을 기준으로 파일에 반영해 주세요):' : 'What the screen shows now (may be newer than the file; write your changes on top of this):'
   return [head, body, '', baseRules(lang), '', now, snapshot(hub, lang)].join('\n')
-}
-
-/**
- * Characters a shell gives meaning to, swapped for look-alikes. A follow-up is typed into the
- * conversation's terminal; should the agent have quit there, the line reaches a shell and must do
- * nothing but fail as an unknown command.
- */
-const SHELL_SAFE: Record<string, string> = {
-  '`': '’', "'": '’', '"': '”', $: '＄', ';': '；', '|': '｜', '&': '＆', '>': '＞', '<': '＜', '(': '（', ')': '）', '\\': '＼', '{': '｛', '}': '｝'
-}
-export function shellSafe(text: string): string {
-  return text.replace(/\s*[\r\n]+\s*/g, ' / ').replace(/[`'"$;|&<>(){}\\]/g, (c) => SHELL_SAFE[c] ?? ' ')
-}
-
-/**
- * A later turn, typed into the running agent's terminal: one shell-safe line (a newline would
- * send it early), carrying the message itself since the file may not be saved yet.
- */
-export function buildFollowUp(hub: Hub, agent: AgentId, lang: Lang): string {
-  let msg = lastMine(hub).trim()
-  if (msg.length > FOLLOW_UP_MAX) msg = `${msg.slice(0, FOLLOW_UP_MAX)}…`
-  const line = lang === 'ko'
-    ? `[연구노트 대화] 사람의 새 메시지: «${msg}» — 지난번처럼 답을 ${PATH} 의 design.chat 끝에 role ${agent} 로 추가하고, design.flow 정리와 아이디어도 갱신해 주세요. 원문은 design.chat 에 있어요.`
-    : `[Research Note chat] The person's new message: «${msg}» — as before, append your answer to design.chat in ${PATH} with role ${agent}, and update design.flow and the ideas. The exact text is in design.chat.`
-  return shellSafe(line)
 }

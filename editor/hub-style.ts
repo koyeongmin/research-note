@@ -205,7 +205,11 @@ textarea:disabled, input:disabled { opacity: .7; }
 .starters { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
 .chip.starter { height: auto; padding: 5px 11px; font-size: 12px; color: var(--fg); background: var(--bg); }
 .chip.starter:hover:not(:disabled) { border-color: var(--ai); color: var(--ai); }
-.composer { display: flex; gap: 8px; align-items: flex-end; border-top: 1px solid var(--border); padding-top: 10px; margin-top: auto; }
+.composer { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; border-top: 1px solid var(--border); padding-top: 10px; margin-top: auto; }
+.composer textarea { flex: 1 1 0; min-width: 0; width: auto; }
+.liveline { flex-basis: 100%; display: flex; align-items: center; gap: 6px; }
+.livedot { width: 7px; height: 7px; border-radius: 50%; background: #2f9e44; }
+.thinking .row { display: flex; gap: 6px; margin-top: 6px; }
 .composer textarea { min-height: 3.2em; max-height: 200px; overflow-y: auto; }
 .sec.mini .sechead { margin-bottom: 6px; align-items: center; }
 .ministeps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }

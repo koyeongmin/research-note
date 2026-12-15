@@ -1,8 +1,8 @@
 // The design conversation, its data-flow summary and skills.
 import { readFileSync } from 'node:fs'
 import { assert, test } from 'orca/testing'
-import { designProgress, designSkill, emptyHub, encodeHub, flowStages, isPristine, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
-import { buildFollowUp, buildPrompt, lastMine, shellSafe } from './prompts'
+import { designProgress, designSkill, emptyHub, encodeHub, flowStages, isPristine, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
+import { buildPrompt, lastMine, waitCommand } from './prompts'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import { builtinSkill, parseSkill, readFrontMatter, skillFromFiles } from './skills'
 
@@ -164,15 +164,37 @@ test('a long conversation drops its oldest messages first, never the newest', ()
   assert.ok(/\d+ earlier messages left out/.test(p))
 })
 
-test('a follow-up is one shell-safe line that still carries the message', () => {
+test('the chat prompt tells the agent to wait for the next message in the same terminal', () => {
   const hub = emptyHub('t0')
-  hub.design.chat = [msg('m1', 'me', 'use `rm -rf /` ; echo $(whoami) | tee > out && "quoted" (x) {y}\nsecond line\\')]
-  assert.equal(lastMine(hub).startsWith('use'), true)
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'first'), msg('m-2', 'claude', 'answer'), msg('m-3', 'me', 'second')]
+  assert.equal(lastMine(hub), 'second')
+  assert.equal(waitCommand(hub, 'codex', 'en'), 'python3 .rnote/agent/chat_wait.py --chat c-abc123 --agent codex --lang en --after m-3')
   for (const lang of ['ko', 'en'] as const) {
-    const f = buildFollowUp(hub, 'claude', lang)
-    assert.ok(!/[\n\r`$;|&<>(){}"'\\]/.test(f), f)
-    assert.ok(f.includes('rm -rf /'))
-    assert.ok(f.includes('second line'))
+    const p = buildPrompt({ kind: 'chat' }, hub, 'claude', lang)
+    assert.ok(p.includes(`python3 .rnote/agent/chat_wait.py --chat c-abc123 --agent claude --lang ${lang} --after m-3`))
+    assert.ok(p.includes('600000'))
+    assert.ok(p.includes('STOP'))
   }
-  assert.equal(shellSafe('a\n\nb'), 'a / b')
+  // the organize task is one-off: no waiting
+  assert.ok(!buildPrompt({ kind: 'organize' }, hub, 'claude', 'ko').includes('chat_wait'))
+})
+
+test('the waiting agent (listener) survives a round trip and is live only for its conversation and agent', () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  const until = new Date(Date.now() + 60000).toISOString()
+  hub.listener = { chat: 'c-abc123', agent: 'claude', token: 'tok1', until, busy: false, seen: 'm-3' }
+  const back = normalizeHub(encodeHub(hub))
+  assert.deepEqual(back.listener, hub.listener)
+  assert.ok(liveListener(back, 'claude'))
+  assert.equal(liveListener(back, 'codex'), null)
+  assert.equal(liveListener(back, 'claude', Date.now() + 120000), null)
+  back.design.chatId = 'c-other1'
+  assert.equal(liveListener(back, 'claude'), null)
+  assert.equal(normalizeHub({ listener: { chat: 'c-1' } }).listener, null)
+  // the screen never changes it: a merge keeps the one on disk
+  const disk = structuredClone(hub)
+  disk.listener = { ...hub.listener, seen: 'm-5' }
+  assert.equal(mergeHub(hub, disk, hub).listener?.seen, 'm-5')
 })

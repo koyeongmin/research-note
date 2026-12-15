@@ -100,13 +100,29 @@ export type AgentRequest = {
   /** Model and reasoning effort to run with; absent means the CLI's own setting. */
   model?: string
   effort?: string
-  /** A turn of the design conversation: the helper sends `followUp` to the conversation's agent
-   *  if it still runs, else launches one with `prompt` (the whole context). */
+  /** The first turn of a design conversation (later turns reach its agent through the file). */
   kind?: 'chat'
   chat?: string
-  followUp?: string
-  /** The terminal the conversation's agent runs in, written by the helper once it sent. */
+  /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
+}
+
+/**
+ * The design conversation's agent waiting for the next message in its own terminal (written by
+ * .rnote/agent/chat_wait.py, which the agent runs between turns). While it is fresh, a new message
+ * only has to reach the file: no new agent, no context sent again.
+ */
+export type Listener = {
+  chat: string
+  agent: string
+  /** Which waiting agent owns the conversation; a newer one takes over and the old one stops. */
+  token: string
+  /** Waiting (or answering) until this time; after it the hub starts a new agent. */
+  until: string
+  /** Answering a message it just took (rather than waiting). */
+  busy: boolean
+  /** The last of the person's messages it took. */
+  seen: string
 }
 export type HelperInfo = {
   protocol: number
@@ -132,6 +148,8 @@ export type Hub = {
   helper: HelperInfo | null
   /** A person's own skill per stage; a stage without one uses the built-in skill. */
   skills: Partial<Record<SkillStage, Skill>>
+  /** The conversation's agent waiting for the next message; only chat_wait.py writes it. */
+  listener: Listener | null
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -169,7 +187,6 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
   if (o.kind === 'chat') {
     r.kind = 'chat'
     if (str(o.chat)) r.chat = str(o.chat)
-    if (str(o.followUp)) r.followUp = str(o.followUp)
   }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
@@ -213,6 +230,20 @@ function normHelper(v: unknown): HelperInfo | null {
   return info
 }
 
+function normListener(v: unknown): Listener | null {
+  const o = obj(v)
+  const l: Listener = { chat: str(o.chat), agent: str(o.agent), token: str(o.token), until: str(o.until), busy: o.busy === true, seen: str(o.seen) }
+  return l.chat && l.agent && l.token && l.until ? l : null
+}
+
+/** The agent waiting in this conversation, if it is still there. */
+export function liveListener(hub: Hub, agent: string, now = Date.now()): Listener | null {
+  const l = hub.listener
+  if (!l || l.chat !== hub.design.chatId || l.agent !== agent) return null
+  const until = Date.parse(l.until)
+  return Number.isFinite(until) && until > now ? l : null
+}
+
 function uniqueIds<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>()
   return items.map((it, i) => {
@@ -235,6 +266,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     requests: [],
     helper: null,
     skills: {},
+    listener: null,
     extra: {}
   }
 }
@@ -266,7 +298,8 @@ export function normalizeHub(input: unknown): Hub {
   hub.requests = uniqueIds((Array.isArray(o.requests) ? o.requests : []).map(normRequest).filter((x): x is AgentRequest => !!x))
   hub.helper = normHelper(o.helper)
   hub.skills = normSkills(o.skills)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills'].includes(k)) hub.extra[k] = v
+  hub.listener = normListener(o.listener)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -284,6 +317,7 @@ export function encodeHub(hub: Hub): string {
   const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
   if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
   if (hub.requests.length) tail.requests = hub.requests
+  if (hub.listener) tail.listener = hub.listener
   if (hub.helper) {
     const { codexModels, ...helper } = hub.helper
     tail.helper = codexModels?.length ? { ...helper, codexModels: encodeModelList(codexModels) } : helper
@@ -395,6 +429,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     requests: mergeList(base.requests, outside.requests, mine.requests),
     helper: pick(base.helper, outside.helper, mine.helper),
     skills: pickObj(base.skills, outside.skills, mine.skills) as Hub['skills'],
+    listener: pick(base.listener, outside.listener, mine.listener),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

@@ -14,6 +14,7 @@ import {
   flowStages,
   IDEA_STATUSES,
   isPristine,
+  liveListener,
   mergeHub,
   newId,
   normalizeHub,
@@ -31,7 +32,7 @@ import { readZipTexts, ZIP_MAX_BYTES } from './zip'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
-import { AGENT_NAME, AGENTS, buildFollowUp, buildPrompt, type AgentId, type Task } from '../src/prompts'
+import { AGENT_NAME, AGENTS, buildPrompt, type AgentId, type Task } from '../src/prompts'
 import { h, truncate, type Child } from './dom'
 import { hubCss } from './hub-style'
 
@@ -67,10 +68,11 @@ const ui = {
   /** The design stage's view: the conversation, or the summary it builds (the dashboard). */
   sub: 'chat' as Sub,
   chatDraft: '',
-  /** The terminal each conversation's agent runs in, as far as this screen knows. */
-  chatTerminals: new Map<string, string>(),
-  /** A conversation turn was sent and its answer hasn't arrived. */
-  thinking: null as null | { agent: AgentId; at: number },
+  /** Agents this screen started for a conversation, until they wait in the file (listener). */
+  launched: new Map<string, { agent: AgentId; at: number }>(),
+  /** A conversation turn was sent and its answer hasn't arrived; `relay`: the waiting agent takes
+   *  it from the file (rather than a new agent starting). */
+  thinking: null as null | { agent: AgentId; at: number; relay?: boolean },
   skillOpen: false,
   dragOver: false,
   /** Past the start screen. Decided once when the file first loads (empty file: start screen), then
@@ -176,7 +178,6 @@ function applyDoc(doc: Doc, outside: boolean): void {
       ui.started = !isPristine(hub)
     }
     const told = outside && noticeHelperOutcomes(before, hub)
-    rememberTerminals()
     // a new answer in the conversation ends the wait (the chat itself shows it)
     const answers = (x: Hub) => x.design.chat.filter((m) => m.role !== 'me').length
     const answered = outside && answers(hub) > answers(before)
@@ -191,20 +192,27 @@ function applyDoc(doc: Doc, outside: boolean): void {
 
 const STALE_AFTER_MS = 45000
 
-/** Terminals the server helper reported for this conversation's turns. */
-function rememberTerminals(): void {
-  for (const r of hub.requests) if (r.kind === 'chat' && r.chat && r.terminalId) ui.chatTerminals.set(r.chat, r.terminalId)
+/** An agent was started for this conversation recently and may not be waiting in the file yet. */
+const STARTING_MS = 5 * 60 * 1000
+function agentStarting(chat: string, agent: AgentId, now = Date.now()): boolean {
+  const mine = ui.launched.get(chat)
+  if (mine && mine.agent === agent && now - mine.at < STARTING_MS) return true
+  return hub.requests.some((r) => {
+    if (r.kind !== 'chat' || r.chat !== chat || r.agent !== agent) return false
+    if (r.status === 'pending') return now - Date.parse(r.createdAt) < STARTING_MS
+    return r.status === 'sent' && now - Date.parse(r.handledAt) < STARTING_MS
+  })
 }
 
 /** Queues a request for the server helper; it runs once the file is saved. */
-function queueRequest(agent: AgentId, prompt: string, choice: ModelChoice, chat?: { chat: string; followUp: string }): void {
+function queueRequest(agent: AgentId, prompt: string, choice: ModelChoice, chat?: string): void {
   const id = newId('q')
   update((d) => {
     d.requests.push({
       id, agent, prompt, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '',
       ...(choice.model ? { model: choice.model } : {}),
       ...(choice.effort ? { effort: choice.effort } : {}),
-      ...(chat ? { kind: 'chat' as const, chat: chat.chat, followUp: chat.followUp } : {})
+      ...(chat ? { kind: 'chat' as const, chat } : {})
     })
   })
   ui.queued.set(id, { agent, prompt })
@@ -253,28 +261,35 @@ async function ask(task: Task): Promise<void> {
   render()
 }
 
-/** Sends the conversation's newest message to the agent (starting one when none runs). */
-async function chatTurn(): Promise<void> {
+/**
+ * Gets the conversation's newest message to an agent. One agent serves the whole conversation: once
+ * started, it waits for the next message itself (chat_wait.py) in the same terminal, so a later
+ * turn only has to reach the file. An agent starts (with the skill and the whole note) only when
+ * none is waiting or starting, when the person picks another agent, or when asked (`fresh`).
+ */
+async function chatTurn(fresh = false): Promise<void> {
   const agent = ui.agent
   const name = AGENT_NAME[agent]
   if (!hub.design.chatId) update((d) => { d.design.chatId = newId('c') })
   const chat = hub.design.chatId
   await session?.flush().catch(() => {})
-  const lang = getLang()
-  const prompt = buildPrompt({ kind: 'chat' }, hub, agent, lang)
-  const followUp = buildFollowUp(hub, agent, lang)
-  const choice = cleanChoice(agent, ui.models[agent])
-  const terminalId = ui.chatTerminals.get(chat)
   ui.fallback = null
   ui.notice = null
+  if (!fresh && (liveListener(hub, agent) || agentStarting(chat, agent))) {
+    ui.thinking = { agent, at: Date.now(), relay: true }
+    render()
+    return
+  }
+  const prompt = buildPrompt({ kind: 'chat' }, hub, agent, getLang())
+  const choice = cleanChoice(agent, ui.models[agent])
   ui.thinking = { agent, at: Date.now() }
   render()
   try {
-    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, followUp, model: choice.model, effort: choice.effort, ...(terminalId ? { terminalId } : {}) })
+    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, model: choice.model, effort: choice.effort })
     if (r.ok) {
-      if (r.terminalId) ui.chatTerminals.set(chat, r.terminalId)
+      ui.launched.set(chat, { agent, at: Date.now() })
     } else if (helperReady()) {
-      queueRequest(agent, prompt, choice, { chat, followUp })
+      queueRequest(agent, prompt, choice, chat)
     } else {
       ui.thinking = null
       ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
@@ -798,8 +813,13 @@ function chatLog(): HTMLElement {
             h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
             ' ',
             t('h.chat.thinking', { agent: AGENT_NAME[th.agent] }),
-            h('div', { class: 'muted small' }, Date.now() - th.at > THINKING_HINT_MS ? t('h.chat.noReply', { agent: AGENT_NAME[th.agent] }) : t('h.chat.thinkingHint', { agent: AGENT_NAME[th.agent] })),
-            button(t('h.chat.stop'), () => { ui.thinking = null; render() }, 'btn small ghost')
+            h('div', { class: 'muted small' }, Date.now() - th.at > THINKING_HINT_MS ? t(th.relay ? 'h.chat.noReplyRelay' : 'h.chat.noReply', { agent: AGENT_NAME[th.agent] }) : t(th.relay ? 'h.chat.relayHint' : 'h.chat.thinkingHint', { agent: AGENT_NAME[th.agent] })),
+            h(
+              'div',
+              { class: 'row' },
+              th.relay && Date.now() - th.at > THINKING_HINT_MS ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
+              button(t('h.chat.stop'), () => { ui.thinking = null; render() }, 'btn small ghost')
+            )
           )
         )
       : null
@@ -815,7 +835,14 @@ function composer(): HTMLElement {
       send()
     }
   })
-  return h('div', { class: 'composer' }, box, button(t('h.chat.send'), send, 'btn primary', { disabled: !editable() }))
+  const live = liveListener(hub, ui.agent)
+  return h(
+    'div',
+    { class: 'composer' },
+    live ? h('div', { class: 'liveline muted small' }, h('span', { class: 'livedot', 'aria-hidden': 'true' }), t('h.chat.live', { agent: AGENT_NAME[ui.agent] })) : null,
+    box,
+    button(t('h.chat.send'), send, 'btn primary', { disabled: !editable() })
+  )
 }
 
 /** The flow's steps as small status dots beside the conversation. */

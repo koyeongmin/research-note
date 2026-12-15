@@ -9,13 +9,11 @@
 // the person's own permission settings, where its work is visible.
 import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type Hub } from './hub'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
-import { AGENTS, shellSafe, type AgentId } from './prompts'
+import { AGENTS, type AgentId } from './prompts'
 import * as store from './store'
 
-/** A conversation turn: which conversation, and the one-line follow-up for its running agent. */
-export type HelperChat = { id: string; followUp: string }
-/** Starts (or, for a conversation turn, reaches) the agent; resolves to its terminal when known. */
-export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice, chat?: HelperChat) => Promise<string | void>
+/** Starts the agent; resolves to its terminal when known. */
+export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Promise<string | void>
 
 export const CHAT_ID_RE = /^c-[a-z0-9]{4,40}$/
 
@@ -66,9 +64,7 @@ export async function helperPass(
       continue
     }
     try {
-      // the follow-up is typed into a terminal: made shell-safe here too, whoever wrote the file
-      const chat = r.kind === 'chat' && r.chat && CHAT_ID_RE.test(r.chat) ? { id: r.chat, followUp: shellSafe(r.followUp ?? '') } : undefined
-      const terminalId = await launch(r.agent as AgentId, r.prompt, cleanChoice(r.agent as AgentId, r), chat)
+      const terminalId = await launch(r.agent as AgentId, r.prompt, cleanChoice(r.agent as AgentId, r))
       outcomes.set(r.id, { status: 'sent', error: '', ...(typeof terminalId === 'string' && terminalId ? { terminalId } : {}) })
     } catch (e) {
       outcomes.set(r.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) })
@@ -84,7 +80,6 @@ export async function helperPass(
       r.error = o.error
       r.handledAt = at
       r.prompt = ''
-      delete r.followUp
       if (o.terminalId) r.terminalId = o.terminalId
     }
     trimHandled(h)

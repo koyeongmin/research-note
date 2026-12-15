@@ -19,12 +19,12 @@ declare module 'orca' {
     /** Starts Claude Code or Codex in the focused workspace with this prompt (it edits the hub file). */
     'agent.ask': { input: { agent: AgentId; prompt: string; model?: string; effort?: string }; output: { ok: boolean; reason?: string; detail?: string } }
     /**
-     * A turn of the design conversation: `followUp` goes to the conversation's running agent
-     * (`terminalId`: one the hub knows of, e.g. the server helper's), else an agent starts with `prompt`.
+     * Starts the design conversation's agent with the whole context (`prompt`). It then waits for
+     * the next messages itself, in the same terminal (see chat-wait.ts).
      */
     'chat.send': {
-      input: { agent: AgentId; chat: string; prompt: string; followUp: string; terminalId?: string; model?: string; effort?: string }
-      output: { ok: boolean; mode?: 'followUp' | 'launched'; terminalId?: string; reason?: string; detail?: string }
+      input: { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string }
+      output: { ok: boolean; terminalId?: string; reason?: string; detail?: string }
     }
     /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */
     'agent.models': { output: { codex: ModelOption[] } }

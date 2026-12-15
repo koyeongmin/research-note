@@ -1,5 +1,6 @@
 // Reads and writes <project>/.rnote/ on disk. Pure Node: no Orca calls, so tests run it on a
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
+import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
@@ -141,18 +142,32 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   await fs.rename(tmp, file)
 }
 
-/** Where long agent prompts are handed over (agent.launch takes at most 4096 characters). */
-export const PROMPTS_DIR = 'prompts'
+/**
+ * .rnote/agent/: what launched agents read, written before each launch. Long prompts (agent.launch
+ * takes at most 4096 characters) and chat_wait.py, with which the design conversation's agent waits
+ * for the next message. The folder ignores itself in git; prompts older than a day are removed.
+ */
+export const AGENT_DIR = 'agent'
 const PROMPT_KEEP_MS = 24 * 60 * 60 * 1000
 
-/**
- * Writes a prompt too long for agent.launch to .rnote/prompts/ and returns its path relative to the
- * project. The folder ignores itself in git; files older than a day are removed on the way.
- */
-export async function writePromptFile(root: string, prompt: string, now = Date.now()): Promise<string> {
-  const dir = join(paths(root).base, PROMPTS_DIR)
+export async function prepareAgentDir(root: string): Promise<string> {
+  const dir = join(paths(root).base, AGENT_DIR)
   await fs.mkdir(dir, { recursive: true })
   if (!(await exists(join(dir, '.gitignore')))) await writeAtomic(join(dir, '.gitignore'), '*\n')
+  const script = join(dir, CHAT_WAIT_FILE)
+  let current: string | null = null
+  try {
+    current = await fs.readFile(script, 'utf8')
+  } catch {
+    current = null
+  }
+  if (current !== CHAT_WAIT_PY) await writeAtomic(script, CHAT_WAIT_PY)
+  return dir
+}
+
+/** Writes a prompt too long for agent.launch; returns its path relative to the project. */
+export async function writePromptFile(root: string, prompt: string, now = Date.now()): Promise<string> {
+  const dir = await prepareAgentDir(root)
   for (const name of await fs.readdir(dir)) {
     if (!/^p-\d+-[a-z0-9]+\.md$/.test(name)) continue
     const stamp = Number(name.split('-')[1])
@@ -160,7 +175,7 @@ export async function writePromptFile(root: string, prompt: string, now = Date.n
   }
   const name = `p-${now}-${Math.random().toString(36).slice(2, 8)}.md`
   await writeAtomic(join(dir, name), prompt)
-  return `${DIR}/${PROMPTS_DIR}/${name}`
+  return `${DIR}/${AGENT_DIR}/${name}`
 }
 
 /** Replaces (or appends) the marked rules block in CLAUDE.md / AGENTS.md. */

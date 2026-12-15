@@ -1,0 +1,95 @@
+// chat_wait.py, run for real with python3 against a project folder.
+import { execFile } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { emptyHub, encodeHub, liveListener, normalizeHub, type ChatMessage, type Hub } from './hub'
+import * as store from './store'
+
+const msg = (id: string, role: string, text: string, createdAt = new Date().toISOString()): ChatMessage => ({ id, role, text, createdAt })
+
+async function project(hub: Hub): Promise<string> {
+  const root = await fs.mkdtemp(join(tmpdir(), 'rnote-wait-'))
+  await fs.mkdir(join(root, '.rnote'))
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  await store.prepareAgentDir(root)
+  return root
+}
+
+function run(root: string, args: string[]): Promise<{ out: string; code: number }> {
+  return new Promise((resolve) => {
+    execFile('python3', ['.rnote/agent/chat_wait.py', ...args], { cwd: root, timeout: 20000 }, (err, stdout, stderr) => {
+      resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
+    })
+  })
+}
+
+const read = async (root: string) => normalizeHub(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
+const tokenOf = (out: string) => /--token ([0-9a-f]+)/.exec(out)?.[1] ?? ''
+
+test('chat_wait.py hands over new messages, waits, and stops when taken over or cleared', async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'first'), msg('m-2', 'claude', 'answer'), msg('m-3', 'me', 'sent while it answered')]
+  const root = await project(hub)
+  const base = ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.02']
+
+  // first wait after answering m-1: m-3 came in meanwhile and is handed over at once
+  let r = await run(root, [...base, '--after', 'm-1'])
+  assert.equal(r.code, 0, r.out)
+  assert.ok(r.out.includes('sent while it answered'), r.out)
+  assert.ok(!r.out.includes('first'), r.out)
+  const token = tokenOf(r.out)
+  assert.ok(token, r.out)
+  assert.ok(r.out.includes('--after m-3'), r.out)
+  let h = await read(root)
+  assert.equal(h.listener?.busy, true)
+  assert.equal(h.listener?.seen, 'm-3')
+  assert.ok(liveListener(h, 'claude'))
+
+  // nothing new: WAIT, and the listener stays live for the hub
+  r = await run(root, [...base, '--token', token, '--after', 'm-3'])
+  assert.ok(r.out.includes('No new message yet'), r.out)
+  h = await read(root)
+  assert.equal(h.listener?.busy, false)
+  assert.ok(liveListener(h, 'claude'))
+
+  // a message the screen saved over an older listener copy is still handed over once
+  h.design.chat.push(msg('m-4', 'claude', 'answer 2'), msg('m-5', 'me', 'next question'))
+  h.listener = { ...h.listener!, seen: 'm-1' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
+  r = await run(root, [...base, '--token', token, '--after', 'm-3'])
+  assert.ok(r.out.includes('next question'), r.out)
+  assert.ok(!r.out.includes('sent while it answered'), r.out)
+
+  // another agent took over: the old one is told to stop
+  r = await run(root, [...base, '--agent', 'codex', '--after', 'm-5'])
+  assert.ok(r.out.includes('No new message yet'), r.out)
+  r = await run(root, [...base, '--token', token])
+  assert.ok(r.out.includes('STOP'), r.out)
+
+  // the conversation was cleared: stop
+  h = await read(root)
+  h.design.chatId = 'c-new999'
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
+  r = await run(root, [...base, '--token', tokenOf(r.out) || token])
+  assert.ok(r.out.includes('STOP') && r.out.includes('cleared'), r.out)
+
+  // arguments end up in a printed command line: anything odd is refused
+  r = await run(root, ['--chat', 'c-abc; rm -rf ~', '--agent', 'claude'])
+  assert.notEqual(r.code, 0)
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+test('chat_wait.py ends by itself after an hour without messages', async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+  hub.design.chat = [msg('m-1', 'me', 'hello', old), msg('m-2', 'claude', 'hi', old)]
+  const root = await project(hub)
+  const r = await run(root, ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'ko', '--minutes', '0.02'])
+  assert.ok(r.out.includes('STOP'), r.out)
+  assert.equal((await read(root)).listener, null)
+  await fs.rm(root, { recursive: true, force: true })
+})

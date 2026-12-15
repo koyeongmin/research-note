@@ -1859,9 +1859,17 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
   return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
 }
 
+let projectAsked = false
+
 function experimentStage(): HTMLElement {
+  // the tab may open as the first one shown (restored), without the click that reads the project
+  if (!ui.project && !projectAsked) {
+    projectAsked = true
+    queueMicrotask(() => void loadProject())
+  }
   const p = ui.project
-  const recording = p?.kind === 'ok' ? p.initialized : p?.kind === 'remote' ? true : false
+  // records in the note mean the project records versions, whatever the focused workspace is
+  const recording = !!records() || (p?.kind === 'ok' ? p.initialized : p?.kind === 'remote')
   const notSetUp = p?.kind === 'ok' && !p.initialized
   const cur = picked()
   return withChat(versionBoard(recording), ...(cur === 'base' || !records() ? baseStage(notSetUp) : versionStage(cur, notSetUp)))

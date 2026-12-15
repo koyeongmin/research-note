@@ -139,7 +139,7 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/title.md` | Suggest titles with AI | runs an agent of its own |
 | `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
 | `tasks/references.md` | Find related work | runs an agent of its own |
-| `tasks/train.md` | Have the AI prepare and start training (Experiments tab) | sent in the chat |
+| `tasks/train.md` | Have the AI prepare training (Experiments tab) | sent in the chat |
 | `tasks/hparams.md` | Have the AI gather the hyperparameters (Experiments tab) | sent in the chat |
 
 ```markdown
@@ -262,7 +262,13 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   first, at `refs/rnote/backup/<time>`; branches and commits are untouched). Only one draft is open at a time.
 - A draft is the version you change: its title and idea, its data-flow graph, its hyperparameters, and the code, by
   hand or by asking the AI in the conversation. The AI changes only the open draft; when there is none, it asks before
-  opening one.
+  opening one. What the conversation settles goes into the draft's **Overview** (title, idea, summary, changed files):
+  the AI writes it there with `rnote.py update`, so you can read what you are about to start.
+- **The AI doesn't start training by default.** It prepares the run (`rnote.py prepare`): the command, title and GPUs
+  fill the start form under a "✦ Run prepared by …" notice, and you check them with the run environment and the
+  hyperparameters, then press **▶ Start training**. It starts a run itself only when you plainly ask it to in the
+  conversation. Its smoke tests run with `rnote.py run --trial`: no version, nothing locked, no training record (shown
+  as **Trial** under Runs).
 - **▶ Start training** on a draft **locks** it: the code is kept as it is in git (`refs/rnote/<version>`) and the
   version can no longer be changed. If its runs all fail or are stopped and none finished, it opens again as a draft;
   once a run finishes it shows as **Trained** until you mark the result (Success / Failed).
@@ -279,12 +285,12 @@ Start training with a button: **▶ Start training** under **Training settings**
   it (it runs as the open draft, else the newest version); it runs right away, without the AI. The command is filled in from the previous run. When the PC uses a
   project on a server, the server helper starts it (once the file is saved); without a helper, you get the command to
   run in a server terminal. If the command fails at once (a typo in a file name, say), its output is shown.
-- **✦ Have the AI prepare and start training**: the conversation's AI checks and fixes the training code against the
-  design, records a version, tries a very short run, then starts training. It does not wait for it to finish; it checks
-  that it started well and says so in the conversation. A skill's `tasks/train.md` changes this request.
-- **Runs the AI started are one button away too**: when the AI starts training from the conversation, its command and
-  GPUs fill the start form (which follows the newest run until you type in it), and an environment the AI gave outright
-  (`--docker-image`, `--docker-script`, `--host`) stays as the note's run environment. **Load settings** on a run fills
+- **✦ Have the AI prepare training**: the conversation's AI checks and fixes the training code against the design,
+  writes the draft's overview, tries a very short trial run, and prepares the training run in the start form. You start
+  it. A skill's `tasks/train.md` changes this request.
+- **What the AI prepared or started is one button away**: a prepared run fills the start form (otherwise the form follows
+  the newest run until you type in it), and an environment the AI gave outright (`--docker-image`, `--docker-script`,
+  `--docker-exec`, `--host`) stays as the note's run environment. **Load settings** on a run fills
   the form with its command, title, GPUs and environment; **↻ Run again, same settings** starts it right away
   after one confirmation.
 
@@ -344,8 +350,10 @@ waits are time-limited (Claude Code's background commands stop after two hours);
 training carries on after the agent or the terminal ends.
 
 ```bash
-python .rnote/rnote.py run --title "SE block, lr 3e-4" --author claude --gpu 0 \
-  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py prepare --title "SE block, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --config configs/train.yaml      # fills the start form; starts nothing
+python .rnote/rnote.py run --title "SE block, lr 3e-4" --gpu 0 -- python train.py --config configs/train.yaml
+python .rnote/rnote.py run --trial -- python train.py --set train.max_steps=5   # a trial: no version, nothing locked
 python .rnote/rnote.py jobs            # runs and their status
 python .rnote/rnote.py job <id>        # details and the last output
 python .rnote/rnote.py stop <id>       # asks it to exit, killed after 30 seconds

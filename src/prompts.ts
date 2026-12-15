@@ -166,13 +166,13 @@ function baseRules(lang: Lang): string {
   return lang === 'ko'
     ? [
         `연구노트 파일: ${PATH} (JSON, schema "rnote.project/1"). 이 파일을 직접 수정해서 결과를 남겨 주세요. 연구노트 화면이 바로 반영해요.`,
-        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener, jobs와 runner(연구자가 정한 실행 환경)는 건드리지 마세요. 실행 환경은 python .rnote/rnote.py runner (--docker-image / --docker-script / --docker-exec / --host)로, 하이퍼파라미터 config 파일은 python .rnote/rnote.py config <경로> 로 정해요.',
+        '- 유효한 JSON을 유지하고, 작업과 관계없는 내용이나 사람이 쓴 내용은 지우거나 바꾸지 마세요. requests, helper, skills, listener, jobs, runner(연구자가 정한 실행 환경)와 nextRun(준비한 실행)은 직접 건드리지 마세요. 실행 환경은 python .rnote/rnote.py runner (--docker-image / --docker-script / --docker-exec / --host)로, 다음 학습 실행은 python .rnote/rnote.py prepare로, 하이퍼파라미터 config 파일은 python .rnote/rnote.py config <경로> 로 정해요.',
         '- 필요하면 이 프로젝트의 코드와 문서를 읽고 맥락을 파악하세요. 한국어로, 짧고 구체적으로 써 주세요.',
         '- 확실하지 않은 사실(논문 제목, 수치 등)은 지어내지 말고 "확인 필요"라고 적어 주세요.'
       ].join('\n')
     : [
         `Research note file: ${PATH} (JSON, schema "rnote.project/1"). Record your result by editing this file directly; the Research Note screen picks it up right away.`,
-        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills, listener, jobs and runner (the run environment the researcher set) alone. Set the run environment with python .rnote/rnote.py runner (--docker-image / --docker-script / --docker-exec / --host) and the hyperparameter config file with python .rnote/rnote.py config <path>.',
+        '- Keep the JSON valid. Do not remove or rewrite anything a person wrote or anything outside your task. Leave requests, helper, skills, listener, jobs, runner (the run environment the researcher set) and nextRun (a prepared run) alone. Set the run environment with python .rnote/rnote.py runner (--docker-image / --docker-script / --docker-exec / --host), the next training run with python .rnote/rnote.py prepare, and the hyperparameter config file with python .rnote/rnote.py config <path>.',
         "- Read this project's code and docs for context when useful. Write in English, short and concrete.",
         '- Never invent facts (paper titles, numbers); if unsure, write "needs checking".'
       ].join('\n')
@@ -227,13 +227,13 @@ function tabsBlock(lang: Lang): string {
   return lang === 'ko'
     ? [
         '탭: 이 대화는 연구노트의 모든 탭이 함께 써요. 메시지 앞에 [실험 탭], [결과 분석 탭], [논문 작성 탭]이 붙어 있으면 연구자가 그 탭을 보며 보낸 것이고, 없으면 실험 설계 탭이에요. 앞의 설계 이야기도 그대로 이어서 답해요.',
-        '- 실험 탭: 버전과 학습 기록은 python .rnote/rnote.py list · show · jobs · job <id> · runs로 확인해요. 버전은 초안으로 열리고 학습을 시작하면 확정돼요. 새 버전은 연구자가 "새 버전 개발"로 열고, 에이전트는 열린 초안(python .rnote/rnote.py draft --show)의 코드를 고쳐요. 학습은 python .rnote/rnote.py run --title "..." -- <학습 명령>으로 시작하고(열린 초안으로 돌아요), 끝날 때까지 기다리지 않아요(대기 명령은 연구자의 메시지를 기다리는 데만 써요).',
+        '- 실험 탭: 버전과 학습 기록은 python .rnote/rnote.py list · show · jobs · job <id> · runs로 확인해요. 버전은 초안으로 열리고 학습을 시작하면 확정돼요. 새 버전은 연구자가 "새 버전 개발"로 열고, 에이전트는 열린 초안(python .rnote/rnote.py draft --show)의 코드를 고쳐요. 대화에서 이 초안으로 무엇을 해 볼지 정해지면 바로, 그리고 고칠 때마다 python .rnote/rnote.py update <초안> --title "..." --idea "..." --summary "..." --change "파일: 무엇"으로 초안의 개요를 적어요. 학습은 직접 시작하지 않아요: python .rnote/rnote.py prepare --title "..." -- <학습 명령>으로 준비하면 학습 시작 칸에 채워지고, 연구자가 설정을 확인한 뒤 ▶ 학습 시작을 눌러요. 연구자가 그 실행을 지금 시작하라고 분명히 말했을 때만 python .rnote/rnote.py run으로 시작하고, 짧은 시험은 run --trial로 해요(버전에 붙지 않고 확정하지 않아요). 실행이 끝날 때까지 기다리지 않아요(대기 명령은 연구자의 메시지를 기다리는 데만 써요).',
         '- 결과 분석 탭: 위 명령으로 지표를 모아 비교·해석하고 다음 실험을 제안해요. 설계를 바꾸기로 하면 design.flow와 아이디어 카드에 반영해요.',
         '- 논문 작성 탭: 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.'
       ].join('\n')
     : [
         'Tabs: every tab of the research note uses this one conversation. A message starting with [Experiments tab], [Analysis tab] or [Paper tab] was sent while looking at that tab; one without was sent from the Design tab. Carry on from the earlier design talk as usual.',
-        '- Experiments tab: read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. A version opens as a draft and is locked when training starts; the researcher opens new versions with \"New version\" and agents change the open draft\'s code (python .rnote/rnote.py draft --show). Start training with python .rnote/rnote.py run --title "..." -- <training command> (it runs as the open draft) and don\'t wait for it to finish (the wait command is only for waiting for the researcher\'s messages).',
+        '- Experiments tab: read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. A version opens as a draft and is locked when training starts; the researcher opens new versions with \"New version\" and agents change the open draft\'s code (python .rnote/rnote.py draft --show). As soon as the conversation settles what the draft tries, and after each change, write the draft\'s overview with python .rnote/rnote.py update <draft> --title "..." --idea "..." --summary "..." --change "file: what". Don\'t start training yourself: prepare it with python .rnote/rnote.py prepare --title "..." -- <training command>, which fills the start form, and the researcher checks the settings and presses ▶ Start training. Start a run with python .rnote/rnote.py run only when the researcher plainly asks for that run now; smoke tests use run --trial (no version, nothing locked). Don\'t wait for a run to finish (the wait command is only for waiting for the researcher\'s messages).',
         '- Analysis tab: gather metrics with those commands, compare and interpret them, and propose the next experiment. When a design change is decided, carry it into design.flow and the idea cards.',
         '- Paper tab: shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.'
       ].join('\n')

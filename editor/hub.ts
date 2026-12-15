@@ -1716,6 +1716,7 @@ function runFields(withTitle: boolean): HTMLElement {
   return h(
     'div',
     { class: 'runform' },
+    preparedNotice(),
     h('label', { class: 'wide' }, h('span', null, t(scriptRuns() ? 'h.run.commandOptional' : 'h.run.command')), input('run:command', f.command, 'python train.py --config configs/train.yaml', (v) => { f.command = v; ui.jobFormTouched = true; sync() }, { class: 'mono', spellcheck: 'false' })),
     withTitle ? h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v; ui.jobFormTouched = true })) : null,
     h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v; ui.jobFormTouched = true }))
@@ -1885,11 +1886,42 @@ function jobUse(j: Job): JobUse {
  *  the note's: rnote.py keeps an environment said outright as the note's run settings. */
 function jobForm(): NonNullable<typeof ui.jobForm> {
   const last = hub.jobs[hub.jobs.length - 1]
+  // a run an agent prepared (rnote.py prepare) waits here for the person to check and start it;
+  // a newly prepared one replaces what was typed, since the person asked for it
+  const next = hub.nextRun
+  if (next) {
+    const from = `next:${next.at}`
+    if (!ui.jobForm || from !== ui.jobFormFrom) {
+      ui.jobForm = { command: next.command, title: next.title, version: '', gpu: next.gpu }
+      ui.jobFormFrom = from
+      ui.jobFormTouched = false
+    }
+    return ui.jobForm
+  }
   if (!ui.jobForm || (!ui.jobFormTouched && last && last.id !== ui.jobFormFrom)) {
     ui.jobForm = { command: last ? jobCommand(last) : '', title: '', version: '', gpu: last?.gpu ?? '' }
     ui.jobFormFrom = last?.id ?? ''
   }
   return ui.jobForm
+}
+
+/** "Claude prepared this run": shown over the start form while it holds a prepared run. */
+function preparedNotice(): HTMLElement | null {
+  const next = hub.nextRun
+  if (!next || ui.jobFormFrom !== `next:${next.at}`) return null
+  return h(
+    'div',
+    { class: 'notice info prepared', role: 'status' },
+    h('div', { class: 'fhead' },
+      h('strong', null, t('h.run.prepared', { who: next.by || 'AI', version: next.version || '' })),
+      button(t('h.run.preparedClear'), () => {
+        update((d) => { d.nextRun = null })
+        ui.jobForm = null
+        ui.jobFormFrom = ''
+        render()
+      }, 'btn small ghost')),
+    h('p', { class: 'small' }, t('h.run.preparedDesc'))
+  )
 }
 
 /** Puts a run's settings into the form and the note's run settings. */
@@ -1974,10 +2006,12 @@ async function startTraining(version = ''): Promise<void> {
       ui.notice = { tone: 'info', text: t('h.run.started', { id: r.id ?? '' }) }
       f.title = ''
       ui.jobFormTouched = false
+      if (hub.nextRun) update((d) => { d.nextRun = null })
     } else if (r.remote && helperReady()) {
       queueJob(command, job)
       f.title = ''
       ui.jobFormTouched = false
+      if (hub.nextRun) update((d) => { d.nextRun = null })
     } else if (r.failed) {
       ui.runManual = { reason: r.reason ?? '', command: '', failed: true }
     } else {
@@ -2482,7 +2516,9 @@ function jobRow(j: Job): HTMLElement {
           button(t('h.job.againYes'), () => { ui.jobAgain = ''; loadJob(j); void startTraining(j.version ?? '') }, 'btn small primary', { disabled: !editable() || ui.jobStarting }),
           button(t('h.reset.no'), () => { ui.jobAgain = ''; render() }, 'btn small ghost')
         )
-      : !j.version || !versionRec(j.version) || canRerun(j.version)
+      : j.trial
+        ? null
+        : !j.version || !versionRec(j.version) || canRerun(j.version)
         ? button(t('h.job.again'), () => { ui.jobAgain = j.id; render() }, 'btn small ghost', { disabled: !editable() || ui.jobStarting, title: t('h.job.againTip') })
         : null
   const use = jobUse(j)
@@ -2493,6 +2529,7 @@ function jobRow(j: Job): HTMLElement {
       'div',
       { class: 'jobhead' },
       status,
+      j.trial ? h('span', { class: 'badge neutral', title: t('h.job.trialTip') }, t('h.job.trial')) : null,
       j.version ? h('span', { class: 'mono' }, j.version) : null,
       h('strong', null, j.title || j.command),
       h('span', { class: 'spacer' }),

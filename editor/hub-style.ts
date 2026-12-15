@@ -173,6 +173,9 @@ textarea:disabled, input:disabled { opacity: .7; }
 .runform { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 10px; }
 .runform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); min-width: 0; }
 .runform label.wide { grid-column: 1 / -1; }
+.runform .notice.prepared { grid-column: 1 / -1; margin: 0; flex-direction: column; align-items: stretch; gap: 4px; }
+.runform .notice.prepared p { margin: 0; color: var(--muted-fg); }
+.runform .notice.prepared .fhead { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .runform input, .runform select { width: 100%; box-sizing: border-box; }
 .runform input.mono { font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; }
 .runenv { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }

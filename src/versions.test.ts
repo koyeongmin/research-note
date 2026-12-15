@@ -160,3 +160,53 @@ test('the note asks for a draft through store.draftVersion', async () => {
   assert.equal(await store.draftVersion(root, { discard: 'v002' }), 'v002')
   await assert.rejects(fs.access(join(root, '.rnote/versions/v002.json')))
 })
+
+test('prepare fills the start form and starts nothing; the run that starts clears it', async () => {
+  const root = await project()
+  const p = await rnote(root, ['prepare', '--title', 'baseline', '--author', 'claude', '--gpu', '0', '--', 'python3', 'train.py'])
+  assert.equal(p.code, 0, p.out)
+  assert.match(p.out, /not started/)
+  let hub = await readHub(root)
+  assert.deepEqual(hub.nextRun && [hub.nextRun.command, hub.nextRun.title, hub.nextRun.gpu, hub.nextRun.version, hub.nextRun.by], ['python3 train.py', 'baseline', '0', 'v001', 'claude'])
+  await assert.rejects(fs.access(join(root, '.rnote/versions/v001.json'))) // nothing was created
+  assert.deepEqual(await fs.readdir(join(root, '.rnote/jobs')).catch(() => []), [])
+  await runToEnd(root, ['--title', 'baseline', '--', 'python3', 'train.py'])
+  hub = await readHub(root)
+  assert.equal(hub.nextRun, null)
+  await settled(root, 'v001', (v) => v.status === 'done')
+  // a run that couldn't start is refused when prepared, too
+  await fs.writeFile(join(root, 'train.py'), 'print("changed")\n')
+  const bad = await rnote(root, ['prepare', '--', 'python3', 'train.py'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.out, /changed since v001/)
+})
+
+test('a trial run belongs to no version, locks nothing and keeps no training record', async () => {
+  const root = await project()
+  await fs.writeFile(join(root, 'train.py'), [
+    'import sys', 'sys.path.insert(0, ".rnote")', 'import rnote',
+    'run = rnote.log(hparams={"lr": 0.1})', 'run.log(epoch=0, loss=1.0)', 'run.finish(best=0.5)', 'print("trained")', ''
+  ].join('\n'))
+  const id = await runToEnd(root, ['--trial', '--title', 'smoke', '--', 'python3', 'train.py'])
+  const job = JSON.parse(await fs.readFile(join(root, `.rnote/jobs/${id}.json`), 'utf8'))
+  assert.deepEqual([job.trial, job.version ?? null, job.status], [true, null, 'finished'])
+  await assert.rejects(fs.access(join(root, '.rnote/versions/v001.json'))) // no version made
+  assert.deepEqual((await fs.readdir(join(root, '.rnote/runs')).catch(() => [])).filter((f) => f.endsWith('.json')), [])
+  const hub = await readHub(root)
+  assert.equal(hub.jobs.find((j) => j.id === id)?.trial, true)
+  assert.match((await rnote(root, ['jobs'])).out, /\(trial\) smoke/)
+})
+
+test("an agent's update of a draft's title and idea replaces what the note held for them", async () => {
+  const root = await project()
+  await runToEnd(root, ['--', 'python3', 'train.py'])
+  await settled(root, 'v001', (v) => v.status === 'done')
+  await rnote(root, ['draft'])
+  const hub = await readHub(root)
+  hub.versionNotes.v002 = { title: 'typed earlier', idea: 'typed idea' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  const u = await rnote(root, ['update', 'v002', '--title', 'Epochs 8 → 30', '--summary', 'longer training'])
+  assert.equal(u.code, 0, u.out)
+  assert.deepEqual((await readHub(root)).versionNotes.v002, { idea: 'typed idea' })
+  assert.equal((await readVersion(root, 'v002')).title, 'Epochs 8 → 30')
+})

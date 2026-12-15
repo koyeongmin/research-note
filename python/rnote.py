@@ -1043,9 +1043,11 @@ def _auto_dataflow(dataloader: Any, model: Any, loss_fn: Any = None) -> List[Dic
 class Run:
     """A training run: architecture + hyperparameters at start, metrics as they come."""
 
-    def __init__(self, root: str, record: Dict[str, Any], flush_every: float = 2.0):
+    def __init__(self, root: str, record: Dict[str, Any], flush_every: float = 2.0, dry: bool = False):
         self.root = root
         self.record = record
+        # a trial run (rnote.py run --trial): measured as usual, written nowhere
+        self.dry = dry
         self.path = os.path.join(_dirs(root)["runs"], f"{record['id']}.json")
         self._flush_every = flush_every
         self._last_flush = 0.0
@@ -1104,6 +1106,8 @@ class Run:
                 self.finish(status="failed")
 
     def flush(self, force: bool = False) -> None:
+        if self.dry:
+            return
         now = time.time()
         if not force and now - self._last_flush < self._flush_every:
             return
@@ -1147,9 +1151,12 @@ def log(
     or the newest version (creating v001 when there is none). Never raises on capture errors."""
     root = root or find_root()
     _ensure(root)
+    trial = _in_trial(root)
     vid = version or os.environ.get("RNOTE_VERSION")
     if vid:
         vid = normalize_id(vid)
+    elif trial:
+        vid = None
     else:
         latest = latest_version(root)
         vid = latest["id"] if latest else new_version(_say("초기 버전", "Initial version"), summary=_say("첫 학습 실행에서 자동 생성", "Created by the first training run"), root=root)["id"]
@@ -1210,7 +1217,23 @@ def log(
         record["host"]["cuda"] = torch.cuda.is_available()
     except Exception:
         pass
-    return Run(root, record)
+    if trial:
+        print(_say("rnote: 시험 실행이라 학습 기록은 남기지 않아요.", "rnote: a trial run; no training record is kept."), file=sys.stderr)
+    return Run(root, record, dry=trial)
+
+
+def _in_trial(root: str) -> bool:
+    """Inside a trial run (rnote.py run --trial): its job record says so (RNOTE_JOB reaches
+    containers through the run scripts), or RNOTE_TRIAL is set."""
+    if os.environ.get("RNOTE_TRIAL") == "1":
+        return True
+    job = os.environ.get("RNOTE_JOB") or ""
+    if not JOB_ID_RE.match(job):
+        return False
+    try:
+        return bool(_read_json(_job_path(root, job)).get("trial"))
+    except Exception:
+        return False
 
 
 def list_runs(root: Optional[str] = None, version: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -1459,7 +1482,7 @@ def _run_metrics(run: Dict[str, Any]) -> Dict[str, Any]:
 def _hub_entry(job: Dict[str, Any]) -> Dict[str, Any]:
     """The few fields of a job the research note shows."""
     entry: Dict[str, Any] = {"id": job["id"], "status": job.get("status")}
-    for k in ("version", "title", "author", "gpu", "createdAt", "startedAt", "endedAt", "heartbeatAt", "note"):
+    for k in ("version", "title", "author", "gpu", "createdAt", "startedAt", "endedAt", "heartbeatAt", "note", "trial"):
         if job.get(k):
             entry[k] = job[k]
     entry["command"] = str(job.get("commandLine") or "")[:300]
@@ -1714,6 +1737,7 @@ def start_job(
     docker_exec: Optional[str] = None,
     docker_workdir: Optional[str] = None,
     container_user: bool = False,
+    trial: bool = False,
 ) -> Dict[str, Any]:
     """Starts `command` under a detached supervisor and returns its job record. In a container when
     a docker image or run script is given, or (unless `host`) when the research note's run settings
@@ -1732,8 +1756,11 @@ def start_job(
         raise SystemExit(_say("실행할 명령이 없어요: rnote.py run -- python train.py ...",
                               "Nothing to run: rnote.py run -- python train.py ..."))
     shell = len(command) == 1 and any(c.isspace() for c in command[0])
-    vid = version or os.environ.get("RNOTE_VERSION")
-    vid = _version_for_run(root, normalize_id(vid) if vid else None, title or "")
+    if trial:
+        vid = None  # a trial (smoke test) belongs to no version and locks nothing
+    else:
+        vid = version or os.environ.get("RNOTE_VERSION")
+        vid = _version_for_run(root, normalize_id(vid) if vid else None, title or "")
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     job_id = f"j-{stamp}-{uuid.uuid4().hex[:6]}"
     try:
@@ -1770,6 +1797,8 @@ def start_job(
         "runs": [],
         "tail": "",
     }
+    if trial:
+        job["trial"] = True
     config = _note_config(root)
     if config:
         # the hyperparameters as they were when it started (the file may change before the next run)
@@ -1798,6 +1827,11 @@ def start_job(
             _remember_runner(root, docker)
         except Exception:
             pass  # the run matters more than the note's settings
+    if not trial:
+        try:
+            _update_hub(root, lambda hub: hub.pop("nextRun", None) is not None)  # the prepared run has started
+        except Exception:
+            pass
     log = open(_job_path(root, job_id, "log"), "ab")
     kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "cwd": root, "close_fds": True}
     if os.name == "nt":
@@ -1879,6 +1913,8 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
     stop_file = _job_path(root, job_id, "stop")
     env = dict(os.environ)
     env.update({"RNOTE_JOB": job_id, "RNOTE_ROOT": root, "PYTHONUNBUFFERED": "1"})
+    if job.get("trial"):
+        env["RNOTE_TRIAL"] = "1"
     if job.get("version"):
         env["RNOTE_VERSION"] = job["version"]
     docker = job.get("docker") if isinstance(job.get("docker"), dict) else None
@@ -2046,6 +2082,8 @@ def wait_job(job_id: str, root: Optional[str] = None, minutes: float = 5.0) -> D
 
 def _job_line(job: Dict[str, Any]) -> str:
     parts = [f"{job['id']} [{job.get('status')}]"]
+    if job.get("trial"):
+        parts.append(_say("(시험)", "(trial)"))
     if job.get("version"):
         parts.append(job["version"])
     if job.get("title"):
@@ -2207,7 +2245,31 @@ def cmd_new(args: argparse.Namespace) -> None:
 def cmd_update(args: argparse.Namespace) -> None:
     fields = _version_fields(args)
     rec = update_version(args.id, root=args.root, refresh_git=args.refresh_git, **fields)
+    _drop_notes(args.root, rec["id"], [k for k in ("title", "idea") if k in fields])
     print(f"updated {rec['id']}: {rec['title']} [{rec['status']}]")
+
+
+def _drop_notes(root: str, vid: str, keys: List[str]) -> None:
+    """A title or idea written with `update` is the newest word: what the note held for it typed
+    earlier must not show over it, or replace it when training starts."""
+    if not keys:
+        return
+
+    def change(hub: Dict[str, Any]) -> bool:
+        notes = hub.get("versionNotes")
+        mine = notes.get(vid) if isinstance(notes, dict) else None
+        if not isinstance(mine, dict) or not any(k in mine for k in keys):
+            return False
+        for k in keys:
+            mine.pop(k, None)
+        if not mine:
+            notes.pop(vid, None)
+        return True
+
+    try:
+        _update_hub(root, change)
+    except Exception:
+        pass
 
 
 def cmd_runs(args: argparse.Namespace) -> None:
@@ -2314,11 +2376,59 @@ def _job_cmd(args: argparse.Namespace) -> List[str]:
     return cmd
 
 
+def prepare_run(command: List[str], root: str, title: Optional[str] = None, author: Optional[str] = None,
+                gpu: Optional[str] = None, docker_image: Optional[str] = None, docker_script_file: Optional[str] = None,
+                host: bool = False, docker_exec: Optional[str] = None, docker_workdir: Optional[str] = None,
+                container_user: bool = False) -> Dict[str, Any]:
+    """Gets a run ready without starting it: its command, title and GPUs go into the research note's
+    start form (project.rnote "nextRun") and an environment said outright becomes the note's run
+    settings. The person checks them and presses Start training."""
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                              "There is no research note (.rnote/project.rnote) here; open the research note first."))
+    docker = _docker_settings(root, docker_image, None, docker_script_file, host, docker_exec, docker_workdir, not container_user)
+    if not command and not (docker and docker["file"]):
+        raise SystemExit(_say("준비할 명령이 없어요: rnote.py prepare -- python train.py ...",
+                              "Nothing to prepare: rnote.py prepare -- python train.py ..."))
+    shell = len(command) == 1 and any(c.isspace() for c in command[0])
+    try:
+        import shlex
+
+        line = command[0] if shell else shlex.join(command)
+    except Exception:
+        line = " ".join(command)
+    # the version it will run as, and whether it can (the same checks as run, nothing changed)
+    draft = open_draft(root)
+    versions = list_versions(root)
+    if versions:
+        vid = _version_for_run(root, None, title or "")
+    else:
+        vid = "v001"
+    nxt = {"command": line, "title": (title or "").strip()[:200], "gpu": (gpu or "").strip(),
+           "version": vid, "by": (author or "").strip()[:40], "at": _now()}
+    _update_hub(root, lambda hub: hub.update(nextRun=nxt) or True)
+    if host or docker_image is not None or docker_script_file is not None or docker_exec is not None:
+        _remember_runner(root, docker)
+    nxt["draft"] = bool(draft) or not versions
+    return nxt
+
+
+def cmd_prepare(args: argparse.Namespace) -> None:
+    nxt = prepare_run(_job_cmd(args), os.path.abspath(args.root), title=args.title, author=args.author, gpu=args.gpu,
+                      docker_image=args.docker_image, docker_script_file=args.docker_script, host=args.host,
+                      docker_exec=args.docker_exec, docker_workdir=args.docker_workdir, container_user=args.container_user)
+    print(_say(f"실행을 준비했어요 (아직 시작하지 않았어요): {nxt['version']}", f"Run prepared (not started): {nxt['version']}"))
+    print(f"  {nxt['command']}" + (f"  [GPU {nxt['gpu']}]" if nxt["gpu"] else ""))
+    print("  " + _runner_line(note_runner(args.root)))
+    print(_say("연구노트 실험 탭의 학습 시작 칸에 채워졌어요. 사람이 확인하고 ▶ 학습 시작을 눌러요.",
+               "It fills the start form in the research note's Experiments tab; the person checks it and presses ▶ Start training."))
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu,
                     docker_image=args.docker_image, docker_script=args.docker_script_text, host=args.host,
                     docker_script_file=args.docker_script, docker_exec=args.docker_exec,
-                    docker_workdir=args.docker_workdir, container_user=args.container_user)
+                    docker_workdir=args.docker_workdir, container_user=args.container_user, trial=args.trial)
     print(_job_line(job))
     if isinstance(job.get("docker"), dict) and job["docker"].get("exec"):
         print(_say(f"  기존 컨테이너 {job['docker']['container']} 안에서 ({job['docker']['workdir']})",
@@ -2549,8 +2659,22 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--docker-workdir", metavar="PATH", help="with --docker-exec: the project's path inside the container (default: found from its mounts)")
     sp.add_argument("--container-user", action="store_true", help="with --docker-exec: run as the container's own user (default: as you, so files aren't root's)")
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
+    sp.add_argument("--trial", action="store_true", help="a short trial (smoke test): no version, nothing locked, no training record kept")
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("prepare", help="get a run ready without starting it: fills the research note's start form for the person to check and start")
+    sp.add_argument("--title", help="what this run is for, in a few words")
+    sp.add_argument("--author", help="claude, codex, user ...")
+    sp.add_argument("--gpu", help="GPUs for the run, e.g. 0 or 0,1")
+    sp.add_argument("--docker-image", help="set the note's run environment: a container of this image")
+    sp.add_argument("--docker-script", metavar="FILE", help="set the note's run environment: this run script file")
+    sp.add_argument("--docker-exec", metavar="CONTAINER", help="set the note's run environment: inside this existing container")
+    sp.add_argument("--docker-workdir", metavar="PATH", help="with --docker-exec: the project's path inside the container")
+    sp.add_argument("--container-user", action="store_true", help="with --docker-exec: run as the container's own user")
+    sp.add_argument("--host", action="store_true", help="set the note's run environment: this machine itself")
+    sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --config configs/train.yaml")
+    sp.set_defaults(func=cmd_prepare)
 
     sp = sub.add_parser("runner", help="show or set the run environment the research note's start button and `run` use")
     sp.add_argument("--docker-image", help="run in a container of this image (default run script)")

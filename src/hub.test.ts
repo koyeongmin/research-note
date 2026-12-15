@@ -158,3 +158,11 @@ test('version requests take only a well-formed version id', () => {
   assert.equal(cleanVersionAction('discard', {}), null)
   assert.equal(cleanVersionAction('delete', { discard: 'v005' }), null)
 })
+
+test('a prepared run: kept when whole, dropped when it has no command', () => {
+  const ok = normalizeHub(JSON.stringify({ nextRun: { command: 'python train.py', title: 't', gpu: '0', version: 'v007', by: 'claude', at: '2026-12-16T00:00:00+09:00', extra: 1 } }))
+  assert.deepEqual(ok.nextRun, { command: 'python train.py', title: 't', gpu: '0', version: 'v007', by: 'claude', at: '2026-12-16T00:00:00+09:00' })
+  assert.deepEqual(normalizeHub(encodeHub(ok)).nextRun, ok.nextRun)
+  assert.equal(normalizeHub(JSON.stringify({ nextRun: { command: ' ', at: 'x' } })).nextRun, null)
+  assert.equal(normalizeHub(JSON.stringify({ nextRun: { command: 'x', at: 'y', version: '../v1' } })).nextRun?.version, '')
+})

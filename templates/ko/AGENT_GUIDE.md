@@ -20,11 +20,15 @@ python .rnote/rnote.py show          # 최신 버전 상세 (show v003 으로 �
 - 새 버전은 사람이 연구노트 실험 탭의 "새 버전 개발" 버튼으로 연다(이전 버전을 복사하고, 옛 버전이면 코드도 그때로 돌린다).
   에이전트는 `rnote.py new`로 버전을 직접 만들지 않는다. 열린 초안이 없는데 실험 내용을 바꿔야 하면 먼저 사람에게 묻고,
   허락을 받으면 `python .rnote/rnote.py draft`(최신 버전에서 복사)나 `draft --from v003`(그 버전의 코드로 되돌린 뒤 복사)으로 연다.
-- 지금 열린 초안은 `python .rnote/rnote.py draft --show`로 본다. 모델·데이터 처리·학습 코드·config를 고치는 일은 이 초안에서 하고,
-  고친 내용은 같은 초안에 적는다. 한 요청에서 여러 파일을 고쳐도 하나의 의도면 같은 초안이다.
-- 그 버전으로 학습을 시작하면(`rnote.py run`) 그때의 코드가 git 안(`refs/rnote/<버전>`, 브랜치·커밋은 그대로)에 저장되고 버전이 확정된다.
+- 지금 열린 초안은 `python .rnote/rnote.py draft --show`로 본다. 모델·데이터 처리·학습 코드·config를 고치는 일은 이 초안에서 한다.
+  한 요청에서 여러 파일을 고쳐도 하나의 의도면 같은 초안이다.
+- **초안의 개요를 늘 최신으로 적는다.** 대화에서 이 초안으로 무엇을 해 볼지 정해지면 바로, 그리고 무언가 고칠 때마다 `update`로 초안에
+  적는다(아래 예시): `--title`(짧은 제목. "v006에서 시작" 같은 임시 제목은 바꾼다), `--idea`(대화에서 정한 가설·동기), `--summary`(무엇을
+  바꾸는지), 바꾼 파일마다 `--change`. 사람은 초안의 개요를 보고 학습을 시작할지 정하니 비워 두지 않는다.
+- 학습은 사람이 설정을 확인한 뒤 연구노트의 ▶ 학습 시작으로 시작한다. 시작하면 그때의 코드가 git 안(`refs/rnote/<버전>`, 브랜치·커밋은 그대로)에
+  저장되고 버전이 확정된다.
   확정된 버전의 코드·설정은 고치지 않는다. 실행이 모두 실패나 중지로 끝나고 완료된 실행이 없으면 다시 초안이 되어 고칠 수 있다.
-- 버전이 하나도 없을 때의 첫 `run`은 v001을 만들고 바로 확정한다.
+- 버전이 하나도 없을 때의 첫 학습 실행은 v001을 만들고 바로 확정한다.
 
 ```bash
 python .rnote/rnote.py update v004 --author claude \
@@ -57,16 +61,30 @@ python .rnote/rnote.py update v004 --author claude \
 - 학습 코드 없이 구조만 설계한 경우에는 구조를 직접 적을 수 있다:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
 
-## 학습을 실행할 때
+## 학습: 에이전트는 준비하고, 사람이 시작한다
 
-몇 분 넘게 걸리는 실행(학습, 긴 평가)은 터미널에서 바로 돌리거나 백그라운드 명령으로 붙잡고 있지 말고
-`rnote.py run`으로 시작한다. 따로 떨어진 실행기가 명령을 돌리므로 에이전트나 터미널이 끝나도,
-하루 이틀 걸려도 계속되고, 출력·종료 코드·지표가 `.rnote/jobs/`에 기록되며 연구노트 화면(실험 탭의
-"실행 기록")에도 나타난다.
+**학습을 직접 시작하지 않는다.** `rnote.py prepare`로 준비만 하고 시작은 사람에게 맡긴다. 준비한 명령·제목·GPU는 연구노트 실험 탭의
+학습 시작 칸에 채워지고, 사람이 실행 환경·하이퍼파라미터와 함께 확인한 뒤 ▶ 학습 시작을 누른다. 사람이 대화에서 그 실행을
+지금 시작하라고 분명히 말했을 때만 직접 `rnote.py run`으로 시작한다.
 
 ```bash
-python .rnote/rnote.py run --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
-  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py prepare --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --config configs/train.yaml
+```
+
+- `prepare`는 그 실행이 시작될 수 있는지(어느 버전으로 돌지: 열린 초안, 없으면 최신 버전) 확인만 하고 아무것도 시작하지 않는다.
+  함께 준 실행 환경(`--docker-image`, `--docker-script`, `--docker-exec`, `--host`)은 연구노트의 실행 환경으로 남는다.
+- 코드가 도는지 확인하려면 `--trial`로 아주 짧게(몇 step, 작은 데이터) 시험한다. 시험 실행은 어느 버전에도 붙지 않고, 버전을 확정하지
+  않고, 학습 기록도 남기지 않으며, 학습과 같은 연구노트의 실행 환경에서 돈다:
+  `python .rnote/rnote.py run --trial --title "짧은 시험" -- python train.py --config configs/train.yaml --set train.max_steps=5`,
+  그다음 `python .rnote/rnote.py wait <id> --minutes 5`.
+- 대화창에는 무엇을 준비했는지(버전, 명령, 실행 환경)와 ▶ 학습 시작을 기다린다는 것을 알린다.
+
+실행이 시작되면(사람이, 또는 요청받은 에이전트가) 몇 분 넘게 걸리는 실행은 터미널에서 바로 돌리거나 백그라운드 명령으로 붙잡지 않고
+`rnote.py run`으로 돈다. 따로 떨어진 실행기가 명령을 돌리므로 에이전트나 터미널이 끝나도, 하루 이틀 걸려도 계속되고,
+출력·종료 코드·지표가 `.rnote/jobs/`에 기록되며 연구노트 화면(실험 탭의 "실행 기록")에도 나타난다.
+
+```bash
 python .rnote/rnote.py jobs                 # 실행 목록과 상태 (실행 중·완료·실패·중지됨·연락 끊김)
 python .rnote/rnote.py job j-20250101-093000-1a2b    # 상세와 마지막 출력
 python .rnote/rnote.py wait j-20250101-093000-1a2b --minutes 3   # 짧게만 기다린다 (끝나면 0, 실패 1, 아직이면 3)
@@ -74,12 +92,12 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
 ```
 
 - 연구노트에서 실행 환경을 도커로 정해 두었으면(`.rnote/project.rnote`의 `runner`) `run`은 그 이미지의 컨테이너에서 명령을 실행한다.
-  짧은 시험도 `run`으로 돌려야 같은 환경에서 시험된다. 직접 `docker run`을 쓰지 않는다. 서버에서 바로 돌려야 할 때만 `--host`.
+  짧은 시험도 `run --trial`로 돌려야 같은 환경에서 시험된다. 직접 `docker run`을 쓰지 않는다. 서버에서 바로 돌려야 할 때만 `--host`.
 - `--`뒤가 실행할 명령이다. 버전을 주지 않으면 열린 초안으로(없으면 최신 버전으로) 돌고, 학습 코드의 `rnote.log(...)`도 그 버전에 붙는다.
   확정된 최신 버전은 코드가 그대로일 때만 다시 돌릴 수 있다(다른 seed 등). 코드가 바뀌었거나 옛 버전이면 `run`이 거절하니 새 초안이 필요하다.
 - 실행한 뒤에는 시작이 잘 됐는지만 확인한다: 몇 분 뒤 `job <id>`로 출력에 오류가 없는지 본다.
   학습이 끝날 때까지 기다리지 않는다 (에이전트의 대기에는 시간 제한이 있다). 결과는 나중에 `job <id>`나 `runs`로 본다.
-- 연구노트와 다른 환경으로 돌려야 하면 `--docker-image 이미지`, `--docker-script 스크립트파일`, `--host`로 직접 정한다.
+- 연구노트와 다른 환경으로 돌려야 하면 `prepare`나 `run`에 `--docker-image 이미지`, `--docker-script 스크립트파일`, `--host`로 직접 정한다.
   이렇게 직접 정한 환경은 연구노트의 실행 환경으로 남아서, 사람이 다음에 버튼 하나로 같은 실행을 할 수 있다.
 - 대화에서 실행 환경(도커 이미지, 서버의 실행 스크립트)을 정했으면 실행하기 전이라도 연구노트에 남긴다:
   `python .rnote/rnote.py runner --docker-image 이미지` / `--docker-script 스크립트파일` / `--docker-exec 컨테이너` / `--host` (지금 설정 보기: `python .rnote/rnote.py runner`).
@@ -87,7 +105,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
   중지는 컨테이너 안의 학습만 멈춘다(컨테이너는 그대로). 그 컨테이너가 프로젝트 폴더를 연결하고 있어야 한다
   (컨테이너 안의 경로는 자동으로 찾고, 다르면 `--docker-workdir`). 기본은 사람의 사용자 권한으로, `--container-user`면 컨테이너의 사용자로 실행한다.
 - 사람이 말한 실행 스크립트를 그대로 쓸 수 없으면(프로젝트 폴더를 연결하지 않음 등) 프로젝트 안에
-  맞게 고친 사본(예: `scripts/docker_run.sh`)을 만들어 `--docker-script`로 쓴다. 사본은 `--name "$RNOTE_CONTAINER"`,
+  맞게 고친 사본(예: `scripts/docker_run.sh`)을 만들어 `--docker-script`로 준다. 사본은 `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<경로>`, `-e RNOTE_JOB -e RNOTE_ROOT=<경로>`를 넘기고 `-it` 없이 명령을 실행한다. 명령을 `bash -lc`로 한 줄로 넘길 때는 따옴표가 그대로인 `$RNOTE_COMMAND`를 쓴다(`"$*"`는 따옴표가 사라진다).
   말한 것과 다르게 실행했다면 무엇을 어떻게 바꿨는지 대화창에 분명히 적는다.
 - 버전 상태는 `run`이 바꾼다(시작하면 `running`, 끝까지 돈 실행이 있으면 `done`). 결과를 보면 아래처럼 갱신한다.
@@ -131,6 +149,7 @@ python .rnote/rnote.py update v003 --status failed \
 
 ## 하지 말 것
 
+- 요청받지 않은 학습을 시작하지 않는다. `rnote.py prepare`로 준비하면 사람이 시작한다.
 - 학습을 `nohup`, `&`, 백그라운드 명령으로 직접 띄우지 않는다. `rnote.py run`을 써야 기록되고 화면에서 멈출 수 있다.
 - `.rnote/versions/*.json`, `.rnote/runs/*.json`, `.rnote/jobs/`를 지우거나 과거 버전을 덮어쓰지 않는다.
 - 확정된 버전의 코드를 고쳐 놓고 그 버전으로 다시 돌리지 않는다. 작은 버그 수정도 열린 초안에서 하고 `update <초안> --change ...`로 적는다.

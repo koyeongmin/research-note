@@ -20,11 +20,16 @@ A version is one round of "idea → change → experiment". It opens as a **draf
 - The person opens a new version with "New version" in the research note's Experiments tab (it copies an earlier version; from an older one, the code goes back to it too).
   Don't create versions yourself with `rnote.py new`. If there is no open draft and the experiment must change, ask the person first;
   if they agree, open one with `python .rnote/rnote.py draft` (copies the newest) or `draft --from v003` (restores that version's code, then copies it).
-- `python .rnote/rnote.py draft --show` prints the open draft. Change the model, data processing, training code and config in this draft,
-  and write what you changed into it. Several files changed for one intent are the same draft.
-- Starting training with it (`rnote.py run`) keeps the code as it is in git (`refs/rnote/<version>`; branches and commits are untouched) and locks the version.
+- `python .rnote/rnote.py draft --show` prints the open draft. Change the model, data processing, training code and config in this draft.
+  Several files changed for one intent are the same draft.
+- **Keep the draft's overview current.** As soon as the conversation settles what this draft tries, and again whenever you change
+  something, write it into the draft with `update` (example below): `--title` (a short title; replace a placeholder such as
+  "Started from v006"), `--idea` (the hypothesis or motivation, as agreed in the conversation), `--summary` (what changes) and one
+  `--change` per changed file. The person reads the draft's Overview to decide whether to start it, so don't leave it empty.
+- Training is started by the person (▶ Start training in the research note), after checking the settings. Starting it keeps the code as it is in git
+  (`refs/rnote/<version>`; branches and commits are untouched) and locks the version.
   Don't change a locked version's code or settings. If its runs all fail or are stopped and none finished, it opens again as a draft.
-- With no versions yet, the first `run` creates v001 and locks it.
+- With no versions yet, the first training run creates v001 and locks it.
 
 ```bash
 python .rnote/rnote.py update v004 --author claude \
@@ -57,17 +62,32 @@ python .rnote/rnote.py update v004 --author claude \
 - If you only designed an architecture without training code, you can write it directly:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
 
-## When you run training
+## Training: prepare it, the person starts it
 
-Start anything that takes more than a few minutes (training, a long evaluation) with `rnote.py run`
-instead of running it in the terminal or holding it as a background command. A detached runner
-runs the command, so it carries on after you or the terminal end, even for a day or two; its output,
-exit code and metrics are recorded in `.rnote/jobs/` and shown in the research note (the "Runs" list
-in the Experiment tab).
+**Don't start training yourself.** Get it ready with `rnote.py prepare` and leave the start to the person: the prepared
+command, title and GPUs fill the start form in the research note's Experiments tab, where the person checks them with the
+run environment and hyperparameters and presses ▶ Start training. Start a run yourself (`rnote.py run`) only when the person
+says so plainly in the conversation for that run ("start it now").
 
 ```bash
-python .rnote/rnote.py run --title "SE block, lr 3e-4" --author claude --gpu 0 \
-  -- python train.py --lr 3e-4 --epochs 100
+python .rnote/rnote.py prepare --title "SE block, lr 3e-4" --author claude --gpu 0 \
+  -- python train.py --config configs/train.yaml
+```
+
+- `prepare` checks that the run could start (the version it would run as: the open draft, else the newest) and starts nothing.
+  An environment given with it (`--docker-image`, `--docker-script`, `--docker-exec`, `--host`) becomes the note's run environment.
+- To check that the code runs, try it briefly with `--trial` (a few steps, little data). A trial belongs to no version, locks
+  nothing and keeps no training record, and it runs in the note's run environment like training will:
+  `python .rnote/rnote.py run --trial --title "smoke test" -- python train.py --config configs/train.yaml --set train.max_steps=5`,
+  then `python .rnote/rnote.py wait <id> --minutes 5`.
+- In the conversation, say what you prepared (version, command, environment) and that it waits for ▶ Start training.
+
+When a run is started (by the person, or by you when asked), anything that takes more than a few minutes runs under `rnote.py run`
+instead of in the terminal or a background command. A detached runner runs the command, so it carries on after you or the terminal
+end, even for a day or two; its output, exit code and metrics are recorded in `.rnote/jobs/` and shown in the research note (the
+"Runs" list in the Experiments tab).
+
+```bash
 python .rnote/rnote.py jobs                 # runs and their status (running, finished, failed, stopped, lost)
 python .rnote/rnote.py job j-20250101-093000-1a2b    # details and the last output
 python .rnote/rnote.py wait j-20250101-093000-1a2b --minutes 3   # short waits only (0 finished, 1 failed, 3 still running)
@@ -75,12 +95,12 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
 ```
 
 - If the research note sets the run environment to docker (`runner` in `.rnote/project.rnote`), `run` runs the command in a container of that image.
-  Run short tests with `run` too, so they run where training does. Don't call `docker run` yourself; use `--host` only when it must run on the server itself.
+  Run short tests with `run --trial` too, so they run where training does. Don't call `docker run` yourself; use `--host` only when it must run on the server itself.
 - The command follows `--`. Without a version it runs as the open draft (else the newest version), and the training code's `rnote.log(...)` attaches to it.
   A locked newest version runs again only with unchanged code (another seed, say). With changed code, or an older version, `run` refuses: a new draft is needed.
 - After starting, only check that it started well: a few minutes later, look at `job <id>` for errors in the output.
   Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.
-- To run somewhere other than the research note says, give it outright: `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
+- To run somewhere other than the research note says, give it outright (to `prepare` or `run`): `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
   An environment given outright stays as the research note's run environment, so the person can run the same again with one button.
 - When the conversation settles the run environment (a docker image, a run script on the server), record it in the note even before running:
   `python .rnote/rnote.py runner --docker-image IMAGE` / `--docker-script SCRIPT_FILE` / `--docker-exec CONTAINER` / `--host` (see it: `python .rnote/rnote.py runner`).
@@ -88,7 +108,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
   and a stop stops only the training inside (the container keeps running). The container has to mount the project folder (the path inside
   is found from its mounts; give `--docker-workdir` otherwise). It runs as the person's user by default; `--container-user` runs as the container's own.
 - If a run script the person named can't be used as it is (it doesn't mount the project, ...), make an
-  adapted copy inside the project (e.g. `scripts/docker_run.sh`) and use it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
+  adapted copy inside the project (e.g. `scripts/docker_run.sh`) and give it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command without `-it`. To pass the command on as one line (`bash -lc`), use `$RNOTE_COMMAND`, which keeps its quotes (`"$*"` loses them).
   If you ran it differently from what was asked, say plainly in the conversation what you changed and how.
 - `run` sets the version's status (`running` when it starts, `done` once a run finished). Update it as below once the results are in.
@@ -133,7 +153,8 @@ python .rnote/rnote.py update v003 --status failed \
 
 ## Don't
 
-- Start training yourself with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
+- Start training without being asked. Prepare it with `rnote.py prepare`; the person starts it.
+- Start training with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
 - Delete `.rnote/versions/*.json`, `.rnote/runs/*.json` or `.rnote/jobs/`, or overwrite past versions.
 - Change a locked version's code and run it again as that version. Even small fixes go into the open draft, noted with `update <draft> --change ...`.
 - Delete git's `refs/rnote/` refs (each version's code and the backups).

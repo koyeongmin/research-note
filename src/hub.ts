@@ -226,6 +226,8 @@ export type Job = {
   /** use 'exec': the existing container it ran in, and the project's path there. */
   container?: string
   workdir?: string
+  /** A short trial (rnote.py run --trial): no version, nothing locked, no training record. */
+  trial?: boolean
 }
 /** The longest config text a job entry keeps (python/rnote.py HUB_CONFIG_MAX). */
 export const JOB_CONFIG_MAX = 8 * 1024
@@ -323,11 +325,22 @@ export type Hub = {
   versionNotes: Record<string, VersionNote>
   /** Every version and run as one JSON text (python/rnote.py keeps it current); read-only here. */
   records: string
+  /** A run an agent got ready (`rnote.py prepare`) for the person to check and start; it fills
+   *  the start form. Cleared when a run starts. */
+  nextRun: NextRun | null
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
 
 export type VersionNote = { title?: string; idea?: string }
+export type NextRun = { command: string; title: string; gpu: string; version: string; by: string; at: string }
+
+function normNextRun(v: unknown): NextRun | null {
+  const o = obj(v)
+  const command = str(o.command).slice(0, 4000)
+  if (!command.trim() || !str(o.at)) return null
+  return { command, title: str(o.title).slice(0, 200), gpu: str(o.gpu).slice(0, 64), version: VERSION_KEY_RE.test(str(o.version)) ? str(o.version) : '', by: str(o.by).slice(0, 40), at: str(o.at) }
+}
 export const VERSION_KEY_RE = /^v\d{3,6}$/
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
@@ -520,6 +533,7 @@ function normJob(v: unknown): Job | null {
   if (Object.keys(metrics).length) job.metrics = metrics
   const runs = (Array.isArray(o.runs) ? o.runs : []).map(str).filter(Boolean).slice(-5)
   if (runs.length) job.runs = runs
+  if (o.trial === true) job.trial = true
   if (job.config && typeof o.configText === 'string' && o.configText.length <= JOB_CONFIG_MAX) job.configText = o.configText
   return job
 }
@@ -567,6 +581,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     versionFlows: {},
     versionNotes: {},
     records: '',
+    nextRun: null,
     extra: {}
   }
 }
@@ -616,7 +631,8 @@ export function normalizeHub(input: unknown): Hub {
     if (Object.keys(note).length) hub.versionNotes[k] = note
   }
   hub.records = typeof o.records === 'string' ? o.records : ''
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records'].includes(k)) hub.extra[k] = v
+  hub.nextRun = normNextRun(o.nextRun)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -636,6 +652,7 @@ export function encodeHub(hub: Hub): string {
   const skills = Object.entries(hub.skills).filter(([, v]) => !!v)
   if (skills.length) tail.skills = Object.fromEntries(skills.map(([k, v]) => [k, encodeSkill(v as Skill)]))
   if (!runnerIsDefault(hub.runner)) tail.runner = hub.runner
+  if (hub.nextRun) tail.nextRun = hub.nextRun
   if (hub.jobs.length) tail.jobs = hub.jobs
   if (hub.requests.length) tail.requests = hub.requests
   if (hub.listener) {
@@ -781,6 +798,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     versionFlows: mergeFlows(base.versionFlows, outside.versionFlows, mine.versionFlows),
     versionNotes: pickObj(base.versionNotes, outside.versionNotes, mine.versionNotes) as Record<string, VersionNote>,
     records: pick(base.records, outside.records, mine.records),
+    nextRun: pick(base.nextRun, outside.nextRun, mine.nextRun),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

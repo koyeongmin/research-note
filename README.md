@@ -61,6 +61,10 @@ the design yourself while you read it, or ask the AI in the conversation to chan
   - Drag the dot on a node's right onto another node to connect them; press a connection and its × removes it.
     Connections that would send data back in a loop are refused.
   - **+ Node** adds a node of the chosen kind; with a node selected, the new one takes its data.
+  - **− / + / 100%** zoom (Ctrl or ⌘ + wheel too) and **Fit** shows the whole graph. Drag the graph's bottom corner to
+    make it taller.
+  - **Full screen** shows the graph over the whole window, with the selected node, or the conversation, on the right.
+    Esc comes back.
 - **Node details**: press a node and, under the graph, edit its name, kind, status (not yet, discussing, decided),
   where it takes data from and sends it to, summary, decisions and settings, open questions, the data it hands on and
   its adopted ideas. **Continue in chat** picks the conversation up at that node's open question.

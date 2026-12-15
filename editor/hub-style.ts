@@ -261,8 +261,21 @@ textarea:disabled, input:disabled { opacity: .7; }
 .flowsec .sechead { margin-bottom: 6px; }
 .ftools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .ftools select { width: auto; }
-.fcanvas { position: relative; overflow: auto; max-height: 56vh; min-height: 180px; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--muted-fg) 22%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
-.fnodes { position: relative; }
+.fcanvas { position: relative; overflow: auto; height: max(420px, calc(var(--mainh, 100vh) - 330px)); min-height: 240px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--muted-fg) 22%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
+.fsizer { position: relative; }
+.fnodes { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.zoom { display: inline-flex; align-items: center; gap: 2px; }
+.zoomval { min-width: 52px; font-variant-numeric: tabular-nums; }
+.flowfull { position: fixed; inset: 0; z-index: 50; display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 12px; padding: 12px; background: var(--bg); }
+.flowfull .flowsec { display: flex; flex-direction: column; min-height: 0; }
+.flowfull .fcanvas { flex: 1 1 auto; height: auto; max-height: none; resize: none; }
+.flowfull .fullside { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.flowfull .fullside.node { overflow-y: auto; }
+.flowfull .fullside .chatpane { flex: 1 1 auto; height: auto; }
+.seg2 { display: inline-flex; align-self: flex-start; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); }
+.seg2 button { border: 0; background: transparent; padding: 4px 14px; border-radius: 6px; cursor: pointer; color: var(--muted-fg); font-weight: 500; }
+.seg2 button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.flowfull .fullside .detail { box-sizing: border-box; }
 .fedges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .fline { fill: none; stroke: var(--muted-fg); stroke-width: 1.6; opacity: .75; }
 .fline.on { stroke: var(--primary); stroke-width: 2.4; opacity: 1; }

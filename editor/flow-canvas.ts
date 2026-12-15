@@ -18,6 +18,8 @@ export type CanvasProps = {
   selected: string | null
   selectedEdge: Edge | null
   editable: boolean
+  /** Drawing scale (1 = actual size). */
+  zoom: number
   kindLabel: (kind: string) => string
   kindColor: (kind: string) => string
   statusLabel: (status: string) => string
@@ -28,7 +30,14 @@ export type CanvasProps = {
   onConnect: (from: string, to: string) => void
   onRemoveEdge: (edge: Edge) => void
   onDrag: (active: boolean) => void
+  /** Ctrl/⌘ + wheel: the new scale, and the drawing point under the pointer with where it sits in
+   *  the visible area, so the view can keep that point in place. */
+  onZoom: (zoom: number, anchor: { x: number; y: number; vx: number; vy: number }) => void
 }
+
+export const ZOOM_MIN = 0.25
+export const ZOOM_MAX = 2
+export const clampZoom = (z: number) => Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) * 100) / 100
 
 const MOVE_THRESHOLD = 4
 /** Room to drag a node past the current edge of the drawing. */
@@ -76,7 +85,10 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
   const temp = s('path', { class: 'fline temp', d: '' })
   svg.appendChild(temp)
 
-  const layer = h('div', { class: 'fnodes', style: `width:${w}px;height:${hgt}px` }, svg)
+  const z = p.zoom
+  const layer = h('div', { class: 'fnodes', style: `width:${w}px;height:${hgt}px;transform:scale(${z})` }, svg)
+  // the scroll area follows the scaled size
+  const sizer = h('div', { class: 'fsizer', style: `width:${Math.ceil(w * z)}px;height:${Math.ceil(hgt * z)}px` }, layer)
   const boxes = new Map<string, HTMLElement>()
 
   const redrawEdges = (id: string) => {
@@ -97,9 +109,10 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
     layer.appendChild(h('button', { type: 'button', class: 'fedgex', style: `left:${mx - 11}px;top:${my - 11}px`, title: p.labels.removeEdge, 'aria-label': p.labels.removeEdge, onclick: () => p.onRemoveEdge(se) }, '×'))
   }
 
-  const local = (ev: PointerEvent): Point => {
+  // pointer position in drawing coordinates (the layer is scaled)
+  const local = (ev: { clientX: number; clientY: number }): Point => {
     const r = layer.getBoundingClientRect()
-    return { x: ev.clientX - r.left, y: ev.clientY - r.top }
+    return { x: (ev.clientX - r.left) / z, y: (ev.clientY - r.top) / z }
   }
 
   for (const n of p.nodes) {
@@ -203,19 +216,27 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
     })
   }
 
-  return h(
+  const view = h(
     'div',
     {
       class: 'fcanvas',
       dataset: { scroll: 'flow' },
       onclick: (ev: Event) => {
         // a press on empty space clears the selection
-        if (ev.target === ev.currentTarget || ev.target === layer || ev.target === svg) {
+        if (ev.target === ev.currentTarget || ev.target === sizer || ev.target === layer || ev.target === svg) {
           if (p.selectedEdge) p.onSelectEdge(null)
           else if (p.selected) p.onSelect(null)
         }
+      },
+      onwheel: (ev: WheelEvent) => {
+        if (!ev.ctrlKey && !ev.metaKey) return
+        ev.preventDefault()
+        const at = local(ev)
+        const r = view.getBoundingClientRect()
+        p.onZoom(clampZoom(z * (ev.deltaY < 0 ? 1.1 : 1 / 1.1)), { x: at.x, y: at.y, vx: ev.clientX - r.left, vy: ev.clientY - r.top })
       }
     },
-    layer
+    sizer
   )
+  return view
 }

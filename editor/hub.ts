@@ -34,7 +34,7 @@ import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/s
 import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
-import { flowCanvas } from './flow-canvas'
+import { clampZoom, flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
@@ -79,6 +79,15 @@ const ui = {
   nodeConfirm: '',
   /** The kind the "+ Node" button adds. */
   newKind: '',
+  /** The graph's scale, and whether it fills the whole window. */
+  zoom: 1,
+  flowFull: false,
+  /** Beside the full-window graph: the selected node, or the conversation. */
+  fullSide: 'node' as 'node' | 'chat',
+  /** Where the graph should scroll after the next render (to keep a zoom's anchor in place). */
+  flowScroll: null as null | [number, number],
+  /** The graph's height when a person resized it (CSS length). */
+  flowHeight: '',
   chatDraft: '',
   /** Agents this screen started for a conversation, until they wait in the file (listener). */
   launched: new Map<string, { agent: AgentId; at: number }>(),
@@ -1001,6 +1010,7 @@ function kindColor(kind: string): string {
 
 function selectNode(id: string | null): void {
   ui.sel = id ? { type: 'node', id } : null
+  if (id) ui.fullSide = 'node'
   ui.selEdge = null
   ui.nodeConfirm = ''
   render()
@@ -1058,6 +1068,32 @@ function arrange(): void {
   }, true)
 }
 
+/** Zooms the graph, keeping the middle of what is in view (or `anchor`) where it is. */
+function setZoom(next: number, anchor?: { x: number; y: number; vx: number; vy: number }): void {
+  const z = clampZoom(next)
+  const view = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+  const a = anchor ?? (view ? { vx: view.clientWidth / 2, vy: view.clientHeight / 2, x: (view.scrollLeft + view.clientWidth / 2) / ui.zoom, y: (view.scrollTop + view.clientHeight / 2) / ui.zoom } : null)
+  ui.zoom = z
+  if (a) ui.flowScroll = [Math.max(0, a.x * z - a.vx), Math.max(0, a.y * z - a.vy)]
+  render()
+}
+
+/** The zoom at which the whole graph fits the visible area. */
+function fitZoom(): void {
+  const view = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+  if (!view) return
+  const size = canvasSize(placeNodes(graphNodes()))
+  ui.zoom = clampZoom(Math.min(1.5, (view.clientWidth - 24) / size.w, (view.clientHeight - 24) / size.h))
+  ui.flowScroll = [0, 0]
+  render()
+}
+
+function setFull(on: boolean): void {
+  ui.flowFull = on
+  ui.flowScroll = null
+  render()
+}
+
 function flowSection(): HTMLElement {
   const nodes = graphNodes()
   const pos = placeNodes(nodes)
@@ -1070,6 +1106,8 @@ function flowSection(): HTMLElement {
     selected: ui.sel?.type === 'node' ? ui.sel.id : null,
     selectedEdge: ui.selEdge,
     editable: editable(),
+    zoom: ui.zoom,
+    onZoom: setZoom,
     kindLabel,
     kindColor,
     statusLabel: (st) => t(`h.flow.status.${st}` as MessageKey),
@@ -1087,9 +1125,10 @@ function flowSection(): HTMLElement {
       }
     }
   })
+  if (ui.flowHeight && !ui.flowFull) canvas.style.height = ui.flowHeight
   return h(
     'section',
-    { class: 'sec flowsec' },
+    { class: `sec flowsec ${ui.flowFull ? 'full' : ''}` },
     h(
       'div',
       { class: 'sechead' },
@@ -1109,7 +1148,17 @@ function flowSection(): HTMLElement {
       { class: 'ftools' },
       kindPick,
       button(`+ ${t('h.flow.addNode')}`, () => addNode(ui.newKind || kinds[0]?.[0] || 'other'), 'btn small', { disabled: !editable(), title: t('h.flow.addNodeTip') }),
-      button(t('h.flow.arrange'), arrange, 'btn small ghost', { disabled: !editable() || !nodes.some((n) => n.pos), title: t('h.flow.arrangeTip') })
+      button(t('h.flow.arrange'), arrange, 'btn small ghost', { disabled: !editable() || !nodes.some((n) => n.pos), title: t('h.flow.arrangeTip') }),
+      h('span', { class: 'grow' }),
+      h(
+        'div',
+        { class: 'zoom', role: 'group', 'aria-label': t('h.flow.zoom') },
+        button('−', () => setZoom(ui.zoom / 1.2), 'btn small', { title: t('h.flow.zoomOut'), 'aria-label': t('h.flow.zoomOut'), disabled: ui.zoom <= 0.25 }),
+        button(`${Math.round(ui.zoom * 100)}%`, () => setZoom(1), 'btn small ghost zoomval', { title: t('h.flow.zoomReset') }),
+        button('+', () => setZoom(ui.zoom * 1.2), 'btn small', { title: t('h.flow.zoomIn'), 'aria-label': t('h.flow.zoomIn'), disabled: ui.zoom >= 2 }),
+        button(t('h.flow.fit'), fitZoom, 'btn small ghost', { title: t('h.flow.fitTip') })
+      ),
+      button(ui.flowFull ? t('h.flow.fullExit') : t('h.flow.full'), () => setFull(!ui.flowFull), 'btn small', { title: ui.flowFull ? t('h.flow.fullExitTip') : t('h.flow.fullTip') })
     ),
     nodes.length ? canvas : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto'))
   )
@@ -1303,9 +1352,31 @@ function designStage(): HTMLElement {
     h(
       'div',
       { class: 'designgrid' },
-      h('div', { class: 'dleft', dataset: { scroll: 'left' } }, flowSection(), detailPanel(), legacySection(), refsSection()),
-      chatPane()
-    )
+      ui.flowFull
+        ? h('div', { class: 'dleft', dataset: { scroll: 'left' } }, h('p', { class: 'muted empty' }, t('h.flow.fullOn')), legacySection(), refsSection())
+        : h('div', { class: 'dleft', dataset: { scroll: 'left' } }, flowSection(), detailPanel(), legacySection(), refsSection()),
+      ui.flowFull && ui.fullSide === 'chat' ? h('aside', { class: 'sec chat chatpane' }, h('p', { class: 'muted' }, t('h.flow.fullOn'))) : chatPane()
+    ),
+    // the graph over the whole window, with the selected node beside it
+    ui.flowFull
+      ? h(
+          'div',
+          { class: 'flowfull', role: 'dialog', 'aria-label': t('h.flow.title') },
+          flowSection(),
+          h(
+            'div',
+            { class: `fullside ${ui.fullSide}` },
+            h(
+              'div',
+              { class: 'seg2', role: 'tablist' },
+              (['node', 'chat'] as const).map((k) =>
+                button(t(k === 'node' ? 'h.flow.sideNode' : 'h.sub.chat'), () => { ui.fullSide = k; render() }, ui.fullSide === k ? 'on' : '', { role: 'tab', 'aria-selected': ui.fullSide === k ? 'true' : 'false' })
+              )
+            ),
+            ui.fullSide === 'chat' ? chatPane() : detailPanel()
+          )
+        )
+      : null
   )
 }
 
@@ -1607,7 +1678,7 @@ let dragging = false
 // person was looking at (stage, sub-tab, scroll, open cards, an unsent message) is kept per note
 // (its createdAt) in the plugin's storage and put back when the note opens again.
 
-type View = { stage: Stage; sel: Sel; scroll: number; chatDraft: string; openIdeas: string[]; flow?: [number, number] }
+type View = { stage: Stage; sel: Sel; scroll: number; chatDraft: string; openIdeas: string[]; flow?: [number, number]; zoom?: number }
 const VIEW_KEY = (note: string) => `view:${note}`
 let viewReady = false
 let viewTimer: ReturnType<typeof setTimeout> | null = null
@@ -1617,7 +1688,7 @@ function currentView(): View {
   const canvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
   // the design stage scrolls its left column; other stages scroll the page
   const left = app.querySelector<HTMLElement>('[data-scroll="left"]')
-  return { stage: ui.stage, sel: ui.sel, scroll: (left ?? app.querySelector('main'))?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas], flow: canvas ? [canvas.scrollLeft, canvas.scrollTop] : undefined }
+  return { stage: ui.stage, sel: ui.sel, scroll: (left ?? app.querySelector('main'))?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas], flow: canvas ? [canvas.scrollLeft, canvas.scrollTop] : undefined, zoom: ui.zoom }
 }
 
 function saveView(): void {
@@ -1638,6 +1709,7 @@ async function restoreView(): Promise<void> {
     const v = (await orca.storage.get(VIEW_KEY(hub.createdAt))) as Partial<View> | null
     if (!v || typeof v !== 'object') return
     if (STAGES.some(([id]) => id === v.stage)) ui.stage = v.stage as Stage
+    if (typeof v.zoom === 'number' && Number.isFinite(v.zoom)) ui.zoom = clampZoom(v.zoom)
     const sel = v.sel as Sel | undefined
     if (sel && (sel.type === 'node' || sel.type === 'idea') && typeof sel.id === 'string') ui.sel = { type: sel.type, id: sel.id }
     if (typeof v.chatDraft === 'string' && !ui.chatDraft) ui.chatDraft = v.chatDraft
@@ -1674,6 +1746,9 @@ function render(): void {
   const log = app.querySelector<HTMLElement>('[data-scroll="chat"]')
   const logTop = log?.scrollTop ?? 0
   const logAtEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 40
+  // a graph the person resized keeps its height
+  const oldCanvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+  if (oldCanvas && !ui.flowFull && oldCanvas.style.height) ui.flowHeight = oldCanvas.style.height
   const kept = ['flow', 'ideas', 'left'].map((k) => {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
@@ -1694,6 +1769,11 @@ function render(): void {
   for (const [k, at] of kept) {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     if (el && at) [el.scrollLeft, el.scrollTop] = at
+  }
+  if (ui.flowScroll) {
+    const el = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+    if (el) [el.scrollLeft, el.scrollTop] = ui.flowScroll
+    ui.flowScroll = null
   }
   saveView()
   const nextLog = app.querySelector<HTMLElement>('[data-scroll="chat"]')
@@ -1748,6 +1828,10 @@ async function boot(): Promise<void> {
   await restoreView()
   // scrolling and typing change the view without a render
   document.addEventListener('scroll', saveView, true)
+  // Esc leaves the full-window graph
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && ui.flowFull) setFull(false)
+  })
   // the design stage is as tall as the window
   window.addEventListener('resize', () => {
     const main = app.querySelector('main')

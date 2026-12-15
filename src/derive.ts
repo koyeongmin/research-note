@@ -15,7 +15,7 @@ import type {
   VersionSummary
 } from './model'
 
-export const STATUSES: VersionStatus[] = ['draft', 'running', 'success', 'failed', 'abandoned']
+export const STATUSES: VersionStatus[] = ['draft', 'running', 'done', 'success', 'failed', 'abandoned']
 export const MAX_SERIES = 400
 export const BUNDLE_SCHEMA = 'rnote.bundle/1'
 

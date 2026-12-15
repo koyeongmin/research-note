@@ -2,7 +2,7 @@
 import { t, type MessageKey } from './i18n'
 import type { Json, VersionStatus } from './model'
 
-export const STATUSES: VersionStatus[] = ['draft', 'running', 'success', 'failed', 'abandoned']
+export const STATUSES: VersionStatus[] = ['draft', 'running', 'done', 'success', 'failed', 'abandoned']
 
 /** A version status in the current language. */
 export function statusLabel(status: VersionStatus): string {
@@ -12,6 +12,7 @@ export function statusLabel(status: VersionStatus): string {
 export const STATUS_TONE: Record<VersionStatus, 'neutral' | 'accent' | 'success' | 'warning' | 'danger'> = {
   draft: 'neutral',
   running: 'accent',
+  done: 'neutral',
   success: 'success',
   failed: 'danger',
   abandoned: 'warning'

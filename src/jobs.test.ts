@@ -56,7 +56,7 @@ const readJob = async (root: string, id: string) => JSON.parse(await fs.readFile
 
 test('rnote.py run: the command runs detached, its run and metrics are linked, the note sees it', async () => {
   const root = await project()
-  const started = await rnote(root, ['run', '--version', 'v002', '--title', 'quick', '--author', 'claude', '--', 'python3', 'train.py', '3'])
+  const started = await rnote(root, ['run', '--title', 'quick', '--author', 'claude', '--', 'python3', 'train.py', '3'])
   assert.equal(started.code, 0, started.out)
   const id = jobIdOf(started.out)
   assert.ok(id, started.out)
@@ -68,12 +68,20 @@ test('rnote.py run: the command runs detached, its run and metrics are linked, t
   const job = await readJob(root, id)
   assert.equal(job.status, 'finished')
   assert.equal(job.exitCode, 0)
-  assert.equal(job.version, 'v002')
+  assert.equal(job.version, 'v001', 'the first run makes v001')
   assert.equal(job.runs.length, 1)
   assert.equal(job.metrics.best, 0.5)
   const run = JSON.parse(await fs.readFile(join(root, `.rnote/runs/${job.runs[0]}.json`), 'utf8'))
   assert.equal(run.job, id)
-  assert.equal(run.version, 'v002')
+  assert.equal(run.version, 'v001')
+  // the runner settles the version once the run is over: locked, trained
+  const deadline = Date.now() + 20000
+  let ver = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v001.json'), 'utf8'))
+  while (ver.status !== 'done' && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200))
+    ver = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v001.json'), 'utf8'))
+  }
+  assert.deepEqual([ver.locked, ver.status], [true, 'done'])
 
   const hub = await readHub(root)
   assert.equal(hub.jobs.length, 1)
@@ -87,7 +95,7 @@ test('rnote.py run: the command runs detached, its run and metrics are linked, t
 
   assert.equal(await fs.readFile(join(root, '.rnote/jobs/.gitignore'), 'utf8'), '*.log\n*.stop\n*.tmp\n*.sh\n')
   const list = await rnote(root, ['jobs'])
-  assert.ok(list.out.includes(`${id} [finished] v002 quick`), list.out)
+  assert.ok(list.out.includes(`${id} [finished] v001 quick`), list.out)
 })
 
 test('a failing command is recorded as failed with its exit code', async () => {
@@ -203,7 +211,7 @@ test('refreshTools updates the helper, guide and marked rules of a set-up projec
 
 test('store.startJob starts a run with the note\'s fields; bad fields never reach the command line', async () => {
   const root = await project()
-  const id = await store.startJob(root, 'python3 train.py 2', { title: 'from the note', version: 'v001', gpu: '0' })
+  const id = await store.startJob(root, 'python3 train.py 2', { title: 'from the note', version: '', gpu: '0' })
   assert.match(id, /^j-\d{8}-\d{6}-[0-9a-f]{6}$/)
   const waited = await rnote(root, ['wait', id, '--minutes', '0.5'])
   assert.equal(waited.code, 0, waited.out)

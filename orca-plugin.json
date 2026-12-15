@@ -29,26 +29,12 @@
         ],
         "entry": "editor/hub.ts",
         "frame": "isolated"
-      },
-      {
-        "id": "dashboard",
-        "title": "연구노트 대시보드 · Dashboard",
-        "extensions": [
-          ".rnote"
-        ],
-        "entry": "editor/main.ts",
-        "frame": "isolated"
       }
     ],
     "commands": [
       {
         "id": "rnote.open",
         "title": "연구노트: 열기 · Research Note: Open",
-        "when": "workspace"
-      },
-      {
-        "id": "rnote.openDashboard",
-        "title": "연구노트: 대시보드 열기 · Research Note: Open dashboard",
         "when": "workspace"
       },
       {

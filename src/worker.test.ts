@@ -46,7 +46,7 @@ test('reports no workspace plainly', async () => {
   await worker.deactivate()
 })
 
-test('a remote workspace lists what the dashboard reported and opens the bundle there', async () => {
+test('a remote workspace lists what the note reported and opens the note there', async () => {
   const root = await makeProject()
   const host = hostFor(root, { hostId: 'runtime:gpu-server' })
   const worker = await mountWorker(main, { host })
@@ -59,7 +59,7 @@ test('a remote workspace lists what the dashboard reported and opens the bundle 
   state = await worker.request('project.state')
   assert.deepEqual(state.kind === 'remote' && state.versions?.map((v) => v.id), ['v001', 'v002'])
   assert.deepEqual(await worker.request('dashboard.open', { id: 'v002' }), { opened: true })
-  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/dashboard.rnote' })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -80,22 +80,23 @@ test('setup creates .rnote and the status bar shows the newest version', async (
     visible: true,
     text: '연구노트 · 버전 0',
     tone: 'neutral',
-    tooltip: '아직 기록된 버전이 없어요. 눌러서 대시보드 열기'
+    tooltip: '아직 기록된 버전이 없어요. 눌러서 연구노트 열기'
   })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
 
-test('dashboard.open opens the dashboard file and remembers the version', async () => {
+test('dashboard.open opens the research note at that version', async () => {
   const root = await makeProject()
   const host = hostFor(root)
   const worker = await mountWorker(main, { host })
   assert.deepEqual(await worker.request('dashboard.open', { id: 'v001' }), { opened: true })
-  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/dashboard.rnote' })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
   assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'dashboard.select', payload: { id: 'v001' } })
   assert.deepEqual(await worker.request('dashboard.selected'), { id: 'v001' })
-  // opening refreshes the bundle the editor reads
-  const bundle = parseBundle(await fs.readFile(join(root, '.rnote/dashboard.rnote'), 'utf8'))
+  // opening refreshes the records the note carries
+  const hub = JSON.parse(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
+  const bundle = parseBundle(hub.records)
   assert.deepEqual(bundle?.versions.map((v) => v.id), ['v001', 'v002'])
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
@@ -145,7 +146,7 @@ test('an unlisted workspace is treated as remote and opened by its context id', 
   const state = await worker.request('project.state')
   assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null })
   assert.deepEqual(await worker.request('dashboard.open', { id: null }), { opened: true })
-  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.rnote/dashboard.rnote' })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.rnote/project.rnote' })
   await worker.deactivate()
 })
 

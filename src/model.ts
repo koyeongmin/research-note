@@ -4,7 +4,7 @@
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
-export type VersionStatus = 'draft' | 'running' | 'success' | 'failed' | 'abandoned'
+export type VersionStatus = 'draft' | 'running' | 'done' | 'success' | 'failed' | 'abandoned'
 
 export type ArchNode = {
   id: string
@@ -69,6 +69,14 @@ export type VersionRecord = {
   result: string
   tags: string[]
   git: GitInfo | null
+  /** Training started for it: it no longer changes (older records: every status but draft). */
+  locked?: boolean
+  /** The project's code when training started (a git commit at refs/rnote/<id>). */
+  snapshot?: { ref: string; commit: string; at?: string; skipped?: string[] } | null
+  /** The version it was copied from ("New version"). */
+  from?: string
+  /** Opened from an older version: where the code before it was kept. */
+  restored?: { backup: string; removed?: number } | null
 }
 
 export type MetricPoint = { t?: number; step?: number } & Record<string, Json>

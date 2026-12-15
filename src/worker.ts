@@ -1,8 +1,9 @@
 // The plugin's worker. For a project on this machine it reads and writes .rnote/ (src/store.ts),
-// watches it, and keeps .rnote/dashboard.rnote (the bundle the dashboard editor draws) current.
-// For a project on another machine (SSH, or a paired Orca server viewed from this PC) it cannot
-// touch the disk: python/rnote.py on that machine keeps the bundle current, Orca hands the file to
-// the dashboard editor, and the editor reports what it read back here for the panel.
+// watches it, and keeps the records in .rnote/project.rnote (`records`, which the research note's
+// experiment tab draws) current. For a project on another machine (SSH, or a paired Orca server
+// viewed from this PC) it cannot touch the disk: python/rnote.py on that machine keeps the records
+// current, Orca hands the file to the research note, and the note reports its versions back here
+// for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
 import { watch, type FSWatcher } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -12,7 +13,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type MessageKey } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
-import { cleanHpEdit, cleanJobStart, HUB_FILE, hubTemplate } from './hub'
+import { cleanHpEdit, cleanJobStart, cleanVersionAction, HUB_FILE, hubTemplate } from './hub'
 import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
@@ -33,7 +34,6 @@ type Report = { versions: VersionSummary[]; at: number }
 const STATUS_ITEM = 'rnote'
 const SELECTED_KEY = 'selected'
 const REPORT_KEY = (workspaceId: string) => `report:${workspaceId}`
-const DASHBOARD_PATH = `${store.DIR}/${store.DASHBOARD_FILE}`
 const HUB_PATH = `${store.DIR}/${HUB_FILE}`
 /** Set once the hub file is known to exist in a remote workspace, so later opens skip the terminal. */
 const HUB_KEY = (workspaceId: string) => `hub:${workspaceId}`
@@ -185,6 +185,8 @@ const HELPER_RESCAN_MS = 15000
 const pendingLaunches: { agent: AgentId; workspaceId: string; choice: ModelChoice; at: number }[] = []
 const PENDING_LAUNCH_MS = 30000
 let codexCache: { at: number; models: ModelOption[] } | null = null
+/** Bumped by deactivate(): work still in flight from an older activation must not start watches. */
+let generation = 0
 
 /** Codex's own model cache on this machine; empty when Codex isn't set up here. */
 async function codexModels(): Promise<ModelOption[]> {
@@ -200,6 +202,7 @@ async function codexModels(): Promise<ModelOption[]> {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  const gen = generation
   /**
    * agent.launch with a model and effort: agent.launch takes neither, so they wait here for the
    * agent.launch.before hook, which adds them to this launch only (a person's own launches are
@@ -294,6 +297,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   function startWatch(root: string, initialized: boolean): void {
+    if (gen !== generation) return
     if (watched?.root === root && watched.recursive === initialized) return
     watched?.watcher.close()
     watched = null
@@ -332,39 +336,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     return project
   }
 
+  /** Opens the research note on its experiment tab, at version `id` (the old dashboard's place). */
   async function openDashboard(id?: string | null): Promise<{ opened: boolean; reason?: string }> {
-    const project = await current()
-    if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
-    if (project.kind === 'ok') {
-      if (!(await store.isInitialized(project.root))) return { opened: false, reason: t('w.startFirst') }
-      await store.writeBundle(project.root)
-    }
     if (id !== undefined) {
       selected = id
       await orca.storage.set(SELECTED_KEY, id)
     }
-    try {
-      // editor.open takes a path relative to the workspace, on whichever machine holds it
+    const project = await current()
+    let r: { opened: boolean; reason?: string }
+    if (project.kind === 'remote') {
+      // the versions came from the note there, so it exists: just open it
       try {
-        await orca.host.call('editor.open', { workspaceId: project.workspaceId, path: DASHBOARD_PATH })
-      } catch (first) {
-        const other = project.kind === 'remote' ? project.contextId : undefined
-        if (!other || other === project.workspaceId) throw first
-        log(`editor.open with list id failed (${message(first)}); retrying with the context id`)
-        await orca.host.call('editor.open', { workspaceId: other, path: DASHBOARD_PATH })
+        await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }))
+        r = { opened: true }
+      } catch (e) {
+        r = { opened: false, reason: message(e) }
       }
-    } catch (e) {
-      log(`editor.open: ${message(e)}`)
-      return {
-        opened: false,
-        reason:
-          project.kind === 'remote'
-            ? t('w.openFailedRemote', { path: DASHBOARD_PATH, error: message(e) })
-            : message(e)
-      }
+    } else {
+      r = await openHub()
     }
-    orca.panels.post('dashboard.select', { id: selected })
-    return { opened: true }
+    if (r.opened) orca.panels.post('dashboard.select', { id: selected })
+    return r.reason ? { opened: r.opened, reason: r.reason } : { opened: r.opened }
   }
 
   type Attempt = { method: string; workspaceId: string; error: string }
@@ -448,6 +440,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       if (project.kind === 'ok') {
         await store.ensureHub(project.root)
+        if (await store.isInitialized(project.root)) await store.writeBundle(project.root).catch(() => false)
         startWatch(project.root, true)
       } else if (created) {
         await orca.storage.set(HUB_KEY(project.workspaceId), Date.now())
@@ -605,6 +598,23 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, reason: failed ? (e as Error).message : jobError(e), ...(failed ? { failed } : {}) }
     }
   })
+  orca.panels.handle('version.draft', async ({ from, discard, note }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, note)
+    if (other) return { ok: false, reason: other }
+    const action = cleanVersionAction(discard ? 'discard' : 'new', { from, discard })
+    if (!action) return { ok: false, reason: 'bad version id' }
+    try {
+      const id = await store.draftVersion(project.root, { ...action, author: 'user' })
+      await store.writeBundle(project.root)
+      return { ok: true, id }
+    } catch (e) {
+      return { ok: false, reason: message(e) }
+    }
+  })
+
   orca.panels.handle('hparams.read', async ({ file, note }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
@@ -693,11 +703,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     return r.opened ? t('w.hubOpened') : r.reason ?? t('w.cannotOpen')
   })
 
-  orca.commands.register('rnote.openDashboard', async () => {
-    const r = await openDashboard()
-    return r.opened ? t('w.opened') : r.reason ?? t('w.cannotOpen')
-  })
-
   orca.commands.register('rnote.setup', async () => {
     const project = await requireLocal()
     await store.setup(project.root, { agentFiles: true, lang: getLang() })
@@ -781,6 +786,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         continue
       }
       if (!(await store.hasDir(w.path))) continue
+      if (gen !== generation) return
+      if (helperWatches.has(w.path)) continue
       try {
         const watcher = watch(join(w.path, store.DIR), (_event, file) => {
           if (String(file ?? '') === HUB_FILE) helperSchedule(w.path, w.id)
@@ -815,6 +822,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 export function deactivate(): void {
+  generation++
   if (helperTimer) clearInterval(helperTimer)
   helperTimer = null
   for (const w of helperWatches.values()) w.close()

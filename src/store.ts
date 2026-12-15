@@ -231,16 +231,31 @@ export async function helperOutdated(root: string): Promise<boolean> {
   }
 }
 
-/** Rewrites .rnote/dashboard.rnote: every record in one JSON bundle the dashboard editor reads. */
-export async function writeBundle(root: string): Promise<void> {
-  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
-  await writeAtomic(paths(root).dashboard, JSON.stringify(makeBundle(versions, runs, nowIso())))
+/** Every version and run as the JSON text the research note keeps (`records`); rnote.py's
+ *  bundle_text writes the same. */
+export function recordsText(versions: VersionRecord[], runs: RunRecord[]): string {
+  const { generatedAt: _, ...bundle } = makeBundle(versions, runs, '')
+  return JSON.stringify(bundle)
 }
 
-/** The bundle is derived (rebuilt from versions/ and runs/), so git can ignore it. */
-const GITIGNORE = 'dashboard.rnote\n*.tmp\n'
+/** Puts every record into the research note file (`records`), where its experiment tab draws them;
+ *  unchanged records aren't written again. The older separate dashboard file is removed. */
+export async function writeBundle(root: string): Promise<boolean> {
+  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
+  const text = recordsText(versions, runs)
+  await fs.rm(paths(root).dashboard, { force: true })
+  const hub = await readHub(root)
+  if (!hub) return false
+  try {
+    if (hub.records && JSON.stringify(JSON.parse(hub.records)) === text) return false
+  } catch {
+    // unreadable: write it again
+  }
+  return updateHub(root, (h) => { h.records = text })
+}
 
-/** Creates .rnote/ and refreshes the helper, guide and dashboard file; never touches records. */
+const GITIGNORE = '*.tmp\n'
+
 /** Moves a DL Version Tracker folder (.dlvt/) to .rnote/, keeping its records. */
 export async function migrateLegacy(root: string): Promise<boolean> {
   const legacy = join(root, `.${LEGACY_NAME}`)
@@ -250,6 +265,7 @@ export async function migrateLegacy(root: string): Promise<boolean> {
   return true
 }
 
+/** Creates .rnote/ and refreshes the helper and guide; never changes version or run records. */
 export async function setup(root: string, opts: { agentFiles: boolean; lang?: Lang }): Promise<void> {
   const lang = opts.lang ?? 'ko'
   await migrateLegacy(root)
@@ -464,6 +480,40 @@ export async function startJob(root: string, command: string, job: JobStart, aut
     throw new JobStartError('failed', r.out.trim().slice(-1500))
   }
   throw new JobStartError('no-python')
+}
+
+/** Runs .rnote/rnote.py with these arguments in the project; its output, or why it failed. */
+async function rnote(root: string, args: string[], timeout = 60000): Promise<{ ok: boolean; out: string }> {
+  for (const python of PYTHONS) {
+    const r = await new Promise<{ code: number | string; out: string }>((resolve) => {
+      execFile(python, ['.rnote/rnote.py', ...args], { cwd: root, timeout, windowsHide: true }, (err, stdout, stderr) => {
+        const code = err ? ((err as { code?: number | string }).code ?? 1) : 0
+        resolve({ code: code as number | string, out: `${stdout}${stderr}` })
+      })
+    })
+    if (r.code === 'ENOENT') continue
+    return { ok: r.code === 0, out: r.out.trim() }
+  }
+  return { ok: false, out: 'python not found' }
+}
+
+export class DraftError extends Error {}
+
+/** "New version": opens the next version as a draft copied from `from` (rnote.py draft), or
+ *  discards the open draft `discard`. Resolves to the draft's id (or the discarded one's). */
+export async function draftVersion(root: string, req: { from?: string; discard?: string; author?: string }): Promise<string> {
+  if (!(await exists(paths(root).helper))) throw new DraftError('not set up')
+  await refreshTools(root) // an older rnote.py has no `draft`
+  const args = req.discard ? ['draft', '--discard', req.discard] : ['draft', '--json', '--author', req.author ?? 'user', ...(req.from ? ['--from', req.from] : [])]
+  const r = await rnote(root, args, 120000)
+  if (!r.ok) throw new DraftError(r.out.slice(-1500))
+  if (req.discard) return req.discard
+  try {
+    const rec = JSON.parse(r.out.split('\n').filter(Boolean).pop() ?? '') as { id?: string }
+    return String(rec.id ?? '')
+  } catch {
+    return ''
+  }
 }
 
 function nowIso(): string {

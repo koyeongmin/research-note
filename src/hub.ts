@@ -147,13 +147,16 @@ export type AgentRequest = {
   effort?: string
   /** The first turn of a design conversation (later turns reach its agent through the file); or
    *  `job`: start a training run, `prompt` being its command (no agent involved);
-   *  `hparams`: change values in the config file, `prompt` being its path. */
-  kind?: 'chat' | 'job' | 'hparams'
+   *  `hparams`: change values in the config file, `prompt` being its path;
+   *  `version`: open a draft ("New version") or discard one, `prompt` being 'new' or 'discard'. */
+  kind?: 'chat' | 'job' | 'hparams' | 'version'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
   /** For hparams: the values to write (only if the file is still as it was read). */
   hparams?: HpEdit
+  /** For version: the version to copy, or the draft to discard. */
+  version?: VersionAction
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -312,9 +315,20 @@ export type Hub = {
   jobs: Job[]
   /** Where runs happen (on the server, or in a docker container); rnote.py reads it too. */
   runner: Runner
+  /** Each version's data-flow graph (a copy of its source's, or of the design's, made by rnote.py
+   *  when the version opens; a draft's is changed here). */
+  versionFlows: Record<string, FlowStage[]>
+  /** A draft's title and idea as the person typed them; rnote.py moves them into the record when
+   *  training starts. */
+  versionNotes: Record<string, VersionNote>
+  /** Every version and run as one JSON text (python/rnote.py keeps it current); read-only here. */
+  records: string
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
+
+export type VersionNote = { title?: string; idea?: string }
+export const VERSION_KEY_RE = /^v\d{3,6}$/
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
@@ -372,8 +386,31 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     const hp = o.hparams && typeof o.hparams === 'object' ? cleanHpEdit(o.hparams) : null
     if (hp) r.hparams = hp
   }
+  if (o.kind === 'version') {
+    r.kind = 'version'
+    // a request whose version was dropped as malformed must not read back as "copy the newest"
+    const va = o.version && typeof o.version === 'object' ? cleanVersionAction(r.prompt, o.version) : null
+    if (va) r.version = va
+  }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
+}
+
+/** "New version" (copy `from`, default the newest) or discarding the draft `discard`. */
+export type VersionAction = { from?: string; discard?: string }
+
+export function cleanVersionAction(action: string, v: unknown): VersionAction | null {
+  const o = obj(v)
+  if (action === 'new') {
+    const from = str(o.from)
+    if (from && !VERSION_KEY_RE.test(from)) return null
+    return from ? { from } : {}
+  }
+  if (action === 'discard') {
+    const id = str(o.discard)
+    return VERSION_KEY_RE.test(id) ? { discard: id } : null
+  }
+  return null
 }
 
 const lines = (v: unknown): string[] =>
@@ -527,6 +564,9 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     listener: null,
     jobs: [],
     runner: defaultRunner(),
+    versionFlows: {},
+    versionNotes: {},
+    records: '',
     extra: {}
   }
 }
@@ -563,7 +603,20 @@ export function normalizeHub(input: unknown): Hub {
   hub.listener = normListener(o.listener)
   hub.jobs = uniqueIds((Array.isArray(o.jobs) ? o.jobs : []).map(normJob).filter((x): x is Job => !!x)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   hub.runner = normRunner(o.runner)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(obj(o.versionFlows))) {
+    if (!VERSION_KEY_RE.test(k) || !Array.isArray(v)) continue
+    hub.versionFlows[k] = uniqueIds(v.map(normFlow).filter((x): x is FlowStage => !!x))
+  }
+  for (const [k, v] of Object.entries(obj(o.versionNotes))) {
+    if (!VERSION_KEY_RE.test(k)) continue
+    const n = obj(v)
+    const note: VersionNote = {}
+    if (typeof n.title === 'string') note.title = n.title.slice(0, 300)
+    if (typeof n.idea === 'string') note.idea = n.idea.slice(0, 2000)
+    if (Object.keys(note).length) hub.versionNotes[k] = note
+  }
+  hub.records = typeof o.records === 'string' ? o.records : ''
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -593,9 +646,13 @@ export function encodeHub(hub: Hub): string {
     const { codexModels, dockerImages, ...helper } = hub.helper
     tail.helper = { ...helper, ...(codexModels?.length ? { codexModels: encodeModelList(codexModels) } : {}), ...(dockerImages?.length ? { dockerImages } : {}) }
   }
+  if (Object.keys(hub.versionNotes).length) tail.versionNotes = hub.versionNotes
+  if (Object.keys(hub.versionFlows).length) tail.versionFlows = hub.versionFlows
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
-  return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra }, null, 2)}\n`
+  // the records last: one long line agents can skip
+  const records = hub.records ? { records: hub.records } : {}
+  return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra, ...records }, null, 2)}\n`
 }
 
 /** The tiny file the worker creates; the editor fills in the rest on first edit. */
@@ -690,6 +747,15 @@ function pickObj(base: object, outside: object, mine: object): object {
   return out
 }
 
+function mergeFlows(base: Record<string, FlowStage[]>, outside: Record<string, FlowStage[]>, mine: Record<string, FlowStage[]>): Record<string, FlowStage[]> {
+  const out: Record<string, FlowStage[]> = {}
+  for (const k of new Set([...Object.keys(base), ...Object.keys(outside), ...Object.keys(mine)])) {
+    const v = base[k] && outside[k] && mine[k] ? mergeList(base[k], outside[k], mine[k]) : pick(base[k], outside[k], mine[k])
+    if (v) out[k] = v
+  }
+  return out
+}
+
 /** Three-way merge of the hub: `base` is what both sides started from. */
 export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
   const design = {} as Design
@@ -712,6 +778,9 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     listener: pick(base.listener, outside.listener, mine.listener),
     runner: pickObj(base.runner, outside.runner, mine.runner) as Runner,
     jobs: mergeList(base.jobs, outside.jobs, mine.jobs).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    versionFlows: mergeFlows(base.versionFlows, outside.versionFlows, mine.versionFlows),
+    versionNotes: pickObj(base.versionNotes, outside.versionNotes, mine.versionNotes) as Record<string, VersionNote>,
+    records: pick(base.records, outside.records, mine.records),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

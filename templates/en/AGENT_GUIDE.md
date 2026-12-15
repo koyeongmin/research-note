@@ -13,12 +13,21 @@ python .rnote/rnote.py show          # details of the newest version (show v003 
 
 Check the history first so you don't repeat an attempt that already failed.
 
-## When you changed the model, data, training code or hyperparameters
+## A version opens as a draft and is locked when training starts
 
-Create a **new version** before you finish. Several files changed for one intent are still one version.
+A version is one round of "idea → change → experiment". It opens as a **draft**, and starting training with it **locks** it.
+
+- The person opens a new version with "New version" in the research note's Experiments tab (it copies an earlier version; from an older one, the code goes back to it too).
+  Don't create versions yourself with `rnote.py new`. If there is no open draft and the experiment must change, ask the person first;
+  if they agree, open one with `python .rnote/rnote.py draft` (copies the newest) or `draft --from v003` (restores that version's code, then copies it).
+- `python .rnote/rnote.py draft --show` prints the open draft. Change the model, data processing, training code and config in this draft,
+  and write what you changed into it. Several files changed for one intent are the same draft.
+- Starting training with it (`rnote.py run`) keeps the code as it is in git (`refs/rnote/<version>`; branches and commits are untouched) and locks the version.
+  Don't change a locked version's code or settings. If its runs all fail or are stopped and none finished, it opens again as a draft.
+- With no versions yet, the first `run` creates v001 and locks it.
 
 ```bash
-python .rnote/rnote.py new --author claude \
+python .rnote/rnote.py update v004 --author claude \
   --title "Short title (e.g. Add SE block)" \
   --idea "Why try this: the hypothesis or motivation" \
   --summary "What changed, in a sentence or two" \
@@ -29,7 +38,7 @@ python .rnote/rnote.py new --author claude \
   --flow "Model: ResNet18-SE" --flow "Loss: CrossEntropy + label smoothing 0.1"
 ```
 
-- Use your own name for `--author` (`claude`, `codex`, ...).
+- Use your own name for `--author` (`claude`, `codex`, ...). `--change` and `--hparam` add up; the rest replace.
 - `--hparam` may list **only the values that changed** (the rest are inherited from the parent version). Values parse as JSON.
 - `--flow` lists the steps the data goes through, in order. Leave it out when the data flow did not change (the parent's is inherited).
 - When the training code calls `rnote.log(...)`, the real architecture, hyperparameters and metrics are recorded at run time.
@@ -57,7 +66,7 @@ exit code and metrics are recorded in `.rnote/jobs/` and shown in the research n
 in the Experiment tab).
 
 ```bash
-python .rnote/rnote.py run --version v003 --title "SE block, lr 3e-4" --author claude --gpu 0 \
+python .rnote/rnote.py run --title "SE block, lr 3e-4" --author claude --gpu 0 \
   -- python train.py --lr 3e-4 --epochs 100
 python .rnote/rnote.py jobs                 # runs and their status (running, finished, failed, stopped, lost)
 python .rnote/rnote.py job j-20250101-093000-1a2b    # details and the last output
@@ -67,7 +76,8 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
 
 - If the research note sets the run environment to docker (`runner` in `.rnote/project.rnote`), `run` runs the command in a container of that image.
   Run short tests with `run` too, so they run where training does. Don't call `docker run` yourself; use `--host` only when it must run on the server itself.
-- The command follows `--`. With `--version`, the training code's `rnote.log(...)` attaches to that version, and the run is shown under it.
+- The command follows `--`. Without a version it runs as the open draft (else the newest version), and the training code's `rnote.log(...)` attaches to it.
+  A locked newest version runs again only with unchanged code (another seed, say). With changed code, or an older version, `run` refuses: a new draft is needed.
 - After starting, only check that it started well: a few minutes later, look at `job <id>` for errors in the output.
   Don't wait for training to finish (an agent's waits are time-limited). Read the results later with `job <id>` or `runs`.
 - To run somewhere other than the research note says, give it outright: `--docker-image IMAGE`, `--docker-script SCRIPT_FILE` or `--host`.
@@ -81,7 +91,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
   adapted copy inside the project (e.g. `scripts/docker_run.sh`) and use it with `--docker-script`. The copy passes `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<path>` and `-e RNOTE_JOB -e RNOTE_ROOT=<path>`, and runs the command without `-it`. To pass the command on as one line (`bash -lc`), use `$RNOTE_COMMAND`, which keeps its quotes (`"$*"` loses them).
   If you ran it differently from what was asked, say plainly in the conversation what you changed and how.
-- If you made a version, mark it `update <version> --status running` when training starts, and update it as below once the results are in.
+- `run` sets the version's status (`running` when it starts, `done` once a run finished). Update it as below once the results are in.
 
 ## Hyperparameters live in one config file
 
@@ -110,7 +120,7 @@ model:
 
 ## When the experiment has a result
 
-Update the same version. Do not create a new one.
+Update the same version. Do not create a new one. Results (`--status`, `--result`, `--metric`) go into locked versions too.
 
 ```bash
 python .rnote/rnote.py update v003 --status failed \
@@ -118,11 +128,12 @@ python .rnote/rnote.py update v003 --status failed \
   --metric val_acc=0.81
 ```
 
-- `--status`: `draft` (code changed only) · `running` (training) · `success` (improved / goal met) · `failed` (worse / doesn't work) · `abandoned` (stopped)
+- `--status`: `draft` · `running` (training) · `done` (trained, not judged yet) · `success` (improved / goal met) · `failed` (worse / doesn't work) · `abandoned` (stopped)
 - `--result` holds your reading of the result and what to try next. It is the field people reread most.
 
 ## Don't
 
 - Start training yourself with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
 - Delete `.rnote/versions/*.json`, `.rnote/runs/*.json` or `.rnote/jobs/`, or overwrite past versions.
-- Create a version for small changes without an experimental intent (bug fixes, refactoring): append them to the newest version with `update --change ...`.
+- Change a locked version's code and run it again as that version. Even small fixes go into the open draft, noted with `update <draft> --change ...`.
+- Delete git's `refs/rnote/` refs (each version's code and the backups).

@@ -1,7 +1,7 @@
 // Every user-facing string, in Korean and English. Add a key to BOTH dictionaries: EN is typed
 // against KO's keys, so a missing translation fails `tsc`, and i18n.test.ts checks placeholders.
 // The chosen language lives in plugin storage under LANG_KEY ('ko' | 'en'; absent = follow Orca's
-// UI language), shared by the panel, the dashboard and the worker.
+// UI language), shared by the panel, the research note and the worker.
 
 import { HUB_EN, HUB_KO } from './i18n-hub'
 
@@ -14,8 +14,9 @@ const KO = {
   'lang.toggle': 'EN',
   'lang.toggleHint': 'Switch to English',
 
-  'status.draft': '코드 수정',
+  'status.draft': '초안',
   'status.running': '학습 중',
+  'status.done': '학습 완료',
   'status.success': '성공',
   'status.failed': '실패',
   'status.abandoned': '중단',
@@ -30,16 +31,16 @@ const KO = {
   'w.remoteReadonly': '다른 컴퓨터(서버)의 프로젝트라 여기서는 바꿀 수 없어요. 서버의 rnote.py로 해 주세요.',
   'w.startFirst': '먼저 "기록 시작하기"를 눌러 주세요.',
   'w.openFailedRemote': '{path}를 열지 못했어요. 서버에서 이 프로젝트에 rnote.py install을 먼저 실행해 주세요. ({error})',
-  'w.opened': '대시보드를 열었어요.',
+  'w.opened': '연구노트를 열었어요.',
   'w.cannotOpen': '열 수 없어요.',
   'w.setupDone': '{name}에서 실험 기록을 시작했어요 (.rnote/, CLAUDE.md, AGENTS.md).',
   'w.status.empty': '연구노트 · 버전 0',
-  'w.status.emptyTip': '아직 기록된 버전이 없어요. 눌러서 대시보드 열기',
-  'w.status.tip': '{id} {title}\n버전 {count}개 · 눌러서 대시보드 열기',
+  'w.status.emptyTip': '아직 기록된 버전이 없어요. 눌러서 연구노트 열기',
+  'w.status.tip': '{id} {title}\n버전 {count}개 · 눌러서 연구노트 열기',
 
   'p.refresh': '새로고침',
-  'p.openDashboard': '대시보드 열기',
-  'p.openFailed': '대시보드를 열 수 없어요.',
+  'p.openDashboard': '실험 기록 보기',
+  'p.openFailed': '연구노트를 열 수 없어요.',
   'p.error': '문제가 생겼어요',
   'p.loading': '불러오는 중',
   'p.noWorkspace.title': '워크스페이스를 열어 주세요',
@@ -64,7 +65,7 @@ const KO = {
   'p.result': '결과 / 다음에 해볼 것',
   'p.resultPlaceholder': '실험 결과와 해석, 다음 시도를 적어 두세요.',
   'p.saveResult': '결과 저장',
-  'p.viewInDashboard': '대시보드에서 보기',
+  'p.viewInDashboard': '연구노트에서 보기',
   'p.waiting.title': '첫 버전을 기다리는 중',
   'p.waiting.desc': '에이전트에게 작업을 맡기거나, 학습 코드에 rnote.log(...)를 넣고 실행하면 여기에 나타나요.',
   'p.addToTraining': '학습 코드에 추가',
@@ -74,27 +75,16 @@ const KO = {
   'p.howTo.agentBefore': '에이전트에게는 ',
   'p.howTo.agentAfter': '로 이력을 확인하라고 하면 돼요.',
   'p.remote.title': '다른 컴퓨터(서버)의 프로젝트',
-  'p.remote.desc': '기록은 서버의 .rnote/에 있어요. 대시보드가 그 파일을 열어 보여주고, 열려 있는 동안 받은 목록이 여기에 나와요.',
+  'p.remote.desc': '기록은 서버의 .rnote/에 있어요. 연구노트가 그 기록을 실험 탭에 보여주고, 열려 있는 동안 받은 목록이 여기에 나와요.',
   'p.remote.none.title': '아직 받은 목록이 없어요',
-  'p.remote.none.desc': '대시보드를 한 번 열면 버전 목록이 여기에 나타나요.',
+  'p.remote.none.desc': '연구노트를 한 번 열면 버전 목록이 여기에 나타나요.',
   'p.remote.waiting': '에이전트나 학습 코드가 기록하면 나타나요.',
   'p.remote.updated': '목록 갱신: ',
   'p.remote.setup.title': '이 프로젝트에서 기록 시작하기',
   'p.remote.setup.desc': '서버 터미널에서 한 번 실행',
-  'p.remote.setup.note': '.rnote/ 폴더, 에이전트 안내문, CLAUDE.md·AGENTS.md 규칙, 대시보드 파일을 만들어요. 에이전트에게 실행을 맡겨도 돼요.',
+  'p.remote.setup.note': '.rnote/ 폴더, 에이전트 안내문, CLAUDE.md·AGENTS.md 규칙을 만들어요. 에이전트에게 실행을 맡겨도 돼요.',
   'p.remote.setup.cmdComment': '# 서버의 프로젝트 폴더에서 실행 (영어 안내문은 --lang en)',
 
-  'e.title': '연구노트 대시보드',
-  'e.notInOrca': '이 화면은 Orca 에디터 안에서만 열 수 있어요.',
-  'e.loading': '불러오는 중…',
-  'e.noBundle.title': '이 파일에 아직 기록 묶음이 없어요',
-  'e.noBundle.desc': '프로젝트 폴더에서 python .rnote/rnote.py bundle 을 실행하거나, 사이드바 "연구노트" 패널에서 기록을 시작해 주세요.',
-  'e.waiting.title': '첫 버전을 기다리는 중',
-  'e.waiting.desc': '에이전트가 python .rnote/rnote.py new ...로 기록하거나 학습 코드에서 rnote.log(...)를 부르면 여기에 나타나요.',
-  'e.sidebar.versions': '버전 {count}',
-  'e.version': '버전',
-  'e.parent': ' · 이전 버전 ',
-  'e.first': ' · 첫 버전',
   'e.tab.overview': '개요',
   'e.tab.arch': '신경망 구조',
   'e.tab.flow': '데이터 흐름',
@@ -187,8 +177,9 @@ const EN: Record<MessageKey, string> = {
   'lang.toggle': '한국어',
   'lang.toggleHint': '한국어로 보기',
 
-  'status.draft': 'Code changed',
+  'status.draft': 'Draft',
   'status.running': 'Training',
+  'status.done': 'Trained',
   'status.success': 'Success',
   'status.failed': 'Failed',
   'status.abandoned': 'Abandoned',
@@ -203,16 +194,16 @@ const EN: Record<MessageKey, string> = {
   'w.remoteReadonly': "This project is on another computer (server), so it can't be changed from here. Use rnote.py on the server.",
   'w.startFirst': 'Press "Start recording" first.',
   'w.openFailedRemote': "Couldn't open {path}. Run rnote.py install for this project on the server first. ({error})",
-  'w.opened': 'Opened the dashboard.',
+  'w.opened': 'Opened the research note.',
   'w.cannotOpen': "Couldn't open it.",
   'w.setupDone': 'Started recording experiments in {name} (.rnote/, CLAUDE.md, AGENTS.md).',
   'w.status.empty': 'Research Note · 0 versions',
-  'w.status.emptyTip': 'No versions recorded yet. Click to open the dashboard',
-  'w.status.tip': '{id} {title}\n{count} versions · click to open the dashboard',
+  'w.status.emptyTip': 'No versions recorded yet. Click to open the research note',
+  'w.status.tip': '{id} {title}\n{count} versions · click to open the research note',
 
   'p.refresh': 'Refresh',
-  'p.openDashboard': 'Open dashboard',
-  'p.openFailed': "Couldn't open the dashboard.",
+  'p.openDashboard': 'View experiments',
+  'p.openFailed': "Couldn't open the research note.",
   'p.error': 'Something went wrong',
   'p.loading': 'Loading',
   'p.noWorkspace.title': 'Open a workspace',
@@ -237,7 +228,7 @@ const EN: Record<MessageKey, string> = {
   'p.result': 'Result / next steps',
   'p.resultPlaceholder': 'Write down the result, what it means, and what to try next.',
   'p.saveResult': 'Save result',
-  'p.viewInDashboard': 'View in dashboard',
+  'p.viewInDashboard': 'View in the research note',
   'p.waiting.title': 'Waiting for the first version',
   'p.waiting.desc': 'Hand a task to an agent, or add rnote.log(...) to your training code and run it.',
   'p.addToTraining': 'Add to your training code',
@@ -247,27 +238,16 @@ const EN: Record<MessageKey, string> = {
   'p.howTo.agentBefore': 'Ask agents to check the history with ',
   'p.howTo.agentAfter': '.',
   'p.remote.title': 'A project on another computer (server)',
-  'p.remote.desc': 'Records live in .rnote/ on the server. The dashboard opens that file, and the versions it reads while open are listed here.',
+  'p.remote.desc': 'Records live in .rnote/ on the server. The research note shows them in its Experiments tab, and the versions it reads while open are listed here.',
   'p.remote.none.title': 'No version list yet',
-  'p.remote.none.desc': 'Open the dashboard once and the versions will appear here.',
+  'p.remote.none.desc': 'Open the research note once and the versions will appear here.',
   'p.remote.waiting': 'They appear once an agent or your training code records one.',
   'p.remote.updated': 'List updated: ',
   'p.remote.setup.title': 'Start recording in this project',
   'p.remote.setup.desc': 'Run once in a server terminal',
-  'p.remote.setup.note': 'Creates the .rnote/ folder, the agent guide, the CLAUDE.md · AGENTS.md rules and the dashboard file. You can also ask an agent to run it.',
+  'p.remote.setup.note': 'Creates the .rnote/ folder, the agent guide, and the CLAUDE.md · AGENTS.md rules. You can also ask an agent to run it.',
   'p.remote.setup.cmdComment': '# Run in the project folder on the server (Korean guide: --lang ko)',
 
-  'e.title': 'Research Note dashboard',
-  'e.notInOrca': 'This view only works inside the Orca editor.',
-  'e.loading': 'Loading…',
-  'e.noBundle.title': 'This file holds no record bundle yet',
-  'e.noBundle.desc': 'Run python .rnote/rnote.py bundle in the project folder, or start recording from the "Research Note" side panel.',
-  'e.waiting.title': 'Waiting for the first version',
-  'e.waiting.desc': 'Appears when an agent records with python .rnote/rnote.py new ... or your training code calls rnote.log(...).',
-  'e.sidebar.versions': '{count} versions',
-  'e.version': 'Version',
-  'e.parent': ' · previous ',
-  'e.first': ' · first version',
   'e.tab.overview': 'Overview',
   'e.tab.arch': 'Architecture',
   'e.tab.flow': 'Data flow',
@@ -356,7 +336,7 @@ export const MESSAGES: Record<Lang, Record<MessageKey, string>> = { ko: KO, en: 
 
 let current: Lang = 'ko'
 
-/** Each surface (panel, dashboard, worker) is its own JS context with its own current language. */
+/** Each surface (panel, research note, worker) is its own JS context with its own current language. */
 export function setLang(lang: Lang): void {
   current = lang
 }

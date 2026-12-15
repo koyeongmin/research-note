@@ -46,7 +46,7 @@ __version__ = "0.1.0"
 
 VERSION_SCHEMA = "rnote.version/1"
 RUN_SCHEMA = "rnote.run/1"
-STATUSES = ("draft", "running", "success", "failed", "abandoned")
+STATUSES = ("draft", "running", "done", "success", "failed", "abandoned")
 _VERSION_RE = re.compile(r"^v(\d+)\.json$")
 
 # ---------------------------------------------------------------------------- paths & io
@@ -195,7 +195,7 @@ def _say(ko: str, en: str, lang: Optional[str] = None) -> str:
 # ---------------------------------------------------------------------------- dashboard bundle
 
 BUNDLE_SCHEMA = "rnote.bundle/1"
-BUNDLE_FILE = "dashboard.rnote"
+BUNDLE_FILE = "dashboard.rnote"  # the older separate dashboard file (removed when seen)
 MAX_SERIES = 400
 _last_bundle = 0.0
 
@@ -207,12 +207,10 @@ def _thin(series: List[Any], max_points: int = MAX_SERIES) -> List[Any]:
     return [series[int(i * step + 0.5)] for i in range(max_points)]
 
 
-def write_bundle(root: Optional[str] = None) -> str:
-    """Writes .rnote/dashboard.rnote: every version and run in one JSON file, which the Orca
-    dashboard editor draws. Same shape as makeBundle in the plugin's src/derive.ts: metric series
-    thinned, and only the run each version's architecture comes from keeps its architecture."""
-    root = root or find_root()
-    d = _ensure(root)
+def bundle_text(root: str) -> str:
+    """Every version and run as one compact JSON text. Same shape as makeBundle in the plugin's
+    src/derive.ts (without generatedAt): metric series thinned, and only the run each version's
+    architecture comes from keeps its architecture."""
     versions = list_versions(root)
     runs = list_runs(root)
     keep = set()
@@ -227,17 +225,36 @@ def write_bundle(root: Optional[str] = None) -> str:
         if r.get("id") not in keep:
             r["architecture"] = None
         slim.append(r)
-    path = os.path.join(d["base"], BUNDLE_FILE)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"schema": BUNDLE_SCHEMA, "generatedAt": _now(), "versions": versions, "runs": slim},
-                  f, ensure_ascii=False, separators=(",", ":"), default=_json_default)
-    os.replace(tmp, path)
-    return path
+    return json.dumps({"schema": BUNDLE_SCHEMA, "versions": versions, "runs": slim},
+                      ensure_ascii=False, separators=(",", ":"), default=_json_default)
 
 
-def _refresh_bundle(root: str, force: bool = False, every: float = 5.0) -> None:
-    """Keeps the dashboard current without rewriting it on every metric point."""
+def write_bundle(root: Optional[str] = None) -> str:
+    """Puts every version and run into the research note file (.rnote/project.rnote, key
+    "records", as one JSON text), where the note's experiment tab draws them, on this machine or
+    from a PC. The older separate dashboard file is removed."""
+    root = root or find_root()
+    d = _ensure(root)
+    text = bundle_text(root)
+
+    def change(hub: Dict[str, Any]) -> bool:
+        if hub.get("records") == text:
+            return False
+        hub["records"] = text
+        return True
+
+    _update_hub(root, change)
+    old = os.path.join(d["base"], BUNDLE_FILE)
+    if os.path.exists(old):
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return _hub_path(root)
+
+
+def _refresh_bundle(root: str, force: bool = False, every: float = 30.0) -> None:
+    """Keeps the note's records current without rewriting it on every metric point."""
     global _last_bundle
     now = time.time()
     if not force and now - _last_bundle < every:
@@ -246,7 +263,7 @@ def _refresh_bundle(root: str, force: bool = False, every: float = 5.0) -> None:
     try:
         write_bundle(root)
     except Exception as exc:
-        print(f"rnote: dashboard not updated ({exc})", file=sys.stderr)
+        print(f"rnote: research note records not updated ({exc})", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------- versions
@@ -386,6 +403,305 @@ def update_version(version_id: str, root: Optional[str] = None, **fields: Any) -
     _write_json(os.path.join(_dirs(root)["versions"], f"{rec['id']}.json"), rec)
     _refresh_bundle(root, force=True)
     return rec
+
+
+# ---------------------------------------------------------------------------- drafts, locks, code snapshots
+#
+# A version is a draft (open: its code, hyperparameters and data flow may change) until training
+# starts for it; then it is locked. Starting also keeps the project's code as it was in a git
+# commit under refs/rnote/<version> (no branch, HEAD or index is touched), so a new draft can start
+# from any earlier version's code. A version whose runs all failed or were stopped, and none
+# finished, opens again as a draft.
+
+SNAP_REF = "refs/rnote/"
+SNAP_FILE_MAX = 5 * 1024 * 1024  # bigger new files (data, checkpoints) stay out of snapshots
+_GIT_WHO = {"GIT_AUTHOR_NAME": "rnote", "GIT_AUTHOR_EMAIL": "rnote@localhost",
+            "GIT_COMMITTER_NAME": "rnote", "GIT_COMMITTER_EMAIL": "rnote@localhost"}
+
+
+def _git_env(root: str, env: Dict[str, str], *args: str) -> Optional[str]:
+    try:
+        out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=120,
+                             encoding="utf-8", errors="replace", env={**os.environ, **env})
+    except Exception:
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def is_locked(rec: Dict[str, Any]) -> bool:
+    """Locked once training started for it. Older records without the field: all but drafts."""
+    if "locked" in rec:
+        return bool(rec["locked"])
+    return rec.get("status") != "draft"
+
+
+def open_draft(root: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    drafts = [v for v in list_versions(root) if not is_locked(v) and v.get("status") != "abandoned"]
+    return drafts[-1] if drafts else None
+
+
+def _code_tree(root: str) -> Optional[Dict[str, Any]]:
+    """The project's files as they are now, as a git tree (None: not git). Big new files and
+    .rnote/ are left out; ignored files too."""
+    if _git(root, "rev-parse", "--git-dir") is None:
+        return None
+    import tempfile
+
+    fd, index = tempfile.mkstemp(prefix="rnote-index-")
+    os.close(fd)
+    os.remove(index)
+    env = {"GIT_INDEX_FILE": index, **_GIT_WHO}
+    try:
+        head = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+        if head and _git_env(root, env, "read-tree", head) is None:
+            return None
+        others = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).rnote") or ""
+        skipped = []
+        for rel in [x for x in others.split("\0") if x]:
+            try:
+                if os.path.getsize(os.path.join(root, rel)) > SNAP_FILE_MAX:
+                    skipped.append(rel)
+            except OSError:
+                pass
+        excludes = [f":(exclude,literal){rel}" for rel in skipped[:500]]
+        if _git_env(root, env, "add", "-A", "--", ".", ":(exclude).rnote", *excludes) is None:
+            return None
+        tree = _git_env(root, env, "write-tree")
+        return {"tree": tree, "head": head, "skipped": skipped} if tree else None
+    finally:
+        try:
+            os.remove(index)
+        except OSError:
+            pass
+
+
+def snapshot_code(root: str, name: str) -> Optional[Dict[str, Any]]:
+    """Keeps the project's files as they are now in a commit at refs/rnote/<name> (None: not git)."""
+    now = _code_tree(root)
+    if not now:
+        return None
+    head = now["head"]
+    commit = _git_env(root, _GIT_WHO, "commit-tree", now["tree"], "-m", f"rnote {name}", *(["-p", head] if head else []))
+    if not commit or _git(root, "update-ref", SNAP_REF + name, commit) is None:
+        return None
+    snap: Dict[str, Any] = {"ref": SNAP_REF + name, "commit": commit, "at": _now()}
+    if now["skipped"]:
+        snap["skipped"] = now["skipped"][:50]
+    return snap
+
+
+def code_changed_since(root: str, rec: Dict[str, Any]) -> bool:
+    """True when the project's code differs from the version's snapshot (False when unknown)."""
+    commit = (rec.get("snapshot") or {}).get("commit")
+    if not commit:
+        return False
+    then = _git(root, "rev-parse", "-q", "--verify", f"{commit}^{{tree}}")
+    now = _code_tree(root)
+    if not then or not now:
+        return False
+    if now["tree"] == then:
+        return False
+    # the snapshot holds the whole repository; compare only this project's part of it
+    diff = _git(root, "diff", "--name-only", "--relative", then, now["tree"], "--", ".", ":(exclude).rnote")
+    return bool(diff)
+
+
+def restore_code(root: str, commit: str) -> Dict[str, Any]:
+    """Puts the project's files back as they were in `commit` (a snapshot). What is there now is
+    kept first under refs/rnote/backup/<time>. Files the snapshot didn't have are removed; ignored
+    files (data, outputs) and .rnote/ stay as they are."""
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = snapshot_code(root, f"backup/{stamp}")
+    if not backup:
+        raise SystemExit(_say("지금 코드를 백업하지 못해서 되돌리지 않았어요.", "Could not back up the current code, so nothing was changed."))
+    import tempfile
+
+    fd, index = tempfile.mkstemp(prefix="rnote-index-")
+    os.close(fd)
+    os.remove(index)
+    try:
+        extra = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", "--relative",
+                     commit, backup["commit"], "--", ".", ":(exclude).rnote") or ""
+        removed = 0
+        for rel in [x for x in extra.split("\0") if x]:
+            try:
+                os.remove(os.path.join(root, rel))
+                removed += 1
+            except OSError:
+                pass
+        if _git_env(root, {"GIT_INDEX_FILE": index}, "checkout", commit, "--", ".", ":(exclude).rnote") is None:
+            raise SystemExit(_say(f"코드를 되돌리지 못했어요. 지금 코드는 {backup['ref']}에 백업돼 있어요.",
+                                  f"Could not restore the code. The current code is backed up at {backup['ref']}."))
+    finally:
+        try:
+            os.remove(index)
+        except OSError:
+            pass
+    return {"backup": backup["ref"], "removed": removed}
+
+
+def _flow_for(hub: Dict[str, Any], versions: Dict[str, Dict[str, Any]], vid: Optional[str]) -> Any:
+    """The data-flow graph a version has in the note: its own, else its parent's, else the design's."""
+    flows = hub.get("versionFlows") if isinstance(hub.get("versionFlows"), dict) else {}
+    seen = set()
+    while vid and vid not in seen:
+        seen.add(vid)
+        if isinstance(flows.get(vid), list) and flows[vid]:
+            return flows[vid]
+        vid = (versions.get(vid) or {}).get("parent")
+    flow = (hub.get("design") or {}).get("flow") if isinstance(hub.get("design"), dict) else None
+    return flow if isinstance(flow, list) else []
+
+
+def _give_flow(root: str, vid: str, source: Optional[str]) -> None:
+    """A new version starts with a copy of its source's data-flow graph (or the design's)."""
+    import copy
+
+    by_id = {v["id"]: v for v in list_versions(root)}
+
+    def change(hub: Dict[str, Any]) -> bool:
+        flow = _flow_for(hub, by_id, source)
+        flows = hub.get("versionFlows") if isinstance(hub.get("versionFlows"), dict) else {}
+        if not flow or vid in flows:
+            return False
+        flows[vid] = copy.deepcopy(flow)
+        hub["versionFlows"] = flows
+        return True
+
+    _update_hub(root, change)
+
+
+def _take_notes(root: str, vid: str) -> Dict[str, Any]:
+    """The title and idea the person typed for a draft in the note (they win over the record's)."""
+    hub = _read_hub(root) or {}
+    notes = hub.get("versionNotes") if isinstance(hub.get("versionNotes"), dict) else {}
+    mine = notes.get(vid) if isinstance(notes.get(vid), dict) else {}
+    return {k: str(mine[k])[:2000] for k in ("title", "idea") if isinstance(mine.get(k), str) and mine[k].strip()}
+
+
+def new_draft(root: str, source: Optional[str] = None, title: str = "", author: str = "user",
+              keep_code: bool = False) -> Dict[str, Any]:
+    """Opens the next version as a draft, copied from `source` (default: the newest). From an older
+    version, the project's code goes back to that version's snapshot first (unless keep_code)."""
+    root = os.path.abspath(root)
+    draft = open_draft(root)
+    if draft:
+        raise SystemExit(_say(f"이미 열린 초안 {draft['id']}이 있어요. 그 초안을 고치거나, 먼저 버리세요 (rnote.py draft --discard {draft['id']}).",
+                              f"Draft {draft['id']} is already open. Change that one, or discard it first (rnote.py draft --discard {draft['id']})."))
+    versions = list_versions(root)
+    if not versions:
+        raise SystemExit(_say("아직 버전이 없어요. 첫 학습을 시작하면 v001이 생겨요.",
+                              "No versions yet. Starting the first training creates v001."))
+    src = get_version(source, root) if source else versions[-1]
+    restored: Dict[str, Any] = {}
+    if src["id"] != versions[-1]["id"] and not keep_code:
+        commit = (src.get("snapshot") or {}).get("commit")
+        if not commit or _git(root, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+            raise SystemExit(_say(f"{src['id']}의 코드 사본이 없어서 코드를 되돌릴 수 없어요. 기록만 복사하려면 --keep-code를 붙이세요.",
+                                  f"{src['id']} has no copy of its code, so the code can't go back. To copy only its records, add --keep-code."))
+        restored = restore_code(root, commit)
+    rec = new_version(title.strip() or _say(f"{src['id']}에서 시작", f"From {src['id']}"), parent=src["id"],
+                      author=author, status="draft", root=root, extra={"locked": False, "from": src["id"]})
+    _give_flow(root, rec["id"], src["id"])
+    if restored:
+        rec = update_version(rec["id"], root=root, restored=restored)
+    return rec
+
+
+def discard_draft(root: str, vid: str) -> str:
+    """Removes an open draft (kept as abandoned when it has runs). The code is left as it is."""
+    rec = get_version(vid, root)
+    if is_locked(rec):
+        raise SystemExit(_say(f"{rec['id']}은 학습을 시작한 버전이라 버릴 수 없어요.", f"{rec['id']} has started training; it can't be discarded."))
+    if list_runs(root, rec["id"]) or any(j.get("version") == rec["id"] for j in list_jobs(root)):
+        update_version(rec["id"], root=root, status="abandoned", locked=True)
+        return "abandoned"
+    os.remove(os.path.join(_dirs(root)["versions"], f"{rec['id']}.json"))
+
+    def change(hub: Dict[str, Any]) -> bool:
+        hit = False
+        for key in ("versionFlows", "versionNotes"):
+            if isinstance(hub.get(key), dict) and rec["id"] in hub[key]:
+                del hub[key][rec["id"]]
+                hit = True
+        return hit
+
+    _update_hub(root, change)
+    _refresh_bundle(root, force=True)
+    return "removed"
+
+
+def _version_for_run(root: str, vid: Optional[str], title: str) -> Optional[str]:
+    """The version a run started with `rnote.py run` tests: the one named, else the open draft, else
+    the newest; v001 is created for the first run. An open draft is locked here (its code kept);
+    a locked one runs again only if it is the newest and no draft is open (else the code differs)."""
+    versions = list_versions(root)
+    draft = open_draft(root)
+    if vid:
+        rec = get_version(vid, root)
+    elif draft:
+        rec = draft
+    elif versions:
+        rec = versions[-1]
+    else:
+        rec = new_version(title.strip() or _say("초기 버전", "Initial version"), status="draft", root=root,
+                          summary=_say("첫 학습 실행에서 생성", "Created by the first training run"), extra={"locked": False})
+        _give_flow(root, rec["id"], None)
+        versions = [rec]
+    if is_locked(rec):
+        newest = versions[-1]["id"] if versions else rec["id"]
+        if rec.get("status") == "abandoned":
+            raise SystemExit(_say(f"{rec['id']}은 버린 버전이에요.", f"{rec['id']} was discarded."))
+        if rec["id"] != newest or (draft and draft["id"] != rec["id"]):
+            raise SystemExit(_say(
+                f"{rec['id']}은 학습을 시작한 버전이고 지금 코드는 그때와 달라요. 다시 돌리려면 연구노트에서 '새 버전 개발'로 {rec['id']}을 복사하세요 (rnote.py draft --from {rec['id']}).",
+                f"{rec['id']} has started training and the code has changed since. To run it again, copy it with 'New version' in the research note (rnote.py draft --from {rec['id']})."))
+        if code_changed_since(root, rec):
+            raise SystemExit(_say(
+                f"코드가 {rec['id']}을 학습할 때와 달라졌어요. 확정된 버전은 바꿀 수 없어서, 바뀐 코드는 새 버전으로 돌려야 해요. 연구노트의 '새 버전 개발'(rnote.py draft)로 초안을 연 뒤 실행하세요.",
+                f"The code has changed since {rec['id']} was trained. A locked version can't change, so changed code runs as a new version: open a draft with 'New version' in the research note (rnote.py draft), then run."))
+        return rec["id"]
+    return rec["id"]
+
+
+def _lock_for_run(root: str, vid: str) -> None:
+    rec = get_version(vid, root)
+    if is_locked(rec):
+        if rec.get("status") in ("done", "success", "failed", "draft"):
+            update_version(vid, root=root, status="running")
+        return
+    fields: Dict[str, Any] = {"locked": True, "status": "running", "lockedAt": _now(), **_take_notes(root, vid)}
+    snap = snapshot_code(root, vid)
+    if snap:
+        fields["snapshot"] = snap
+    update_version(vid, root=root, refresh_git=True, **fields)
+
+    def change(hub: Dict[str, Any]) -> bool:
+        notes = hub.get("versionNotes")
+        if isinstance(notes, dict) and vid in notes:
+            del notes[vid]
+            return True
+        return False
+
+    _update_hub(root, change)
+
+
+def _settle_version(root: str, vid: str, job_id: str, status: str) -> None:
+    """After a run of `vid` ends: trained when one finished; open again as a draft when none
+    finished and none is still going (so a broken start can be fixed in place)."""
+    try:
+        rec = get_version(vid, root)
+    except SystemExit:
+        return
+    others = [j for j in list_jobs(root) if j.get("version") == vid and j.get("id") != job_id]
+    going = any(j.get("status") in ("starting", "running") for j in others)
+    finished = status == "finished" or any(j.get("status") == "finished" for j in others)
+    if going or rec.get("status") != "running":
+        return
+    if finished:
+        update_version(vid, root=root, status="done")
+    else:
+        update_version(vid, root=root, status="draft", locked=False)
 
 
 def _status(value: str) -> str:
@@ -1417,7 +1733,7 @@ def start_job(
                               "Nothing to run: rnote.py run -- python train.py ..."))
     shell = len(command) == 1 and any(c.isspace() for c in command[0])
     vid = version or os.environ.get("RNOTE_VERSION")
-    vid = normalize_id(vid) if vid else None
+    vid = _version_for_run(root, normalize_id(vid) if vid else None, title or "")
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     job_id = f"j-{stamp}-{uuid.uuid4().hex[:6]}"
     try:
@@ -1474,6 +1790,8 @@ def start_job(
         job["docker"] = {"image": docker["image"], "container": f"rnote-{job_id}", "custom": bool(docker["script"])}
         with open(_job_path(root, job_id, "sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/usr/bin/env bash\n" + (docker["script"] or DOCKER_SCRIPT).rstrip() + "\n")
+    if vid:
+        _lock_for_run(root, vid)  # the draft becomes this version for good (its code kept)
     _write_json(_job_path(root, job_id), job)
     if host or docker_image is not None or docker_script is not None or docker_script_file is not None or docker_exec is not None:
         try:
@@ -1689,6 +2007,11 @@ def supervise(job_id: str, root: Optional[str] = None) -> int:
         job["version"] = runs[-1].get("version")
     _write_json(path, job)
     _mirror_jobs(root, [job])
+    if job.get("version"):
+        try:
+            _settle_version(root, job["version"], job_id, status)
+        except Exception as exc:
+            print(f"rnote: version status not updated ({exc})", file=sys.stderr)
     if runs:
         _refresh_bundle(root, force=True)
     try:
@@ -1918,7 +2241,7 @@ def with_rules(existing: Optional[str], block: str) -> str:
 
 
 def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> List[str]:
-    """Sets a project up: .rnote/ with this helper, the agent guide, the dashboard bundle and,
+    """Sets a project up: .rnote/ with this helper, the agent guide, the records in the note and,
     optionally, the rules block in CLAUDE.md and AGENTS.md. Never touches existing records."""
     root = os.path.abspath(root)
     done = []
@@ -1952,7 +2275,7 @@ def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> 
     ignore = os.path.join(d["base"], ".gitignore")
     if not os.path.exists(ignore):
         with open(ignore, "w", encoding="utf-8") as f:
-            f.write(BUNDLE_FILE + "\n*.tmp\n")
+            f.write("*.tmp\n")
     if agent_files and os.path.exists(rules):
         with open(rules, "r", encoding="utf-8") as f:
             block = f.read()
@@ -1968,7 +2291,6 @@ def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> 
                     f.write(new)
                 done.append(name)
     write_bundle(root)
-    done.append(f".rnote/{BUNDLE_FILE}")
     return done
 
 
@@ -1977,8 +2299,8 @@ def cmd_install(args: argparse.Namespace) -> None:
     print(f"Research Note set up in {os.path.abspath(args.project)}:")
     for item in done:
         print(f"  - {item}")
-    print(_say("Orca에서 .rnote/dashboard.rnote를 열거나, 패널의 \"대시보드 열기\"를 누르세요.",
-               "Open .rnote/dashboard.rnote in Orca, or press \"Open dashboard\" in the panel.", args.lang))
+    print(_say("Orca에서 .rnote/project.rnote(연구노트)를 열고 실험 탭을 보세요.",
+               "Open .rnote/project.rnote (the research note) in Orca and look at the Experiments tab.", args.lang))
 
 
 def cmd_bundle(args: argparse.Namespace) -> None:
@@ -2018,6 +2340,29 @@ def cmd_run(args: argparse.Namespace) -> None:
         f"  status: python .rnote/rnote.py job {job['id']}\n"
         f"  output: {job['log']}\n"
         f"  stop:   python .rnote/rnote.py stop {job['id']}"))
+
+
+def cmd_draft(args: argparse.Namespace) -> None:
+    """Opens the next version as a draft (what the note's "New version" does), or discards one."""
+    root = os.path.abspath(args.root)
+    if args.discard:
+        what = discard_draft(root, normalize_id(args.discard))
+        vid = normalize_id(args.discard)
+        print(_say(f"초안 {vid}을 {'버렸어요' if what == 'removed' else '버린 버전으로 남겼어요(실행 기록이 있어서)'}. 코드는 그대로예요.",
+                   f"Draft {vid} {'removed' if what == 'removed' else 'kept as abandoned (it has runs)'}. The code is as it was."))
+        return
+    if args.show:
+        d = open_draft(root)
+        print(d["id"] if d else _say("열린 초안이 없어요.", "No open draft."))
+        return
+    rec = new_draft(root, normalize_id(args.source) if args.source else None, args.title or "", args.author or "user", args.keep_code)
+    restored = rec.get("restored") or {}
+    print(_say(f"초안 {rec['id']}을 열었어요 ({rec['parent']}에서 복사).", f"Opened draft {rec['id']} (copied from {rec['parent']})."))
+    if restored:
+        print(_say(f"코드를 {rec['parent']} 때로 되돌렸어요. 그 전 코드는 {restored['backup']}에 있어요.",
+                   f"The code is back as it was in {rec['parent']}; the code before is kept at {restored['backup']}."))
+    if args.json:
+        print(json.dumps(rec, ensure_ascii=False))
 
 
 def cmd_config(args: argparse.Namespace) -> None:
@@ -2164,6 +2509,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--parent", help="default: the newest version")
     sp.set_defaults(func=cmd_new)
 
+    sp = sub.add_parser("draft", help="open the next version as a draft (copied from a version; its code too), or discard one")
+    sp.add_argument("--from", dest="source", help="the version to copy (default: the newest); an older one's code is restored")
+    sp.add_argument("--title", default="")
+    sp.add_argument("--author", default="user")
+    sp.add_argument("--keep-code", action="store_true", help="copy only the records, leave the code as it is")
+    sp.add_argument("--discard", metavar="ID", help="discard this open draft")
+    sp.add_argument("--show", action="store_true", help="print the open draft's id")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_draft)
+
     sp = sub.add_parser("update", help="add to / change a version")
     sp.add_argument("id")
     version_opts(sp, False)
@@ -2238,13 +2593,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("init", help="create .rnote/ here")
     sp.set_defaults(func=cmd_init)
 
-    sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, dashboard)")
+    sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, records)")
     sp.add_argument("project", nargs="?", default=".")
     sp.add_argument("--no-agent-files", action="store_true", help="leave CLAUDE.md / AGENTS.md alone")
     sp.add_argument("--lang", choices=LANGS, help="language of the agent guide and rules (default: from the locale)")
     sp.set_defaults(func=cmd_install)
 
-    sp = sub.add_parser("bundle", help="rewrite .rnote/dashboard.rnote from the records")
+    sp = sub.add_parser("bundle", help="rewrite the records in .rnote/project.rnote")
     sp.set_defaults(func=cmd_bundle)
 
     args = p.parse_args(argv)

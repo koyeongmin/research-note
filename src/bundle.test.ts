@@ -1,4 +1,4 @@
-// The dashboard bundle: TS (worker) and Python (rnote.py on a remote server) must write the same shape.
+// The records the research note carries: TS (worker) and Python (rnote.py on a remote server) must write the same.
 import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -20,12 +20,17 @@ test('makeBundle thins series and keeps one architecture per version', () => {
   assert.equal(parseBundle('{"schema":"other"}'), null)
 })
 
-test('setup writes a bundle the dashboard can read', async () => {
+test('the records go into the research note file; the old dashboard file goes away', async () => {
   const root = await makeProject()
+  await fs.writeFile(join(root, '.rnote/dashboard.rnote'), '{}')
   await store.setup(root, { agentFiles: false })
-  const b = parseBundle(await fs.readFile(join(root, '.rnote/dashboard.rnote'), 'utf8'))!
+  await store.ensureHub(root)
+  assert.equal(await store.writeBundle(root), true)
+  const b = parseBundle((await store.readHub(root))!.records)!
   assert.deepEqual(summarize(b.versions, b.runs).map((v) => v.id), ['v001', 'v002'])
-  assert.equal(await fs.readFile(join(root, '.rnote/.gitignore'), 'utf8'), 'dashboard.rnote\n*.tmp\n')
+  await assert.rejects(fs.access(join(root, '.rnote/dashboard.rnote')))
+  assert.equal(await store.writeBundle(root), false, 'unchanged records are not written again')
+  assert.equal(await fs.readFile(join(root, '.rnote/.gitignore'), 'utf8'), '*.tmp\n')
 })
 
 function python(): string | null {
@@ -40,7 +45,7 @@ function python(): string | null {
   return null
 }
 
-test('rnote.py install and new write a bundle the dashboard parses', async () => {
+test('rnote.py install and new write the same records into the note', async () => {
   const py = python()
   if (!py) return // no python on this machine
   const root = await makeProject({ setup: false })
@@ -50,9 +55,12 @@ test('rnote.py install and new write a bundle the dashboard parses', async () =>
   assert.ok(out.includes('CLAUDE.md'))
   assert.ok((await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')).startsWith('# mine\n\n<!-- rnote:start'))
   await fs.access(join(root, '.rnote/AGENT_GUIDE.md'))
+  await store.ensureHub(root)
   execFileSync(py, [join(root, '.rnote/rnote.py'), '--root', root, 'new', '--title', 'SE 추가', '--hparam', 'lr=0.0003', '--author', 'codex'])
-  const b = parseBundle(await fs.readFile(join(root, '.rnote/dashboard.rnote'), 'utf8'))
-  assert.ok(b, 'python wrote a bundle')
+  const text = (await store.readHub(root))!.records
+  const b = parseBundle(text)
+  assert.ok(b, 'python wrote the records')
+  assert.equal(await store.writeBundle(root), false, 'the worker reads the same records')
   const s = summarize(b!.versions, b!.runs)
   assert.deepEqual(s.map((v) => [v.id, v.title, v.author]), [['v001', 'SE 추가', 'codex']])
   assert.deepEqual(detailOf(b!.versions, b!.runs)?.hparams, { lr: 0.0003 })

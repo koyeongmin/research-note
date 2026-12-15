@@ -1,5 +1,5 @@
 // Sidebar panel: the version timeline of the focused project, one version's details, and the
-// buttons that set a project up and open the dashboard. No build step: Orca compiles this TSX.
+// buttons that set a project up and open the research note. No build step: Orca compiles this TSX.
 // Every string comes from src/i18n.ts; the KO/EN toggle at the top right writes the shared choice.
 import {
   atom,
@@ -46,12 +46,13 @@ const busy = atom(false)
 const selected = atom<string | null>('selected', null, { persist: 'workspace' })
 const addAgentRules = atom('addAgentRules', true, { persist: 'plugin' })
 const resultDraft = atom<string | null>(null)
-/** null: follow Orca's UI language. Stored in plugin storage, shared with the dashboard and worker. */
+/** null: follow Orca's UI language. Stored in plugin storage, shared with the research note and worker. */
 const langChoice = atom<Lang | null>(LANG_KEY, null, { persist: 'storage' })
 
 const STATUS_ICON: Record<VersionStatus, IconName> = {
   draft: 'edit',
   running: 'activity',
+  done: 'flag',
   success: 'check',
   failed: 'error',
   abandoned: 'stop'
@@ -204,7 +205,7 @@ function Diagnostics() {
   )
 }
 
-/** Flips KO <-> EN; the worker and an open dashboard hear the storage change and follow. */
+/** Flips KO <-> EN; the worker and an open research note hear the storage change and follow. */
 function toggleLang(): void {
   set(langChoice, currentLang() === 'ko' ? 'en' : 'ko')
 }

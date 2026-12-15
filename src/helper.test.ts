@@ -143,3 +143,25 @@ test("a conversation's first turn is launched and its terminal recorded", async 
   assert.equal(r.chat, 'c-abc123')
   assert.equal(r.prompt, '')
 })
+
+test('"New version" queued from the PC opens a draft on the server; a bad id never runs', async () => {
+  resetHelperState()
+  const root = await makeProject()
+  await store.setup(root, { agentFiles: false })
+  await store.updateVersion(root, 'v002', { status: 'success' }) // trained, so no draft is open
+  const hub = emptyHub('t0')
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  hub.requests = [
+    req('q-ver', { agent: 'version', prompt: 'new', kind: 'version', version: {} }),
+    req('q-bad', { agent: 'version', prompt: 'new', kind: 'version', version: { from: '../x' } })
+  ]
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(normalizeHub(encodeHub(hub))))
+  const { launch, calls } = recorder()
+  await helperPass(root, launch, PLUGIN_VERSION, () => NOW)
+  assert.deepEqual(calls, [], 'no agent is launched')
+  const after = (await store.readHub(root))!
+  assert.deepEqual(after.requests.map((x) => [x.id, x.status]), [['q-ver', 'sent'], ['q-bad', 'expired']])
+  const draft = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v003.json'), 'utf8'))
+  assert.deepEqual([draft.status, draft.parent, draft.locked], ['draft', 'v002', false])
+  assert.ok(after.records.includes('"v003"'), 'the records in the note show the draft')
+})

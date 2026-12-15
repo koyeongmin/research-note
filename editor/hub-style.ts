@@ -189,6 +189,44 @@ textarea:disabled, input:disabled { opacity: .7; }
 .runform .row.wide, .runform p.wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; }
 .sec.train .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sec.train .notice { margin-top: 10px; }
+.vboard .vcards { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; }
+.vcard { flex: 0 0 168px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--fg); padding: 8px 10px; cursor: pointer; min-height: 72px; font: inherit; }
+.vcard:hover:not(:disabled) { border-color: var(--primary); }
+.vcard.on { outline: 2px solid var(--primary); outline-offset: 1px; }
+.vcard.base { background: var(--muted); }
+.vcard.draft { border-style: dashed; border-color: var(--ai); background: var(--ai-bg); }
+.vcard.gone { opacity: .55; }
+.vcard.new { justify-content: center; align-items: center; color: var(--primary); border-style: dashed; font-weight: 600; }
+.vcard.new:disabled { color: var(--muted-fg); cursor: default; }
+.vcard .vc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
+.vcard .vc-id { font-size: 11.5px; color: var(--muted-fg); }
+.vcard.base .vc-id { font-size: 14px; }
+.vcard .vc-title { font-weight: 600; font-size: 12.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; width: 100%; }
+.vcard .vc-sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
+.vc-st { font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: var(--muted); color: var(--muted-fg); white-space: nowrap; }
+.vc-st.st-draft { background: var(--ai-bg); color: var(--ai); }
+.vc-st.st-running { background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); }
+.vc-st.st-done, .vc-st.st-success { background: var(--ok-bg); color: var(--ok); }
+.vc-st.st-failed { background: var(--err-bg); color: var(--err); }
+.newver { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; max-width: 620px; }
+.newver label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); }
+.newver p { margin: 0; }
+.newver .row, .vhead .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vhead .row .spacer { flex: 1; }
+.vhead.draft { border-color: color-mix(in srgb, var(--ai) 55%, var(--border)); }
+.vhead .vtitle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vhead .vtitle h2 { margin: 0; }
+.vhead > p { margin: 4px 0; }
+.vhead .runform, .vhead .runbar { margin: 8px 0; }
+.vtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; overflow-x: auto; }
+.vtabs button { border: 0; background: none; padding: 7px 12px; cursor: pointer; color: var(--muted-fg); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; font: inherit; }
+.vtabs button.on { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
+.vbody .subhead { margin: 18px 0 8px; font-size: 13px; }
+.vbody .flowsec { border: 0; padding: 0; margin: 0 0 10px; box-shadow: none; }
+.fnode2.vadd { background: color-mix(in srgb, #1a7f37 12%, var(--card)); border-color: #1a7f37; }
+.fnode2.vchg { background: var(--hold-bg); border-color: var(--hold); }
+.vview .sw.vadd { background: color-mix(in srgb, #1a7f37 12%, var(--card)); border-color: #1a7f37; }
+.vview .sw.vchg { background: var(--hold-bg); border-color: var(--hold); }
 .hparams { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }
 .hparams .sub h3 { margin: 0 0 2px; font-size: 13px; }
 .hparams .sub p { margin: 0; }

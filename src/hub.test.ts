@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { emptyHub, encodeHub, hubTemplate, isPristine, mergeHub, normalizeHub, type Hub } from './hub'
+import { cleanVersionAction, emptyHub, encodeHub, hubTemplate, isPristine, mergeHub, normalizeHub, type Hub } from './hub'
 import { buildPrompt } from './prompts'
 import { hubCommand } from './worker'
 
@@ -119,4 +119,42 @@ test('the title prompt asks for candidates; the first chat turn asks too only wh
   hub.title = 'My working title'
   assert.ok(!buildPrompt({ kind: 'chat' }, hub, 'claude', 'ko').includes('"titleCandidates"'))
   assert.ok(!buildPrompt({ kind: 'chat' }, hub, 'claude', 'en').includes('"titleCandidates"'))
+})
+
+test('per-version graphs, draft notes and records: tolerant read, records last, merged per version', () => {
+  const hub = normalizeHub(JSON.stringify({
+    createdAt: 't0',
+    versionFlows: { v002: [{ id: 'data', title: '데이터셋' }, { title: 'Model' }, 'junk'], '../x': [{ id: 'a' }], v003: 'nope' },
+    versionNotes: { v002: { title: 'SE 블록', idea: 'channel attention', extra: 1 }, bad: { title: 'x' }, v004: {} },
+    records: '{"versions":[]}'
+  }))
+  assert.deepEqual(Object.keys(hub.versionFlows), ['v002'])
+  assert.deepEqual(hub.versionFlows.v002.map((s) => [s.id, s.title]), [['data', '데이터셋'], ['s2', 'Model']])
+  assert.deepEqual(hub.versionNotes, { v002: { title: 'SE 블록', idea: 'channel attention' } })
+  const text = encodeHub(hub)
+  assert.ok(text.trimEnd().endsWith('"records": "{\\"versions\\":[]}"\n}'), 'records come last')
+  assert.deepEqual(normalizeHub(text).versionFlows, hub.versionFlows)
+  assert.equal(normalizeHub(JSON.stringify({ records: 5 })).records, '')
+
+  const base = structuredClone(hub)
+  const mine = structuredClone(base)
+  mine.versionNotes.v002 = { title: 'SE 블록 + mixup', idea: 'channel attention' }
+  mine.versionFlows.v002[0].summary = 'CIFAR-10'
+  const outside = structuredClone(base)
+  outside.versionFlows.v002.push({ ...outside.versionFlows.v002[1], id: 'mix', title: 'Mixup' })
+  outside.records = '{"versions":[1]}'
+  const m = mergeHub(base, outside, mine)
+  assert.deepEqual(m.versionFlows.v002.map((s) => [s.id, s.summary]), [['data', 'CIFAR-10'], ['s2', ''], ['mix', '']])
+  assert.equal(m.versionNotes.v002.title, 'SE 블록 + mixup')
+  assert.equal(m.records, '{"versions":[1]}')
+})
+
+test('version requests take only a well-formed version id', () => {
+  assert.deepEqual(cleanVersionAction('new', {}), {})
+  assert.deepEqual(cleanVersionAction('new', { from: 'v003' }), { from: 'v003' })
+  assert.equal(cleanVersionAction('new', { from: '../v003' }), null)
+  assert.equal(cleanVersionAction('new', { from: 'v003; rm -rf /' }), null)
+  assert.deepEqual(cleanVersionAction('discard', { discard: 'v005' }), { discard: 'v005' })
+  assert.equal(cleanVersionAction('discard', {}), null)
+  assert.equal(cleanVersionAction('delete', { discard: 'v005' }), null)
 })

@@ -39,6 +39,8 @@ declare module 'orca' {
     }
     /** The project's hyperparameter config (`file`, or one found when empty), when the project is on
      *  this computer (`remote`: the server helper stamps it into project.rnote instead). */
+    /** "New version" (`from`: the version to copy) or discarding the draft `discard`, here. */
+    'version.draft': { input: { from?: string; discard?: string; note?: string }; output: { ok: boolean; remote?: boolean; id?: string; reason?: string } }
     'hparams.read': { input: { file?: string; note?: string }; output: { ok: boolean; remote?: boolean; hparams?: HpFile; reason?: string } }
     /** Writes values into the config, if it is still as read (`changed` when it isn't). */
     'hparams.write': {
@@ -67,10 +69,11 @@ declare module 'orca' {
       output: ProjectState
     }
     /** Opens .rnote/dashboard.rnote in the dashboard editor, showing `id`. */
+    /** Opens the research note at this version (its experiment tab). */
     'dashboard.open': { input: { id?: string | null }; output: { opened: boolean; reason?: string } }
-    /** The version the dashboard should show first. */
+    /** The version the research note should show first. */
     'dashboard.selected': { output: { id: string | null } }
-    /** The dashboard tells the worker what it read, so the panel can list a remote project's versions. */
+    /** The research note tells the worker the versions it carries, so the panel can list a remote project's. */
     'bundle.report': { input: { versions: VersionSummary[] }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {

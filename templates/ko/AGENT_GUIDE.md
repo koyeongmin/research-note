@@ -13,12 +13,21 @@ python .rnote/rnote.py show          # 최신 버전 상세 (show v003 으로 �
 
 이전에 실패한 시도를 반복하지 않도록 이력을 먼저 확인한다.
 
-## 모델·데이터·학습 코드·하이퍼파라미터를 바꿨을 때
+## 버전은 초안으로 열리고, 학습을 시작하면 확정된다
 
-작업을 끝내기 전에 **새 버전**을 만든다. 한 요청에서 여러 파일을 고쳐도 하나의 의도면 버전 하나다.
+버전 하나가 "아이디어 → 수정 → 실험" 한 바퀴다. 버전은 **초안**으로 열리고, 그 버전으로 학습을 시작하면 **확정**된다.
+
+- 새 버전은 사람이 연구노트 실험 탭의 "새 버전 개발" 버튼으로 연다(이전 버전을 복사하고, 옛 버전이면 코드도 그때로 돌린다).
+  에이전트는 `rnote.py new`로 버전을 직접 만들지 않는다. 열린 초안이 없는데 실험 내용을 바꿔야 하면 먼저 사람에게 묻고,
+  허락을 받으면 `python .rnote/rnote.py draft`(최신 버전에서 복사)나 `draft --from v003`(그 버전의 코드로 되돌린 뒤 복사)으로 연다.
+- 지금 열린 초안은 `python .rnote/rnote.py draft --show`로 본다. 모델·데이터 처리·학습 코드·config를 고치는 일은 이 초안에서 하고,
+  고친 내용은 같은 초안에 적는다. 한 요청에서 여러 파일을 고쳐도 하나의 의도면 같은 초안이다.
+- 그 버전으로 학습을 시작하면(`rnote.py run`) 그때의 코드가 git 안(`refs/rnote/<버전>`, 브랜치·커밋은 그대로)에 저장되고 버전이 확정된다.
+  확정된 버전의 코드·설정은 고치지 않는다. 실행이 모두 실패나 중지로 끝나고 완료된 실행이 없으면 다시 초안이 되어 고칠 수 있다.
+- 버전이 하나도 없을 때의 첫 `run`은 v001을 만들고 바로 확정한다.
 
 ```bash
-python .rnote/rnote.py new --author claude \
+python .rnote/rnote.py update v004 --author claude \
   --title "짧은 제목 (예: SE 블록 추가)" \
   --idea "왜 이 변경을 시도하는가: 가설/동기" \
   --summary "무엇을 바꿨는가: 한두 문장" \
@@ -29,7 +38,7 @@ python .rnote/rnote.py new --author claude \
   --flow "모델: ResNet18-SE" --flow "손실: CrossEntropy + label smoothing 0.1"
 ```
 
-- `--author`는 자신의 이름(`claude`, `codex` 등)으로 쓴다.
+- `--author`는 자신의 이름(`claude`, `codex` 등)으로 쓴다. `--change`와 `--hparam`은 쌓이고 나머지는 바뀐다.
 - `--hparam`은 **바뀐 값만** 줘도 된다 (나머지는 부모 버전에서 이어받는다). 값은 JSON으로 해석된다.
 - `--flow`는 데이터가 지나가는 단계를 순서대로 적는다. 데이터 흐름이 바뀌지 않았으면 생략한다 (부모 것을 이어받는다).
 - 학습 코드가 `rnote.log(...)`를 부르면 실제 신경망 구조·하이퍼파라미터·지표는 실행 시 자동 기록된다.
@@ -56,7 +65,7 @@ python .rnote/rnote.py new --author claude \
 "실행 기록")에도 나타난다.
 
 ```bash
-python .rnote/rnote.py run --version v003 --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
+python .rnote/rnote.py run --title "SE 블록, lr 3e-4" --author claude --gpu 0 \
   -- python train.py --lr 3e-4 --epochs 100
 python .rnote/rnote.py jobs                 # 실행 목록과 상태 (실행 중·완료·실패·중지됨·연락 끊김)
 python .rnote/rnote.py job j-20250101-093000-1a2b    # 상세와 마지막 출력
@@ -66,7 +75,8 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
 
 - 연구노트에서 실행 환경을 도커로 정해 두었으면(`.rnote/project.rnote`의 `runner`) `run`은 그 이미지의 컨테이너에서 명령을 실행한다.
   짧은 시험도 `run`으로 돌려야 같은 환경에서 시험된다. 직접 `docker run`을 쓰지 않는다. 서버에서 바로 돌려야 할 때만 `--host`.
-- `--`뒤가 실행할 명령이다. `--version`을 주면 학습 코드의 `rnote.log(...)`가 그 버전에 붙고, 실행도 그 버전으로 표시된다.
+- `--`뒤가 실행할 명령이다. 버전을 주지 않으면 열린 초안으로(없으면 최신 버전으로) 돌고, 학습 코드의 `rnote.log(...)`도 그 버전에 붙는다.
+  확정된 최신 버전은 코드가 그대로일 때만 다시 돌릴 수 있다(다른 seed 등). 코드가 바뀌었거나 옛 버전이면 `run`이 거절하니 새 초안이 필요하다.
 - 실행한 뒤에는 시작이 잘 됐는지만 확인한다: 몇 분 뒤 `job <id>`로 출력에 오류가 없는지 본다.
   학습이 끝날 때까지 기다리지 않는다 (에이전트의 대기에는 시간 제한이 있다). 결과는 나중에 `job <id>`나 `runs`로 본다.
 - 연구노트와 다른 환경으로 돌려야 하면 `--docker-image 이미지`, `--docker-script 스크립트파일`, `--host`로 직접 정한다.
@@ -80,7 +90,7 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
   맞게 고친 사본(예: `scripts/docker_run.sh`)을 만들어 `--docker-script`로 쓴다. 사본은 `--name "$RNOTE_CONTAINER"`,
   `-v "$RNOTE_PROJECT":<경로>`, `-e RNOTE_JOB -e RNOTE_ROOT=<경로>`를 넘기고 `-it` 없이 명령을 실행한다. 명령을 `bash -lc`로 한 줄로 넘길 때는 따옴표가 그대로인 `$RNOTE_COMMAND`를 쓴다(`"$*"`는 따옴표가 사라진다).
   말한 것과 다르게 실행했다면 무엇을 어떻게 바꿨는지 대화창에 분명히 적는다.
-- 버전을 만들었다면 학습을 시작할 때 `update <버전> --status running`, 끝나고 결과를 보면 아래처럼 갱신한다.
+- 버전 상태는 `run`이 바꾼다(시작하면 `running`, 끝까지 돈 실행이 있으면 `done`). 결과를 보면 아래처럼 갱신한다.
 
 ## 하이퍼파라미터는 config 파일 하나에
 
@@ -108,7 +118,7 @@ model:
 
 ## 실험 결과가 나왔을 때
 
-같은 버전을 갱신한다. 새 버전을 만들지 않는다.
+같은 버전을 갱신한다. 새 버전을 만들지 않는다. 확정된 버전에도 결과(`--status`, `--result`, `--metric`)는 적는다.
 
 ```bash
 python .rnote/rnote.py update v003 --status failed \
@@ -116,11 +126,12 @@ python .rnote/rnote.py update v003 --status failed \
   --metric val_acc=0.81
 ```
 
-- `--status`: `draft`(코드만 바뀜) · `running`(학습 중) · `success`(개선/목표 달성) · `failed`(악화/동작 안 함) · `abandoned`(중단)
+- `--status`: `draft`(초안) · `running`(학습 중) · `done`(학습 완료, 판단 전) · `success`(개선/목표 달성) · `failed`(악화/동작 안 함) · `abandoned`(중단)
 - `--result`에는 결과 해석과 다음에 해볼 것을 적는다. 사람이 가장 많이 다시 읽는 칸이다.
 
 ## 하지 말 것
 
 - 학습을 `nohup`, `&`, 백그라운드 명령으로 직접 띄우지 않는다. `rnote.py run`을 써야 기록되고 화면에서 멈출 수 있다.
 - `.rnote/versions/*.json`, `.rnote/runs/*.json`, `.rnote/jobs/`를 지우거나 과거 버전을 덮어쓰지 않는다.
-- 버그 수정·리팩터링처럼 실험 의도가 없는 작은 변경은 새 버전 대신 최신 버전에 `update --change ...`로 덧붙인다.
+- 확정된 버전의 코드를 고쳐 놓고 그 버전으로 다시 돌리지 않는다. 작은 버그 수정도 열린 초안에서 하고 `update <초안> --change ...`로 적는다.
+- git의 `refs/rnote/` 참조(버전별 코드 사본과 백업)를 지우지 않는다.

@@ -5,6 +5,7 @@
 import '../src/protocol'
 import {
   DESIGN_FIELDS,
+  stageHasContent,
   HELPER_PROTOCOL,
   designProgress,
   designSkill,
@@ -44,13 +45,18 @@ import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../s
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
 import { clampZoom, flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
-import type { ProjectState } from '../src/model'
+import type { ProjectState, VersionRecord, VersionSummary } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
 import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, TAB_NAME, type AgentId, type Task } from '../src/prompts'
 import { h, truncate, type Child } from './dom'
+import { architectureTab, hparamsAcrossTab, metricsTab, overviewTab, statusChip, stepsFlowTab, vs, type VCtx } from './vview'
+import { vviewCss } from './vview-style'
+import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
+import { fmtDate, statusLabel } from '../src/format'
 import { hubCss } from './hub-style'
 
 type Stage = 'design' | 'experiment' | 'analysis' | 'paper'
+type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
 const STAGES: [Stage, MessageKey][] = [
   ['design', 'h.stage.design'],
   ['experiment', 'h.stage.experiment'],
@@ -133,7 +139,7 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean }>(),
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean }>(),
   /** The training start form, filled from the newest run (again when a newer one shows up, until edited). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
   /** The run the form was filled from, and whether the person has typed in it since. */
@@ -155,6 +161,14 @@ const ui = {
   hpPathOpen: false,
   hpSaving: false,
   hpFilter: '',
+  /** The experiment board's pick: 'base' (the training base settings), a version id, or '' (the
+   *  draft, else the newest). */
+  vsel: '',
+  vtab: 'overview' as VTab,
+  /** "New version" asking which version to copy. */
+  newVer: null as null | { from: string },
+  verBusy: false,
+  discardAsk: false,
   /** The docker images where the project is: asked here, or stamped by the server helper. */
   images: null as null | { list: DockerImage[]; from: 'here' | 'helper'; error?: string; loading?: boolean },
   /** The containers where the project is (for "existing container"), the same way. */
@@ -220,6 +234,12 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     if (!mine || r.status === 'pending' || was?.status === r.status) continue
     if (mine.hparams) {
       ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.hp.saved') } : { tone: 'error', text: t('h.hp.saveFailed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
+    if (mine.version) {
+      ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.ver.helperDone') } : { tone: 'error', text: t('h.ver.failed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
       ui.queued.delete(r.id)
       told = true
       continue
@@ -1041,21 +1061,38 @@ function chatPane(): HTMLElement {
 
 // ------------------------------------------------------------------ data-flow graph
 
+/** Which graph the flow tools show and edit: the design's (''), or a version's (its id). */
+let flowTarget = ''
+
 /** The graph as the screen shows it (the skill's starting chain while the file has none). */
 function graphNodes(): FlowStage[] {
-  return flowStages(hub, skill().sections)
+  return flowTarget ? versionFlow(flowTarget) : flowStages(hub, skill().sections)
 }
 
-/** While the file has no graph, the first edit writes the starting chain the screen showed. */
-function ensureFlow(d: Hub): void {
+/** The graph being edited in `d`; the first edit writes what the screen showed. */
+function flowOf(d: Hub): FlowStage[] {
+  if (flowTarget) {
+    if (!d.versionFlows[flowTarget]) d.versionFlows[flowTarget] = structuredClone(versionFlow(flowTarget))
+    return d.versionFlows[flowTarget]
+  }
   if (!d.design.flow.length) d.design.flow = structuredClone(flowStages(hub, skill().sections))
+  return d.design.flow
+}
+
+function setFlowOf(d: Hub, flow: FlowStage[]): void {
+  if (flowTarget) d.versionFlows[flowTarget] = flow
+  else d.design.flow = flow
+}
+
+/** The graph may change here: the design's always, a version's only while it is a draft. */
+function flowEditable(): boolean {
+  return editable() && (!flowTarget || versionOpen(flowTarget))
 }
 
 /** Edits one node of the graph. */
 function editStage(id: string, fn: (st: FlowStage) => void, rerender = false): void {
   update((d) => {
-    ensureFlow(d)
-    const st = d.design.flow.find((x) => x.id === id)
+    const st = flowOf(d).find((x) => x.id === id)
     if (st) fn(st)
   }, rerender)
 }
@@ -1088,13 +1125,13 @@ function selectNode(id: string | null): void {
 
 /** A new node of `kind`; when a node is selected the new one takes its data. */
 function addNode(kind: string): void {
-  if (!editable()) return
+  if (!flowEditable()) return
   const from = ui.sel?.type === 'node' ? ui.sel.id : ''
   let id = ''
   update((d) => {
-    ensureFlow(d)
-    id = newNodeId(d.design.flow, kind)
-    d.design.flow.push({ id, title: kindLabel(kind), kind, inputs: from && d.design.flow.some((x) => x.id === from) ? [from] : [], summary: '', points: [], output: '', open: [], status: 'todo' })
+    const flow = flowOf(d)
+    id = newNodeId(flow, kind)
+    flow.push({ id, title: kindLabel(kind), kind, inputs: from && flow.some((x) => x.id === from) ? [from] : [], summary: '', points: [], output: '', open: [], status: 'todo' })
   })
   ui.sel = { type: 'node', id }
   ui.selEdge = null
@@ -1123,8 +1160,7 @@ function removeEdge(e: { from: string; to: string }): void {
 
 function deleteNode(id: string): void {
   update((d) => {
-    ensureFlow(d)
-    d.design.flow = removeNode(d.design.flow, id)
+    setFlowOf(d, removeNode(flowOf(d), id))
   })
   ui.sel = null
   ui.nodeConfirm = ''
@@ -1133,8 +1169,7 @@ function deleteNode(id: string): void {
 
 function arrange(): void {
   update((d) => {
-    ensureFlow(d)
-    for (const n of d.design.flow) delete n.pos
+    for (const n of flowOf(d)) delete n.pos
   }, true)
 }
 
@@ -1165,6 +1200,15 @@ function setFull(on: boolean): void {
 }
 
 function flowSection(): HTMLElement {
+  return flowSectionWith({
+    title: t('h.flow.title'),
+    help: t('h.flow.help'),
+    actions: [resetControl('design'), taskButton('fill', 'small'), taskButton('organize', 'small'), taskButton('tidy', 'small'), ...addedButtons('summary', 'small')]
+  })
+}
+
+/** The graph with its tools; a version's shows what changed from its parent (`mark`). */
+function flowSectionWith(o: { title: string; help: string; actions: Child[]; mark?: (id: string) => string; notes?: Child[]; full?: boolean }): HTMLElement {
   const nodes = graphNodes()
   const pos = placeNodes(nodes)
   const kinds = kindOptions()
@@ -1175,7 +1219,7 @@ function flowSection(): HTMLElement {
     size: canvasSize(pos),
     selected: ui.sel?.type === 'node' ? ui.sel.id : null,
     selectedEdge: ui.selEdge,
-    editable: editable(),
+    editable: flowEditable(),
     zoom: ui.zoom,
     onZoom: setZoom,
     kindLabel,
@@ -1187,6 +1231,7 @@ function flowSection(): HTMLElement {
     onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y } }, true),
     onConnect: connect,
     onRemoveEdge: removeEdge,
+    mark: o.mark,
     onDrag: (active) => {
       dragging = active
       if (!active && renderDeferred) {
@@ -1202,23 +1247,16 @@ function flowSection(): HTMLElement {
     h(
       'div',
       { class: 'sechead' },
-      h('div', null, h('h2', null, t('h.flow.title')), h('p', { class: 'muted small' }, t('h.flow.help'))),
-      h(
-        'div',
-        { class: 'actions' },
-        resetControl('design'),
-        taskButton('fill', 'small'),
-        taskButton('organize', 'small'),
-        taskButton('tidy', 'small'),
-        ...addedButtons('summary', 'small')
-      )
+      h('div', null, h('h2', null, o.title), h('p', { class: 'muted small' }, o.help)),
+      h('div', { class: 'actions' }, ...o.actions)
     ),
+    ...(o.notes ?? []),
     h(
       'div',
       { class: 'ftools' },
       kindPick,
-      button(`+ ${t('h.flow.addNode')}`, () => addNode(ui.newKind || kinds[0]?.[0] || 'other'), 'btn small', { disabled: !editable(), title: t('h.flow.addNodeTip') }),
-      button(t('h.flow.arrange'), arrange, 'btn small ghost', { disabled: !editable() || !nodes.some((n) => n.pos), title: t('h.flow.arrangeTip') }),
+      button(`+ ${t('h.flow.addNode')}`, () => addNode(ui.newKind || kinds[0]?.[0] || 'other'), 'btn small', { disabled: !flowEditable(), title: t('h.flow.addNodeTip') }),
+      button(t('h.flow.arrange'), arrange, 'btn small ghost', { disabled: !flowEditable() || !nodes.some((n) => n.pos), title: t('h.flow.arrangeTip') }),
       h('span', { class: 'grow' }),
       h(
         'div',
@@ -1228,7 +1266,7 @@ function flowSection(): HTMLElement {
         button('+', () => setZoom(ui.zoom * 1.2), 'btn small', { title: t('h.flow.zoomIn'), 'aria-label': t('h.flow.zoomIn'), disabled: ui.zoom >= 2 }),
         button(t('h.flow.fit'), fitZoom, 'btn small ghost', { title: t('h.flow.fitTip') })
       ),
-      button(ui.flowFull ? t('h.flow.fullExit') : t('h.flow.full'), () => setFull(!ui.flowFull), 'btn small', { title: ui.flowFull ? t('h.flow.fullExitTip') : t('h.flow.fullTip') })
+      o.full === false ? null : button(ui.flowFull ? t('h.flow.fullExit') : t('h.flow.full'), () => setFull(!ui.flowFull), 'btn small', { title: ui.flowFull ? t('h.flow.fullExitTip') : t('h.flow.fullTip') })
     ),
     nodes.length ? canvas : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto'))
   )
@@ -1254,6 +1292,13 @@ function discuss(st: FlowStage): void {
 }
 
 function nodeDetail(st: FlowStage): HTMLElement {
+  const el = nodeDetailInner(st)
+  // a locked version's graph is shown as it was
+  if (!flowEditable()) el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select').forEach((x) => { x.disabled = true })
+  return el
+}
+
+function nodeDetailInner(st: FlowStage): HTMLElement {
   const nodes = graphNodes()
   const hint = skill().sections.find((x) => x.id === st.kind)?.hint ?? ''
   const setStatus = (status: FlowStatus) => editStage(st.id, (x) => { x.status = status }, true)
@@ -1265,10 +1310,10 @@ function nodeDetail(st: FlowStage): HTMLElement {
         'span',
         { class: 'confirm', role: 'alert' },
         h('span', null, t('h.flow.deleteAsk', { title: st.title })),
-        button(t('h.reset.yes'), () => deleteNode(st.id), 'btn small danger', { disabled: !editable() }),
+        button(t('h.reset.yes'), () => deleteNode(st.id), 'btn small danger', { disabled: !flowEditable() }),
         button(t('h.reset.no'), () => { ui.nodeConfirm = ''; render() }, 'btn small ghost')
       )
-    : button(t('h.flow.delete'), () => { ui.nodeConfirm = st.id; render() }, 'btn small ghost reset', { disabled: !editable() })
+    : button(t('h.flow.delete'), () => { ui.nodeConfirm = st.id; render() }, 'btn small ghost reset', { disabled: !flowEditable() })
   return h(
     'section',
     { class: `sec detail stagecard ${st.status}`, id: `stage-${st.id}`, style: `--kind:${kindColor(st.kind)}` },
@@ -1287,7 +1332,7 @@ function nodeDetail(st: FlowStage): HTMLElement {
         h(
           'div',
           { class: 'chips', role: 'group' },
-          FLOW_STATUSES.map((s) => button(t(`h.flow.status.${s}` as MessageKey), () => setStatus(s), `chip fs-${s} ${st.status === s ? 'on' : ''}`, { disabled: !editable(), 'aria-pressed': st.status === s ? 'true' : 'false' }))
+          FLOW_STATUSES.map((s) => button(t(`h.flow.status.${s}` as MessageKey), () => setStatus(s), `chip fs-${s} ${st.status === s ? 'on' : ''}`, { disabled: !flowEditable(), 'aria-pressed': st.status === s ? 'true' : 'false' }))
         ),
         button(t('h.flow.discuss'), () => discuss(st), 'btn small'),
         del
@@ -1300,10 +1345,10 @@ function nodeDetail(st: FlowStage): HTMLElement {
       h('span', { class: 'muted small' }, t('h.flow.inputs')),
       st.inputs.length
         ? st.inputs.map((id) =>
-            h('span', { class: 'chip static link' }, title(id), editable() ? button('×', () => removeEdge({ from: id, to: st.id }), 'icon', { title: t('h.flow.removeEdge'), 'aria-label': t('h.flow.removeEdge') }) : null)
+            h('span', { class: 'chip static link' }, title(id), flowEditable() ? button('×', () => removeEdge({ from: id, to: st.id }), 'icon', { title: t('h.flow.removeEdge'), 'aria-label': t('h.flow.removeEdge') }) : null)
           )
         : h('span', { class: 'muted small' }, t('h.flow.none')),
-      canTake.length && editable()
+      canTake.length && flowEditable()
         ? select(`st:${st.id}:addin`, '', [['', `+ ${t('h.flow.addInput')}`], ...canTake.map((x): [string, string] => [x.id, x.title])], (v) => { if (v) connect(v, st.id) }, t('h.flow.addInput'))
         : null,
       h('span', { class: 'muted small sep' }, t('h.flow.outputsTo')),
@@ -1460,53 +1505,365 @@ async function loadProject(): Promise<void> {
   render()
 }
 
-async function openDashboard(): Promise<void> {
-  try {
-    const r = await orca.plugin.request('dashboard.open', { id: null })
-    if (!r.opened) ui.notice = { tone: 'error', text: t('h.exp.openFailed', { reason: r.reason ?? '' }) }
-  } catch (e) {
-    ui.notice = { tone: 'error', text: t('h.exp.openFailed', { reason: message(e) }) }
-  }
-  render()
-}
-
 /** A tab's own content on the left and the shared conversation on the right, as in the design tab. */
 function withChat(...left: Child[]): HTMLElement {
   return h('div', { class: 'stage designstage tabstage' }, h('div', { class: 'designgrid' }, h('div', { class: 'dleft', dataset: { scroll: 'left' } }, left), chatPane()))
 }
 
-function experimentStage(): HTMLElement {
-  const p = ui.project
-  const versions = p?.kind === 'ok' ? (p.initialized ? p.versions : null) : p?.kind === 'remote' ? p.versions : null
-  const recording = p?.kind === 'ok' ? p.initialized : p?.kind === 'remote' ? versions !== null : false
-  const adopted = hub.design.ideas.filter((i) => i.status === 'adopted')
-  return withChat(
-    trainSection(versions?.map((v) => v.id) ?? [], p?.kind === 'ok' && !p.initialized),
-    jobsSection(),
-    h(
-      'section',
-      { class: 'sec' },
-      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.title')), h('p', { class: 'muted' }, t('h.exp.desc'))), h('div', { class: 'actions' }, button(t('h.exp.open'), () => void openDashboard(), 'btn'))),
-      ui.projectError ? h('p', { class: 'note error' }, ui.projectError) : null,
-      versions && versions.length
-        ? h(
-            'div',
-            null,
-            h('p', { class: 'muted' }, t('h.exp.versions', { count: versions.length })),
-            h('ul', { class: 'vlist' }, [...versions].reverse().slice(0, 8).map((v) => h('li', null, h('span', { class: 'mono' }, v.id), ` ${v.title}`)))
-          )
-        : h('p', { class: 'muted empty' }, t('h.exp.none')),
-      !recording
-        ? h('div', { class: 'setup' }, h('p', null, t('h.exp.setupDesc')), aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' }))
-        : null
+// ------------------------------------------------------------------ experiment: versions
+//
+// The experiment tab: a board of versions on top (the training base settings first, then v001,
+// v002, … and "New version"), and under it what the picked one is. The base settings hold how
+// runs start (command, GPU, docker); the first run there makes v001. A version is a draft until
+// training starts for it (its data flow and hyperparameters change here, its code through the AI);
+// then it is locked, and "New version" copies one (its code too) into the next draft.
+
+/** The pick the board last scrolled to. */
+let boardShown = ''
+
+type Records = { bundle: Bundle; summaries: VersionSummary[]; table: ReturnType<typeof hparamTableOf> }
+let recCache: { text: string; rec: Records | null } = { text: '\0', rec: null }
+
+/** The records the note carries (rnote.py keeps them current), parsed once per change. */
+function records(): Records | null {
+  if (recCache.text === hub.records) return recCache.rec
+  const bundle = hub.records ? parseBundle(hub.records) : null
+  const rec = bundle ? { bundle, summaries: summarize(bundle.versions, bundle.runs), table: hparamTableOf(bundle.versions, bundle.runs) } : null
+  recCache = { text: hub.records, rec }
+  // the panel and status bar list a remote project's versions from what the note reports
+  if (rec) orca.plugin.request('bundle.report', { versions: rec.summaries }).catch(() => {})
+  return rec
+}
+
+function versionList(): VersionRecord[] {
+  return records()?.bundle.versions ?? []
+}
+
+function versionRec(id: string): VersionRecord | undefined {
+  return versionList().find((v) => v.id === id)
+}
+
+/** Locked once training started for it (older records: every status but draft). */
+function isLocked(v: VersionRecord): boolean {
+  return v.locked ?? v.status !== 'draft'
+}
+
+function openDraft(): VersionRecord | undefined {
+  return [...versionList()].reverse().find((v) => !isLocked(v) && v.status !== 'abandoned')
+}
+
+/** The version may still change (a draft). */
+function versionOpen(id: string): boolean {
+  const v = versionRec(id)
+  return !!v && !isLocked(v) && v.status !== 'abandoned'
+}
+
+/** A version's data-flow graph: its own, else its parent's, else the design's. */
+function versionFlow(id: string): FlowStage[] {
+  const seen = new Set<string>()
+  let cur: string | null = id
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const own = hub.versionFlows[cur]
+    if (own?.length) return own
+    cur = versionRec(cur)?.parent ?? null
+  }
+  return flowStages(hub, skill().sections)
+}
+
+function versionTitle(v: VersionRecord): string {
+  return hub.versionNotes[v.id]?.title?.trim() || v.title
+}
+
+/** What the board has picked: the base settings, or a version (default: the draft, else the newest). */
+function picked(): string {
+  const vs = versionList()
+  if (ui.vsel === 'base') return 'base'
+  if (ui.vsel && vs.some((v) => v.id === ui.vsel)) return ui.vsel
+  return openDraft()?.id ?? vs[vs.length - 1]?.id ?? 'base'
+}
+
+/** The newest version may run again as it is (same code) while no draft is open. */
+function canRerun(id: string): boolean {
+  const vs = versionList()
+  const draft = openDraft()
+  return draft ? draft.id === id : vs[vs.length - 1]?.id === id
+}
+
+function runnerSummary(): string {
+  const r = hub.runner
+  if (!r.docker) return t('h.ver.baseHost')
+  if (r.use === 'exec') return t('h.ver.baseExec', { name: r.container || '?' })
+  if (r.use === 'file') return t('h.ver.baseFile', { path: r.scriptFile.split('/').pop() || '?' })
+  return t('h.ver.baseDocker', { image: r.image || '?' })
+}
+
+function headline(s: VersionSummary | undefined): string {
+  const m = Object.entries(s?.metrics ?? {}).find(([, v]) => typeof v === 'number')
+  return m ? `${m[0]} ${metricText(m[1] as number)}` : ''
+}
+
+function pickVersion(id: string): void {
+  ui.vsel = id
+  ui.sel = null
+  ui.selEdge = null
+  ui.newVer = null
+  vs.node = null
+  render()
+}
+
+function versionBoard(recording: boolean): HTMLElement {
+  const list = versionList()
+  const draft = openDraft()
+  const cur = picked()
+  const sums = new Map((records()?.summaries ?? []).map((s) => [s.id, s]))
+  const newBlocked = !list.length ? t('h.ver.newNeedFirst') : draft ? t('h.ver.newDraftOpen', { id: draft.id }) : ''
+  const cards: Child[] = [
+    button(
+      [h('span', { class: 'vc-id' }, '⚙'), h('span', { class: 'vc-title' }, t('h.ver.base')), h('span', { class: 'vc-sub muted' }, runnerSummary())],
+      () => pickVersion('base'),
+      `vcard base ${cur === 'base' ? 'on' : ''}`
     ),
+    ...list.map((v) => {
+      const s = sums.get(v.id)
+      const open = !isLocked(v) && v.status !== 'abandoned'
+      const st = s?.running ? 'running' : v.status
+      return button(
+        [
+          h('span', { class: 'vc-top' }, h('span', { class: 'vc-id mono' }, v.id), h('span', { class: `vc-st st-${open ? 'draft' : st}` }, open ? t('h.ver.editing') : statusLabel(st))),
+          h('span', { class: 'vc-title', title: versionTitle(v) }, versionTitle(v)),
+          h('span', { class: 'vc-sub muted' }, headline(s) || (v.parent ? t('h.ver.from', { id: v.parent }) : ''))
+        ],
+        () => pickVersion(v.id),
+        `vcard ${open ? 'draft' : ''} ${v.status === 'abandoned' ? 'gone' : ''} ${cur === v.id ? 'on' : ''}`
+      )
+    }),
+    button(t('h.ver.new'), () => { ui.newVer = { from: list[list.length - 1]?.id ?? '' }; render() }, 'vcard new', { disabled: !!newBlocked || !editable() || !recording, title: newBlocked || t('h.ver.newTip') })
+  ]
+  return h(
+    'section',
+    { class: 'sec vboard' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ver.title')), h('p', { class: 'muted small' }, t('h.ver.desc')))),
+    h('div', { class: 'vcards', dataset: { scroll: 'vcards' } }, cards),
+    ui.newVer ? newVersionForm() : null,
+    !recording ? h('div', { class: 'setup' }, h('p', null, t('h.exp.setupDesc')), aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' })) : null,
+    ui.projectError ? h('p', { class: 'note error' }, ui.projectError) : null
+  )
+}
+
+function newVersionForm(): HTMLElement {
+  const nv = ui.newVer!
+  const list = versionList().filter((v) => v.status !== 'abandoned')
+  const newest = versionList()[versionList().length - 1]
+  const src = versionRec(nv.from) ?? newest
+  const older = !!src && !!newest && src.id !== newest.id
+  const noCode = older && !src?.snapshot?.commit
+  return h(
+    'div',
+    { class: 'newver' },
+    h('label', null, h('span', null, t('h.ver.newAsk')), select('ver:from', src?.id ?? '', [...list].reverse().map((v): [string, string] => [v.id, `${v.id} · ${versionTitle(v)}${v.id === newest?.id ? t('h.ver.latest') : ''}`]), (v) => { nv.from = v; render() }, t('h.ver.newAsk'))),
+    h('p', { class: `small ${noCode ? 'note error' : 'muted'}` }, noCode ? t('h.ver.noSnapshot', { id: src!.id }) : older ? t('h.ver.restoreNote', { id: src!.id }) : t('h.ver.copyNote', { id: src?.id ?? '' })),
     h(
-      'section',
-      { class: 'sec' },
-      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.adopted')))),
-      adopted.length ? h('ul', { class: 'adoptedlist' }, adopted.map((i) => h('li', null, i.text))) : h('p', { class: 'muted empty' }, t('h.exp.adoptedNone'))
+      'div',
+      { class: 'row' },
+      button(ui.verBusy ? t('h.ver.creating') : t('h.ver.create'), () => void versionAction({ from: src?.id ?? '' }), 'btn small primary', { disabled: ui.verBusy || noCode || !src || !editable() }),
+      button(t('h.reset.no'), () => { ui.newVer = null; render() }, 'btn small ghost')
     )
   )
+}
+
+/** "New version" or discarding the draft: here, or through the server helper. */
+async function versionAction(a: { from?: string; discard?: string }): Promise<void> {
+  if (ui.verBusy || !editable()) return
+  ui.verBusy = true
+  ui.notice = null
+  render()
+  try {
+    await session?.flush().catch(() => {})
+    const r = await orca.plugin.request('version.draft', { ...a, note: hub.createdAt })
+    if (r.ok) {
+      ui.newVer = null
+      ui.discardAsk = false
+      ui.vsel = a.discard ? '' : r.id ?? ''
+      ui.notice = { tone: 'info', text: a.discard ? t('h.ver.discarded', { id: a.discard }) : t('h.ver.created', { id: r.id ?? '' }) }
+    } else if (r.remote && helperReady()) {
+      const id = newId('q')
+      update((d) => {
+        d.requests.push({ id, agent: 'version', prompt: a.discard ? 'discard' : 'new', status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'version', version: a.discard ? { discard: a.discard } : a.from ? { from: a.from } : {} })
+      })
+      ui.queued.set(id, { agent: ui.agent, prompt: '', version: true })
+      ui.newVer = null
+      ui.discardAsk = false
+      ui.vsel = ''
+      ui.notice = { tone: 'info', text: t('h.ver.queued') }
+    } else {
+      ui.notice = { tone: 'error', text: t('h.ver.failed', { reason: r.remote ? t('h.run.noHelper') : r.reason ?? '' }) }
+    }
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.ver.failed', { reason: message(e) }) }
+  } finally {
+    ui.verBusy = false
+    render()
+  }
+}
+
+/** Command, GPU (and a run title) for a run started from here. */
+function runFields(withTitle: boolean): HTMLElement {
+  const f = jobForm()
+  const sync = () => {
+    app.querySelectorAll<HTMLButtonElement>('.run-start').forEach((b) => { b.disabled = (!f.command.trim() && !scriptRuns()) || ui.jobStarting || !editable() })
+  }
+  return h(
+    'div',
+    { class: 'runform' },
+    h('label', { class: 'wide' }, h('span', null, t(scriptRuns() ? 'h.run.commandOptional' : 'h.run.command')), input('run:command', f.command, 'python train.py --config configs/train.yaml', (v) => { f.command = v; ui.jobFormTouched = true; sync() }, { class: 'mono', spellcheck: 'false' })),
+    withTitle ? h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v; ui.jobFormTouched = true })) : null,
+    h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v; ui.jobFormTouched = true }))
+  )
+}
+
+function startButton(label: string, version: string, notSetUp: boolean): HTMLButtonElement {
+  const f = jobForm()
+  return button(ui.jobStarting ? t('h.run.starting') : label, () => void startTraining(version), 'btn primary run-start', {
+    id: 'run-start',
+    disabled: (!f.command.trim() && !scriptRuns()) || ui.jobStarting || !editable() || notSetUp,
+    title: t('h.run.startTip')
+  })
+}
+
+function baseStage(notSetUp: boolean): HTMLElement[] {
+  const first = !versionList().length
+  return [
+    h(
+      'section',
+      { class: 'sec train' },
+      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.base.title')), h('p', { class: 'muted' }, t(first ? 'h.base.descFirst' : 'h.base.desc')))),
+      runFields(first),
+      envBlock(),
+      notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
+      first
+        ? h('div', { class: 'row' }, startButton(t('h.base.firstStart'), '', notSetUp), h('span', { class: 'muted small' }, t('h.run.or')), taskButton('train'), ...addedButtons('experiment'))
+        : h('p', { class: 'muted small' }, t('h.base.startInVersion')),
+      runManualBox()
+    ),
+    jobsSection()
+  ]
+}
+
+const VTABS: [VTab, MessageKey][] = [
+  ['overview', 'e.tab.overview'],
+  ['arch', 'e.tab.arch'],
+  ['flow', 'e.tab.flow'],
+  ['hparams', 'e.tab.hparams'],
+  ['metrics', 'e.tab.metrics']
+]
+
+/** What changed in a version's graph from its parent's: new and changed nodes, and those gone. */
+function flowDiff(id: string): { mark: (n: string) => string; removed: FlowStage[] } | null {
+  const parent = versionRec(id)?.parent
+  if (!parent) return null
+  const before = new Map(versionFlow(parent).map((n) => [n.id, n]))
+  const now = versionFlow(id)
+  const sig = (n: FlowStage) => JSON.stringify([n.title, n.kind, n.summary, n.points, n.output, [...n.inputs].sort()])
+  const status = new Map(now.map((n) => [n.id, !before.has(n.id) ? 'vadd' : sig(before.get(n.id)!) !== sig(n) ? 'vchg' : '']))
+  const ids = new Set(now.map((n) => n.id))
+  return { mark: (n) => status.get(n) ?? '', removed: [...before.values()].filter((n) => !ids.has(n.id)) }
+}
+
+function versionFlowTab(v: VersionRecord, ctx: VCtx): Child[] {
+  const graph = versionFlow(v.id)
+  if (!hub.versionFlows[v.id] && !graph.some(stageHasContent) && ctx.detail.dataflow.length) return [stepsFlowTab(ctx)]
+  const diff = flowDiff(v.id)
+  const open = versionOpen(v.id)
+  const notes: Child[] = []
+  if (diff) notes.push(h('p', { class: 'legend small muted' }, h('span', null, h('span', { class: 'sw vadd' }), t('e.legend.add')), h('span', null, h('span', { class: 'sw vchg' }), t('e.legend.chg')), diff.removed.length ? h('span', null, t('h.ver.flowRemoved', { parent: v.parent ?? '', nodes: diff.removed.map((n) => n.title).join(', ') })) : null))
+  return [
+    flowSectionWith({
+      title: t('h.ver.flowTitle', { id: v.id }),
+      help: open ? t('h.ver.flowHelpDraft') : t('h.ver.flowHelpLocked'),
+      actions: [],
+      mark: diff?.mark,
+      notes,
+      full: false
+    }),
+    detailPanel()
+  ]
+}
+
+function versionStage(id: string, notSetUp: boolean): Child[] {
+  const rec = records()!
+  const v = versionRec(id)!
+  const detail = detailOf(rec.bundle.versions, rec.bundle.runs, id)!
+  vs.selected = id
+  const ctx: VCtx = { detail, summaries: rec.summaries, table: rec.table, select: (x) => { if (x) pickVersion(x) }, rerender: render }
+  const open = versionOpen(id)
+  const note = hub.versionNotes[id] ?? {}
+  const sum = rec.summaries.find((s) => s.id === id)
+  const runs = hub.jobs.filter((j) => j.version === id).reverse()
+  const head = h(
+    'section',
+    { class: `sec vhead vview ${open ? 'draft' : ''}` },
+    h(
+      'div',
+      { class: 'vtitle' },
+      h('h2', null, h('span', { class: 'mono' }, v.id), ' · ', versionTitle(v)),
+      open ? null : statusChip(v.status, sum?.running),
+      h('span', { class: `badge ${open ? 'ai' : ''}` }, open ? t('h.ver.draftBadge') : t('h.ver.locked'))
+    ),
+    h('p', { class: 'muted small' }, [v.parent ? t('h.ver.from', { id: v.parent }) : t('h.ver.first'), authorName(v.author), fmtDate(v.createdAt)].filter(Boolean).join(' · ')),
+    open
+      ? [
+          h('p', { class: 'muted small' }, t('h.ver.draftNote')),
+          h(
+            'div',
+            { class: 'runform' },
+            h('label', { class: 'wide' }, h('span', null, t('h.ver.titleLabel')), input(`ver:title:${id}`, note.title ?? (v.title || ''), '', (x) => update((d) => { d.versionNotes[id] = { ...d.versionNotes[id], title: x } }))),
+            h('label', { class: 'wide' }, h('span', null, t('h.ver.ideaLabel')), textarea(`ver:idea:${id}`, note.idea ?? v.idea ?? '', t('h.ver.ideaPh'), (x) => update((d) => { d.versionNotes[id] = { ...d.versionNotes[id], idea: x } }), 2))
+          ),
+          v.restored?.backup ? h('p', { class: 'muted small' }, t('h.ver.restored', { from: v.parent ?? '', ref: v.restored.backup })) : null,
+          h('div', { class: 'runbar' }, runFields(false)),
+          h(
+            'div',
+            { class: 'row' },
+            startButton(t('h.ver.start', { id }), id, notSetUp),
+            h('span', { class: 'muted small' }, t('h.run.or')),
+            taskButton('train'),
+            h('span', { class: 'spacer' }),
+            ui.discardAsk
+              ? h('span', { class: 'confirm', role: 'alert' }, h('span', null, t('h.ver.discardAsk', { id })), button(t('h.ver.discardYes'), () => void versionAction({ discard: id }), 'btn small danger', { disabled: ui.verBusy }), button(t('h.reset.no'), () => { ui.discardAsk = false; render() }, 'btn small ghost'))
+              : button(t('h.ver.discard'), () => { ui.discardAsk = true; render() }, 'btn small ghost reset', { disabled: !editable() || ui.verBusy })
+          ),
+          h('p', { class: 'muted small' }, t('h.ver.startNote')),
+          runManualBox()
+        ]
+      : [
+          h('p', { class: 'muted small' }, v.status === 'abandoned' ? t('h.ver.abandonedNote') : t('h.ver.lockedNote')),
+          canRerun(id) && v.status !== 'abandoned'
+            ? [h('div', { class: 'runbar' }, runFields(false)), h('div', { class: 'row' }, startButton(t('h.ver.rerun', { id }), id, notSetUp), h('span', { class: 'muted small' }, t('h.ver.rerunNote'))), runManualBox()]
+            : null
+        ]
+  )
+  const tabs = h('nav', { class: 'vtabs', role: 'tablist' }, VTABS.map(([k, label]) => button(t(label), () => { ui.vtab = k; render() }, ui.vtab === k ? 'on' : '', { role: 'tab', 'aria-selected': ui.vtab === k ? 'true' : 'false' })))
+  let body: Child[]
+  if (ui.vtab === 'arch') {
+    const parent = !detail.architecture && v.parent ? detailOf(rec.bundle.versions, rec.bundle.runs, v.parent) : null
+    body = parent?.architecture
+      ? [h('p', { class: 'note' }, t(open ? 'h.ver.archFromParentDraft' : 'h.ver.archFromParent', { parent: v.parent ?? '' })), architectureTab({ ...ctx, detail: parent })]
+      : [architectureTab(ctx)]
+    if (open) body.push(h('div', { class: 'row', style: 'margin-top: 10px' }, button(t('h.ver.archAsk'), () => { ui.chatDraft = t('h.ver.archAskMsg', { id }); render(); app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus() }, 'btn small')))
+  } else if (ui.vtab === 'flow') body = versionFlowTab(v, ctx)
+  else if (ui.vtab === 'hparams') body = open ? [hparamsBlock(id), h('h3', { class: 'subhead' }, t('h.ver.hpAcross')), hparamsAcrossTab(ctx)] : [hparamsAcrossTab(ctx)]
+  else if (ui.vtab === 'metrics') body = [metricsTab(ctx)]
+  else body = [overviewTab(ctx, [h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns'))])]
+  return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
+}
+
+function experimentStage(): HTMLElement {
+  const p = ui.project
+  const recording = p?.kind === 'ok' ? p.initialized : p?.kind === 'remote' ? true : false
+  const notSetUp = p?.kind === 'ok' && !p.initialized
+  const cur = picked()
+  return withChat(versionBoard(recording), ...(cur === 'base' || !records() ? baseStage(notSetUp) : versionStage(cur, notSetUp)))
 }
 
 // ------------------------------------------------------------------ starting a run
@@ -1587,8 +1944,9 @@ function queueJob(command: string, job: JobStart): void {
   }, STALE_AFTER_MS)
 }
 
-async function startTraining(): Promise<void> {
+async function startTraining(version = ''): Promise<void> {
   const f = jobForm()
+  f.version = version
   const command = f.command.trim()
   if ((!command && !scriptRuns()) || ui.jobStarting || !editable()) return
   const r0 = hub.runner
@@ -1985,7 +2343,7 @@ function hpRow(e: HpEntry, past: { job: Job; values: Map<string, string> }[]): H
   return row
 }
 
-function hpTable(entries: HpEntry[], file: string): HTMLElement {
+function hpTable(entries: HpEntry[], file: string, version = ''): HTMLElement {
   const past = hpPast(file)
   const head = h(
     'tr',
@@ -1994,7 +2352,7 @@ function hpTable(entries: HpEntry[], file: string): HTMLElement {
     past.map(({ job }) =>
       h('th', { class: 'past', title: [job.title, job.id, job.command].filter(Boolean).join('\n') }, h('div', { class: 'jt' }, job.title || job.id.slice(-6)), h('div', { class: 'muted' }, `${when(job.startedAt ?? job.createdAt)} · ${t(`h.job.s.${job.status}` as MessageKey)}`))
     ),
-    h('th', { class: 'next' }, h('div', { class: 'jt' }, t('h.hp.next')), h('div', { class: 'muted' }, t('h.hp.nextSub')))
+    h('th', { class: 'next' }, h('div', { class: 'jt' }, version ? t('h.hp.thisVersion', { id: version }) : t('h.hp.next')), h('div', { class: 'muted' }, t('h.hp.nextSub')))
   )
   return h('div', { class: 'hptablewrap' }, h('table', { class: 'hptable' }, h('thead', null, head), h('tbody', null, entries.map((e) => hpRow(e, past)))))
 }
@@ -2009,7 +2367,7 @@ function hpPathRow(f: HpFile | null, named: string): HTMLElement {
   )
 }
 
-function hparamsBlock(): HTMLElement {
+function hparamsBlock(version = ''): HTMLElement {
   if (ui.hpFrom === null && !ui.hpLoading) queueMicrotask(() => void loadHparams())
   const f = hpNow()
   const named = hub.runner.config
@@ -2034,10 +2392,10 @@ function hparamsBlock(): HTMLElement {
       'div',
       { class: 'sub' },
       h('div', { class: 'hphead' }, h('h3', null, t('h.hp.title')), parsed && parsed.entries.length > 12 ? input('hp:filter', ui.hpFilter, t('h.hp.filter'), (v) => { ui.hpFilter = v; render() }, { class: 'hpfilter' }) : null),
-      h('p', { class: 'muted small' }, t(f && parsed?.entries.length ? 'h.hp.desc' : 'h.hp.descEmpty'))
+      h('p', { class: 'muted small' }, t(f && parsed?.entries.length ? (version ? 'h.hp.descVersion' : 'h.hp.desc') : 'h.hp.descEmpty'))
     ),
     state,
-    table && f ? hpTable(shown, f.file) : null,
+    table && f ? hpTable(shown, f.file, version) : null,
     table
       ? h(
           'div',
@@ -2061,46 +2419,6 @@ function hparamsBlock(): HTMLElement {
   )
 }
 
-function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
-  const f = jobForm()
-  const rerender = () => {
-    const b = app.querySelector<HTMLButtonElement>('#run-start')
-    if (b) b.disabled = (!f.command.trim() && !scriptRuns()) || ui.jobStarting || !editable() || notSetUp
-  }
-  // say so when an agent's run filled the form (the person didn't type it)
-  const fromJob = !ui.jobFormTouched ? hub.jobs.find((j) => j.id === ui.jobFormFrom && j.author && j.author !== 'user') : undefined
-  const versionOptions: [string, string][] = [['', t('h.run.versionAuto')], ...[...versions].reverse().map((v): [string, string] => [v, v])]
-  return h(
-    'section',
-    { class: 'sec train' },
-    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.run.title')), h('p', { class: 'muted' }, t('h.run.desc')))),
-    h(
-      'div',
-      { class: 'runform' },
-      h('label', { class: 'wide' }, h('span', null, t(scriptRuns() ? 'h.run.commandOptional' : 'h.run.command')), input('run:command', f.command, 'python train.py --config configs/train.yaml', (v) => { f.command = v; ui.jobFormTouched = true; rerender() }, { class: 'mono', spellcheck: 'false' })),
-      h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v; ui.jobFormTouched = true })),
-      h('label', null, h('span', null, t('h.run.version')), select('run:version', f.version, versionOptions, (v) => { f.version = v; ui.jobFormTouched = true }, t('h.run.version'))),
-      h('label', null, h('span', null, t(hub.runner.docker ? 'h.run.gpuDocker' : 'h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v; ui.jobFormTouched = true }))
-    ),
-    fromJob ? h('p', { class: 'muted small' }, t('h.run.fromJob', { who: authorName(fromJob.author ?? ''), at: when(fromJob.startedAt ?? fromJob.createdAt) })) : null,
-    hparamsBlock(),
-    envBlock(),
-    notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
-    h(
-      'div',
-      { class: 'row' },
-      button(ui.jobStarting ? t('h.run.starting') : t('h.run.start'), () => void startTraining(), 'btn primary', {
-        id: 'run-start',
-        disabled: (!f.command.trim() && !scriptRuns()) || ui.jobStarting || !editable() || notSetUp,
-        title: t('h.run.startTip')
-      }),
-      h('span', { class: 'muted small' }, t('h.run.or')),
-      taskButton('train'),
-      ...addedButtons('experiment')
-    ),
-    runManualBox()
-  )
-}
 
 // ------------------------------------------------------------------ jobs
 
@@ -2161,10 +2479,12 @@ function jobRow(j: Job): HTMLElement {
           'span',
           { class: 'confirm', role: 'alert' },
           h('span', null, t('h.job.againAsk')),
-          button(t('h.job.againYes'), () => { ui.jobAgain = ''; loadJob(j); void startTraining() }, 'btn small primary', { disabled: !editable() || ui.jobStarting }),
+          button(t('h.job.againYes'), () => { ui.jobAgain = ''; loadJob(j); void startTraining(j.version ?? '') }, 'btn small primary', { disabled: !editable() || ui.jobStarting }),
           button(t('h.reset.no'), () => { ui.jobAgain = ''; render() }, 'btn small ghost')
         )
-      : button(t('h.job.again'), () => { ui.jobAgain = j.id; render() }, 'btn small ghost', { disabled: !editable() || ui.jobStarting, title: t('h.job.againTip') })
+      : !j.version || !versionRec(j.version) || canRerun(j.version)
+        ? button(t('h.job.again'), () => { ui.jobAgain = j.id; render() }, 'btn small ghost', { disabled: !editable() || ui.jobStarting, title: t('h.job.againTip') })
+        : null
   const use = jobUse(j)
   return h(
     'li',
@@ -2203,7 +2523,7 @@ function jobRow(j: Job): HTMLElement {
       { class: 'row jobacts' },
       j.tail ? button(open ? t('h.job.hideOut') : t('h.job.showOut'), () => { open ? ui.openJobs.delete(j.id) : ui.openJobs.add(j.id); render() }, 'btn small ghost') : null,
       h('span', { class: 'spacer' }),
-      button(t('h.job.load'), () => { loadJob(j); ui.notice = { tone: 'info', text: t('h.run.loaded', { title: j.title || jobCommand(j) || j.id }) }; render(); app.querySelector('.sec.train')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 'btn small ghost', { disabled: !editable(), title: t('h.job.loadTip') }),
+      button(t('h.job.load'), () => { loadJob(j); ui.notice = { tone: 'info', text: t('h.run.loaded', { title: j.title || jobCommand(j) || j.id }) }; render(); app.querySelector('.run-start')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, 'btn small ghost', { disabled: !editable(), title: t('h.job.loadTip') }),
       again
     ),
     open && j.tail ? h('pre', { class: 'jobtail' }, j.tail) : null
@@ -2523,6 +2843,10 @@ function render(): void {
     renderDeferred = true
     return
   }
+  // the flow tools edit the graph on screen: a version's in the experiment tab, else the design's
+  const cur = ui.stage === 'experiment' && ui.vtab === 'flow' && records() ? picked() : 'base'
+  flowTarget = cur !== 'base' && versionRec(cur) ? cur : ''
+  if (flowTarget) ui.flowFull = false
   // keep focus, caret and scroll across the rebuild
   const active = document.activeElement as (HTMLInputElement | HTMLTextAreaElement | null)
   const focusKey = active?.dataset?.focus
@@ -2535,7 +2859,7 @@ function render(): void {
   // a graph the person resized keeps its height
   const oldCanvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
   if (oldCanvas && !ui.flowFull && oldCanvas.style.height) ui.flowHeight = oldCanvas.style.height
-  const kept = ['flow', 'ideas', 'left'].map((k) => {
+  const kept = ['flow', 'ideas', 'left', 'vcards'].map((k) => {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
   })
@@ -2556,6 +2880,15 @@ function render(): void {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     if (el && at) [el.scrollLeft, el.scrollTop] = at
   }
+  // the board shows the picked card when the pick changed
+  const board = app.querySelector<HTMLElement>('[data-scroll="vcards"]')
+  const on = board?.querySelector<HTMLElement>('.vcard.on')
+  const pick = ui.stage === 'experiment' ? picked() : ''
+  if (board && on && pick !== boardShown) {
+    if (on.offsetLeft + on.offsetWidth > board.scrollLeft + board.clientWidth) board.scrollLeft = on.offsetLeft + on.offsetWidth - board.clientWidth + 8
+    else if (on.offsetLeft < board.scrollLeft) board.scrollLeft = Math.max(0, on.offsetLeft - 8)
+  }
+  boardShown = pick
   if (ui.flowScroll) {
     const el = app.querySelector<HTMLElement>('[data-scroll="flow"]')
     if (el) [el.scrollLeft, el.scrollTop] = ui.flowScroll
@@ -2574,7 +2907,7 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, hubCss))
+  document.head.appendChild(h('style', null, hubCss + vviewCss))
   document.body.appendChild(app)
   document.addEventListener('compositionstart', () => { composing = true })
   document.addEventListener('compositionend', () => {
@@ -2597,6 +2930,12 @@ async function boot(): Promise<void> {
   if (!AUTO_SIZE) window.addEventListener('resize', () => app.querySelectorAll('textarea').forEach(grow))
   // a file dropped beside the skill drop zone must not replace the editor with the file
   for (const ev of ['dragover', 'drop']) document.addEventListener(ev, (e) => e.preventDefault())
+  // the panel's "view" on a version opens the note here, on that version
+  orca.plugin.on('dashboard.select', ({ id }) => {
+    ui.stage = 'experiment'
+    ui.vsel = id ?? ''
+    render()
+  })
   orca.storage.onDidChange(({ key }) => {
     if (key === LANG_KEY) orca.storage.get(LANG_KEY).then((v) => { applyLang(v); render() }).catch(() => {})
     if (key === MODEL_KEY) orca.storage.get(MODEL_KEY).then((v) => { readModels(v); render() }).catch(() => {})

@@ -30,6 +30,8 @@ export type CanvasProps = {
   onMove: (id: string, p: Point) => void
   onConnect: (from: string, to: string) => void
   onRemoveEdge: (edge: Edge) => void
+  /** An extra class for a node (what changed from another graph). */
+  mark?: (id: string) => string
   onDrag: (active: boolean) => void
   /** Ctrl/⌘ + wheel: the new scale, and the drawing point under the pointer with where it sits in
    *  the visible area, so the view can keep that point in place. */
@@ -122,7 +124,7 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
     const box = h(
       'div',
       {
-        class: `fnode2 ${n.status} ${p.selected === n.id ? 'on' : ''}`,
+        class: `fnode2 ${n.status} ${p.selected === n.id ? 'on' : ''} ${p.mark?.(n.id) ?? ''}`,
         style: `left:${at.x}px;top:${at.y}px;width:${NODE_W}px;height:${NODE_H}px;--kind:${p.kindColor(n.kind)}`,
         dataset: { node: n.id },
         role: 'button',

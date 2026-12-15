@@ -1,88 +1,37 @@
-// The dashboard: Orca opens .rnote/dashboard.rnote in this editor. The file's text is not used;
-// everything comes from the plugin's worker, which reads the project's .rnote/ records and
-// posts `history.changed` when an agent, the CLI or a training run writes.
-import '../src/protocol'
+// A version's views in the research note's experiment tab (once the separate dashboard): overview,
+// architecture (with what changed from its parent), the older step list of the data flow,
+// hyperparameters across versions and metric charts. Drawn from the records the note carries.
 import { fmtDate, fmtMetrics, fmtNumber, fmtParams, fmtShape, fmtValue, runStatusLabel, statusLabel } from '../src/format'
-import { LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
-import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
+import { t } from '../src/i18n'
+import type { hparamTableOf } from '../src/derive'
 import type { FlowStep, Json, VersionDetail, VersionStatus, VersionSummary } from '../src/model'
 import { lineChart, seriesOf, xKey, type Series } from './charts'
 import { h, type Child } from './dom'
 import { buildView, collapsibleGroups, diffArchitectures, layout, renderGraph, type Placed } from './graph'
-import { css } from './style'
 
-type Tab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
-const TABS: [Tab, MessageKey][] = [
-  ['overview', 'e.tab.overview'],
-  ['arch', 'e.tab.arch'],
-  ['flow', 'e.tab.flow'],
-  ['hparams', 'e.tab.hparams'],
-  ['metrics', 'e.tab.metrics']
-]
+export type VCtx = {
+  detail: VersionDetail
+  summaries: VersionSummary[]
+  table: ReturnType<typeof hparamTableOf>
+  select: (id: string | null) => void
+  rerender: () => void
+}
+
 const SERIES_VARS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8']
 const AUTO_COLLAPSE_OVER = 40
 
-type Loaded = { bundle: Bundle; summaries: VersionSummary[]; table: ReturnType<typeof hparamTableOf> }
-
-const ui = {
-  /** 'loading' until Orca hands over the file; 'empty' when it holds no bundle yet. */
-  doc: 'loading' as 'loading' | 'empty' | 'ok',
-  data: null as Loaded | null,
-  detail: null as VersionDetail | null,
-  selected: null as string | null,
-  tab: 'overview' as Tab,
-  error: null as string | null,
+/** What the views remember between renders (collapsed blocks, the picked layer, toggles). */
+export const vs = {
   collapsed: null as Set<string> | null,
   collapsedFor: null as string | null,
   node: null as string | null,
+  /** The version shown (its column is marked in the hyperparameter table). */
+  selected: null as string | null,
   hpChangedOnly: true,
   showDiff: true
 }
 
-const app = h('div')
-
-function versions(): VersionSummary[] {
-  return ui.data?.summaries ?? []
-}
-
-function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
-}
-
-/** The file Orca opened is the bundle python/rnote.py (or the worker) keeps current. */
-function applyDocument(text: string): void {
-  const bundle = parseBundle(text)
-  if (!bundle) {
-    ui.doc = 'empty'
-    ui.data = null
-    ui.detail = null
-    render()
-    return
-  }
-  const summaries = summarize(bundle.versions, bundle.runs)
-  ui.data = { bundle, summaries, table: hparamTableOf(bundle.versions, bundle.runs) }
-  ui.doc = 'ok'
-  const ids = summaries.map((v) => v.id)
-  if (!ui.selected || !ids.includes(ui.selected)) ui.selected = ids[ids.length - 1] ?? null
-  ui.detail = detailOf(bundle.versions, bundle.runs, ui.selected)
-  ui.error = null
-  render()
-  // lets the sidebar panel list a remote project's versions; harmless when the worker is away
-  orca.plugin.request('bundle.report', { versions: summaries }).catch(() => {})
-}
-
-function select(id: string | null): void {
-  if (!id || id === ui.selected || !ui.data) return
-  if (!ui.data.summaries.some((v) => v.id === id)) return
-  ui.selected = id
-  ui.node = null
-  ui.detail = detailOf(ui.data.bundle.versions, ui.data.bundle.runs, id)
-  render()
-}
-
-// ------------------------------------------------------------------ pieces
-
-function statusChip(status: VersionStatus, running = false): HTMLElement {
+export function statusChip(status: VersionStatus, running = false): HTMLElement {
   const st = running ? 'running' : status
   return h('span', { class: `status ${st}` }, statusLabel(st))
 }
@@ -111,12 +60,12 @@ function stat(label: string, value: string, extra?: HTMLElement | null): HTMLEle
   return h('div', { class: 'stat' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), extra ?? null)
 }
 
-// ------------------------------------------------------------------ tabs
 
-function overview(d: VersionDetail): HTMLElement {
+export function overviewTab(ctx: VCtx, extra: Child[] = []): HTMLElement {
+  const d = ctx.detail
   const v = d.version
-  const summary = versions().find((x) => x.id === v.id)
-  const parentSummary = versions().find((x) => x.id === v.parent)
+  const summary = ctx.summaries.find((x) => x.id === v.id)
+  const parentSummary = ctx.summaries.find((x) => x.id === v.parent)
   const out = h('div')
 
   const stats = h('div', { class: 'stats' })
@@ -139,6 +88,7 @@ function overview(d: VersionDetail): HTMLElement {
   if (v.summary) notes.appendChild(card(t('e.summary'), h('p', null, v.summary)))
   notes.appendChild(card(t('e.result'), v.result ? h('p', null, v.result) : h('p', { class: 'muted' }, t('e.noResult'))))
   out.appendChild(notes)
+  if (extra.length) out.appendChild(h('div', { class: 'section' }, extra))
 
   if (v.changes.length) {
     out.appendChild(
@@ -228,7 +178,8 @@ function overview(d: VersionDetail): HTMLElement {
   return out
 }
 
-function architecture(d: VersionDetail): HTMLElement {
+export function architectureTab(ctx: VCtx): HTMLElement {
+  const d = ctx.detail
   const arch = d.architecture
   const out = h('div')
   if (!arch || !arch.nodes.length) {
@@ -243,14 +194,14 @@ function architecture(d: VersionDetail): HTMLElement {
     )
     return out
   }
-  const prev = ui.showDiff ? d.parentArchitecture : null
+  const prev = vs.showDiff ? d.parentArchitecture : null
   const diff = diffArchitectures(arch, prev)
   const groups = collapsibleGroups(arch)
-  if (ui.collapsedFor !== d.version.id || !ui.collapsed) {
-    ui.collapsed = new Set(arch.nodes.filter((n) => !n.notCalled).length > AUTO_COLLAPSE_OVER ? groups : [])
-    ui.collapsedFor = d.version.id
+  if (vs.collapsedFor !== d.version.id || !vs.collapsed) {
+    vs.collapsed = new Set(arch.nodes.filter((n) => !n.notCalled).length > AUTO_COLLAPSE_OVER ? groups : [])
+    vs.collapsedFor = d.version.id
   }
-  const collapsed = ui.collapsed
+  const collapsed = vs.collapsed
   const view = buildView(arch, diff, collapsed)
   const lay = layout(view)
 
@@ -277,12 +228,12 @@ function architecture(d: VersionDetail): HTMLElement {
   const toolbar = h('div', { class: 'toolbar' })
   if (groups.length) {
     toolbar.append(
-      h('button', { class: `btn ${collapsed.size === groups.length ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(groups); render() } }, t('e.arch.blocks')),
-      h('button', { class: `btn ${collapsed.size === 0 ? 'on' : ''}`, onclick: () => { ui.collapsed = new Set(); render() } }, t('e.arch.all'))
+      h('button', { class: `btn ${collapsed.size === groups.length ? 'on' : ''}`, onclick: () => { vs.collapsed = new Set(groups); ctx.rerender() } }, t('e.arch.blocks')),
+      h('button', { class: `btn ${collapsed.size === 0 ? 'on' : ''}`, onclick: () => { vs.collapsed = new Set(); ctx.rerender() } }, t('e.arch.all'))
     )
   }
   if (d.parentArchitecture) {
-    toolbar.appendChild(h('button', { class: `btn ${ui.showDiff ? 'on' : ''}`, onclick: () => { ui.showDiff = !ui.showDiff; render() } }, t('e.arch.compare', { parent: d.version.parent ?? '' })))
+    toolbar.appendChild(h('button', { class: `btn ${vs.showDiff ? 'on' : ''}`, onclick: () => { vs.showDiff = !vs.showDiff; ctx.rerender() } }, t('e.arch.compare', { parent: d.version.parent ?? '' })))
   }
   if (prev) {
     toolbar.appendChild(
@@ -301,15 +252,15 @@ function architecture(d: VersionDetail): HTMLElement {
   const onSelect = (n: Placed) => {
     if (n.kind === 'group' && n.group) {
       collapsed.delete(n.group)
-      ui.node = null
+      vs.node = null
     } else {
-      ui.node = n.id
+      vs.node = n.id
     }
-    render()
+    ctx.rerender()
   }
   const graph = h('div', { class: 'graph', dataset: { keep: 'graph' } })
-  graph.appendChild(renderGraph(lay, { selected: ui.node, onSelect }))
-  out.appendChild(h('div', { class: 'archwrap' }, graph, nodePanel(d, diff, collapsed)))
+  graph.appendChild(renderGraph(lay, { selected: vs.node, onSelect }))
+  out.appendChild(h('div', { class: 'archwrap' }, graph, nodePanel(ctx, d, diff, collapsed)))
 
   const notCalled = arch.nodes.filter((n) => n.notCalled)
   if (notCalled.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 10px' }, t('e.arch.notCalled', { layers: notCalled.map((n) => n.label).join(', ') })))
@@ -317,9 +268,9 @@ function architecture(d: VersionDetail): HTMLElement {
   return out
 }
 
-function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>, collapsed: Set<string>): HTMLElement {
+function nodePanel(ctx: VCtx, d: VersionDetail, diff: ReturnType<typeof diffArchitectures>, collapsed: Set<string>): HTMLElement {
   const arch = d.architecture!
-  const n = ui.node ? arch.nodes.find((x) => x.id === ui.node) : undefined
+  const n = vs.node ? arch.nodes.find((x) => x.id === vs.node) : undefined
   if (!n) {
     return h('div', { class: 'side card' }, h('h3', null, t('e.node.title')), h('div', { class: 'muted' }, t('e.node.hint')))
   }
@@ -342,12 +293,13 @@ function nodePanel(d: VersionDetail, diff: ReturnType<typeof diffArchitectures>,
       n.detail ? row(t('e.node.config'), n.detail, prev?.detail) : null
     ),
     n.group && !collapsed.has(n.group) && collapsibleGroups(arch).includes(n.group)
-      ? h('button', { class: 'btn', style: 'margin-top: 10px', onclick: () => { collapsed.add(n.group); ui.node = null; render() } }, t('e.node.collapse', { group: n.group }))
+      ? h('button', { class: 'btn', style: 'margin-top: 10px', onclick: () => { collapsed.add(n.group); vs.node = null; ctx.rerender() } }, t('e.node.collapse', { group: n.group }))
       : null
   )
 }
 
-function flow(d: VersionDetail): HTMLElement {
+export function stepsFlowTab(ctx: VCtx): HTMLElement {
+  const d = ctx.detail
   const steps = d.dataflow
   if (!steps.length) {
     return h('div', { class: 'empty' }, t('e.flow.none1'), h('br'), t('e.flow.none2'))
@@ -383,17 +335,17 @@ function flow(d: VersionDetail): HTMLElement {
   return out
 }
 
-function hparams(): HTMLElement {
-  const table = ui.data?.table ?? []
+export function hparamsAcrossTab(ctx: VCtx): HTMLElement {
+  const table = ctx.table
   if (!table.length) return h('div', { class: 'empty' }, t('e.hp.none'))
   const keys = [...new Set(table.flatMap((row) => Object.keys(row.hparams)))].sort()
   const varies = (k: string) => new Set(table.map((row) => JSON.stringify(row.hparams[k] ?? null))).size > 1
-  const shown = ui.hpChangedOnly ? keys.filter(varies) : keys
+  const shown = vs.hpChangedOnly ? keys.filter(varies) : keys
   const toolbar = h(
     'div',
     { class: 'toolbar' },
-    h('button', { class: `btn ${ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = true; render() } }, t('e.hp.changedOnly', { count: keys.filter(varies).length })),
-    h('button', { class: `btn ${!ui.hpChangedOnly ? 'on' : ''}`, onclick: () => { ui.hpChangedOnly = false; render() } }, t('e.hp.all', { count: keys.length })),
+    h('button', { class: `btn ${vs.hpChangedOnly ? 'on' : ''}`, onclick: () => { vs.hpChangedOnly = true; ctx.rerender() } }, t('e.hp.changedOnly', { count: keys.filter(varies).length })),
+    h('button', { class: `btn ${!vs.hpChangedOnly ? 'on' : ''}`, onclick: () => { vs.hpChangedOnly = false; ctx.rerender() } }, t('e.hp.all', { count: keys.length })),
     h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw chg' }), t('e.hp.legend')))
   )
   if (!shown.length) return h('div', null, toolbar, h('div', { class: 'empty' }, t('e.hp.noChanges')))
@@ -402,7 +354,7 @@ function hparams(): HTMLElement {
     null,
     h('th', null, t('e.col.item')),
     table.map((row) =>
-      h('th', { class: row.id === ui.selected ? 'selcol' : '' }, h('button', { onclick: () => select(row.id), title: row.title }, row.id, h('div', { style: 'font-weight: 400' }, statusLabel(row.status))))
+      h('th', { class: row.id === vs.selected ? 'selcol' : '' }, h('button', { onclick: () => ctx.select(row.id), title: row.title }, row.id, h('div', { style: 'font-weight: 400' }, statusLabel(row.status))))
     )
   )
   const body = shown.map((k) =>
@@ -413,14 +365,15 @@ function hparams(): HTMLElement {
       table.map((row, i) => {
         const has = k in row.hparams
         const changed = i > 0 && JSON.stringify(row.hparams[k] ?? null) !== JSON.stringify(table[i - 1].hparams[k] ?? null)
-        return h('td', { class: [changed ? 'diff' : '', row.id === ui.selected ? 'selcol' : '', has ? '' : 'unset'].join(' ') }, has ? fmtValue(row.hparams[k]) : '—')
+        return h('td', { class: [changed ? 'diff' : '', row.id === vs.selected ? 'selcol' : '', has ? '' : 'unset'].join(' ') }, has ? fmtValue(row.hparams[k]) : '—')
       })
     )
   )
   return h('div', null, toolbar, h('div', { class: 'tablewrap', dataset: { keep: 'hp' } }, h('table', { class: 't hp' }, h('thead', null, head), h('tbody', null, body))))
 }
 
-function metrics(d: VersionDetail): HTMLElement {
+export function metricsTab(ctx: VCtx): HTMLElement {
+  const d = ctx.detail
   const runs = d.runs.filter((r) => r.series.length)
   if (!runs.length) {
     return h('div', { class: 'empty' }, t('e.metrics.none1'), h('br'), t('e.metrics.none2'))
@@ -442,135 +395,3 @@ function metrics(d: VersionDetail): HTMLElement {
   return out
 }
 
-// ------------------------------------------------------------------ frame
-
-function sidebar(): HTMLElement {
-  const vs = [...versions()].reverse()
-  return h(
-    'aside',
-    { class: 'versions', dataset: { keep: 'versions' } },
-    h('h2', null, t('e.sidebar.versions', { count: vs.length })),
-    vs.map((v) =>
-      h(
-        'button',
-        { class: `vitem ${v.id === ui.selected ? 'sel' : ''}`, onclick: () => select(v.id) },
-        h('div', { class: 't' }, h('span', { class: 'id' }, v.id), h('span', { class: 'title' }, v.title)),
-        h('div', { class: 'm' }, `${v.running ? t('status.running') : statusLabel(v.status)}${fmtMetrics(v.metrics, 2) ? ' · ' + fmtMetrics(v.metrics, 2) : ''}`)
-      )
-    )
-  )
-}
-
-function emptyPage(title: string, body: string): HTMLElement {
-  return h('div', { class: 'content' }, h('div', { class: 'empty' }, h('div', { style: 'font-weight: 600; margin-bottom: 4px' }, title), body))
-}
-
-function page(): HTMLElement {
-  if (ui.doc === 'loading') return emptyPage(t('e.loading'), '')
-  if (ui.doc === 'empty' || !ui.data) {
-    return emptyPage(
-      t('e.noBundle.title'),
-      t('e.noBundle.desc')
-    )
-  }
-  const st = { versions: ui.data.summaries }
-  if (!st.versions.length || !ui.detail) {
-    return emptyPage(t('e.waiting.title'), t('e.waiting.desc'))
-  }
-  const d = ui.detail
-  const v = d.version
-  const summary = st.versions.find((x) => x.id === v.id)
-  const head = h(
-    'div',
-    { class: 'head' },
-    h(
-      'select',
-      { class: 'vselect', 'aria-label': t('e.version'), onchange: (e: Event) => select((e.target as HTMLSelectElement).value) },
-      [...st.versions].reverse().map((x) => h('option', { value: x.id, selected: x.id === ui.selected }, `${x.id} · ${x.title}`))
-    ),
-    h('div', { class: 'row1' }, h('h1', null, `${v.id} · ${v.title}`), statusChip(v.status, summary?.running)),
-    h(
-      'div',
-      { class: 'sub' },
-      `${v.author} · ${fmtDate(v.createdAt)}`,
-      v.parent ? [t('e.parent'), h('button', { onclick: () => select(v.parent) }, v.parent)] : t('e.first'),
-      v.tags.length ? ` · ${v.tags.join(', ')}` : ''
-    ),
-    ui.error ? h('div', { class: 'note warn', style: 'margin-top: 8px' }, ui.error) : null
-  )
-  const tabs = h(
-    'nav',
-    { class: 'tabs', role: 'tablist' },
-    TABS.map(([id, label]) => h('button', { class: ui.tab === id ? 'on' : '', role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => { ui.tab = id; render() } }, t(label)))
-  )
-  const body =
-    ui.tab === 'overview' ? overview(d) : ui.tab === 'arch' ? architecture(d) : ui.tab === 'flow' ? flow(d) : ui.tab === 'hparams' ? hparams() : metrics(d)
-  return h('main', { dataset: { keep: 'main' } }, head, tabs, h('div', { class: 'content' }, body))
-}
-
-let langChoice: Lang | null = null
-
-function applyLang(stored: unknown): void {
-  langChoice = stored === 'ko' || stored === 'en' ? stored : null
-  setLang(resolveLang(langChoice, orca.locale))
-  document.title = t('e.title')
-}
-
-/** Flips KO <-> EN for the panel, the worker and this dashboard (they share plugin storage). */
-function toggleLang(): void {
-  const next: Lang = resolveLang(langChoice, orca.locale) === 'ko' ? 'en' : 'ko'
-  applyLang(next)
-  render()
-  orca.storage.set(LANG_KEY, next).catch(() => {})
-}
-
-function langButton(): HTMLElement {
-  return h('button', { class: 'langbtn', title: t('lang.toggleHint'), 'aria-label': t('lang.toggleHint'), onclick: toggleLang }, t('lang.toggle'))
-}
-
-function render(): void {
-  // keep scroll positions of the panes we rebuild
-  const scroll = new Map<string, [number, number]>()
-  app.querySelectorAll<HTMLElement>('[data-keep]').forEach((el) => scroll.set(el.dataset.keep!, [el.scrollLeft, el.scrollTop]))
-  const showSidebar = ui.doc === 'ok' && versions().length > 0
-  app.className = showSidebar ? 'app' : ''
-  app.replaceChildren(...(showSidebar ? [sidebar(), page()] : [page()]), langButton())
-  app.querySelectorAll<HTMLElement>('[data-keep]').forEach((el) => {
-    const at = scroll.get(el.dataset.keep!)
-    if (at) [el.scrollLeft, el.scrollTop] = at
-  })
-}
-
-async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, css))
-  document.body.appendChild(app)
-  try {
-    applyLang(await orca.storage.get(LANG_KEY))
-  } catch {
-    applyLang(null)
-  }
-  render()
-  orca.storage.onDidChange(({ key }) => {
-    if (key !== LANG_KEY) return
-    orca.storage.get(LANG_KEY).then((v) => {
-      applyLang(v)
-      render()
-    }).catch(() => {})
-  })
-  try {
-    ui.selected = (await orca.plugin.request('dashboard.selected')).id
-  } catch {
-    // no worker answer: start at the newest version
-  }
-  orca.plugin.on('dashboard.select', ({ id }) => select(id))
-  if (!orca.document) {
-    ui.error = t('e.notInOrca')
-    ui.doc = 'empty'
-    render()
-    return
-  }
-  // replays the current file, then every change Orca sees on disk (local or remote)
-  orca.document.onDidChange((doc) => applyDocument(doc.content.kind === 'text' ? doc.content.text : ''))
-}
-
-void boot()

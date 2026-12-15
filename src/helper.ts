@@ -22,6 +22,7 @@ export type StartJob = (command: string, job: JobStart) => Promise<string>
 
 const isJob = (r: AgentRequest) => r.kind === 'job'
 const isHparams = (r: AgentRequest) => r.kind === 'hparams'
+const isVersion = (r: AgentRequest) => r.kind === 'version'
 
 /** The config the note names (or one found), as the helper stamps it; null when there is none. */
 async function hparamsStamp(root: string, file: string): Promise<HpFile | null> {
@@ -65,8 +66,10 @@ export async function helperPass(
   /** `docker ps -a` output (store.dockerPs), stamped as this project's container list (null: keep). */
   dockerPs: string | null = null
 ): Promise<{ launched: number; wrote: boolean }> {
-  const hub = await store.readHub(root)
+  let hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
+  // the note shows the records it carries: put them there when it has none yet
+  if (!hub.records && (await store.isInitialized(root)) && (await store.writeBundle(root))) hub = (await store.readHub(root)) ?? hub
   const nonce = hub.helper?.nonce ?? ''
   const pending = hub.requests.filter((r) => r.status === 'pending' && !handled.has(r.id))
   // compared as stored (ids and efforts), since labels aren't kept in the file
@@ -93,7 +96,7 @@ export async function helperPass(
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
       continue
@@ -106,6 +109,15 @@ export async function helperPass(
         outcomes.set(r.id, { status: 'sent', error: '' })
       } catch (e) {
         outcomes.set(r.id, { status: 'failed', error: (e instanceof store.HparamsError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e)).slice(0, 500) })
+      }
+      continue
+    }
+    if (isVersion(r)) {
+      try {
+        await store.draftVersion(root, { ...r.version!, author: 'user' })
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 1500) })
       }
       continue
     }

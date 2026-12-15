@@ -6,7 +6,7 @@ Gives every Orca project a **research hub**; the aim is to run experiment design
 writing in one place. Today it has **experiment design** with Claude and Codex (idea meeting, hypothesis, plan,
 references), and **experiment records**: each "idea → change → experiment" round becomes a **version** with its
 network architecture, data flow, hyperparameters, changes and training curves. The UI speaks Korean and English; switch with the button at the top right of the
-panel or the dashboard.
+panel or Research Note.
 
 ## Install
 
@@ -18,7 +18,7 @@ https://github.com/koyeongmin/research-note
 
 From the command line: `orca plugin install koyeongmin/research-note`. On Windows, [Git](https://git-scm.com/download/win)
 must be installed. The plugin asks for: running its worker (Node.js), `storage:own`, `workspace:read` (to find the open
-workspace), `workspace:write` (to open the research note and dashboard files), `terminal:send` and `terminal:read`
+workspace), `workspace:write` (to open the research note file), `terminal:send` and `terminal:read`
 (a short-lived terminal that creates the research note file in a remote project) and `agent:launch` (asking Claude or
 Codex).
 
@@ -26,9 +26,8 @@ Codex).
 
 | Where | What it does |
 |---|---|
-| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments · Analysis (planned) · Paper (planned) |
+| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (planned) · Paper (planned) |
 | **Research Note** panel in the right sidebar | Version timeline, the selected version's summary, status and result notes, project setup, language switch |
-| **Research Note dashboard** editor tab (`.rnote/dashboard.rnote`) | Overview · architecture diagram (added/changed/removed vs the previous version) · data flow · hyperparameter table across versions · metric charts |
 | Status bar | Newest version and its status (`v004 · Training`); click to open Research Note |
 | `.rnote/rnote.py` in your project | Library for training code + CLI for agents (standard library only) |
 
@@ -183,7 +182,7 @@ they are built.
 When Orca runs on a GPU server and you connect from your PC's Orca, the PC's plugin can't create files or start
 Claude/Codex in the server's projects (an Orca limit). So:
 
-1. **PC**: install as usual under Settings → Plugins. The PC plugin draws the screens (Research Note, dashboard, panel).
+1. **PC**: install as usual under Settings → Plugins. The PC plugin draws the screens (Research Note, panel).
 2. **Server (optional, recommended)**: run once in a server terminal, then approve with the `--approve` command it prints.
 
    ```bash
@@ -219,15 +218,15 @@ with your usual permission settings.
   python3 ~/research-note/python/rnote.py install . --lang en
   ```
 
-Both create the `.rnote/` folder, the agent guide, rules in `CLAUDE.md` and `AGENTS.md` (a marked section only) and the
-dashboard file. The guide and rules are written in the chosen language (`--lang ko|en`; from the panel, the current UI
+Both create the `.rnote/` folder, the agent guide, rules in `CLAUDE.md` and `AGENTS.md` (a marked section only). The guide and rules are written in the chosen language (`--lang ko|en`; from the panel, the current UI
 language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is moved to `.rnote/` with its records.
 
 ## How records build up (hybrid)
 
-1. **Agents**: before working, Claude and Codex read the history with `python .rnote/rnote.py list`; after changing
-   code they record the idea, the reason and the changed files with `rnote.py new`, and when a result is in, its status
-   and interpretation with `rnote.py update`. Full rules: [`templates/en/AGENT_GUIDE.md`](templates/en/AGENT_GUIDE.md)
+1. **Agents**: before working, Claude and Codex read the history with `python .rnote/rnote.py list`; they change the
+   code in the open draft and record the idea, the reason and the changed files with `rnote.py update <draft>`, and when
+   a result is in, its status and interpretation with `rnote.py update` too. New versions are opened by you (or by the
+   AI after asking you). Full rules: [`templates/en/AGENT_GUIDE.md`](templates/en/AGENT_GUIDE.md)
 2. **Training code**: one call records the real model architecture (torch.fx), optimizer and dataloader settings, and metrics.
 
    ```python
@@ -242,14 +241,42 @@ language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is 
 3. **git**: a new version automatically gets the code changes since the previous version (diff stat, changed files).
 
 Records are plain JSON in `.rnote/versions/v001.json` and `.rnote/runs/<id>.json`, so they can live in git with your code.
-`dashboard.rnote` is rebuilt from them and is ignored through `.rnote/.gitignore`.
+The research note file (`project.rnote`) carries a copy of them (`records`) for the screens, refreshed from them; a
+`dashboard.rnote` from older versions of the plugin is removed.
+
+## Experiments tab: versions
+
+The **Experiments** tab keeps experiments as versions, with the conversation on the right as on the other tabs.
+
+- Across the top is the **versions board**: first **Training settings**, then one card per version (status, title,
+  latest metric). **New version** is at the top right.
+- **Training settings** holds what every run shares: the run environment (server or docker, image, run script,
+  existing container), the training command and GPUs, and the runs list. When there is no version yet, **▶ Start
+  training · make v001** starts the first run and records it as v001.
+- A version's page has the tabs **Overview · Architecture · Data flow · Hyperparameters · Metrics**. Each marks what
+  changed against the version it came from: new and changed layers in the architecture, new (green) and changed
+  (orange) nodes in the data-flow graph (the design tab's graph, one copy per version), changed values in the
+  hyperparameter table.
+- **New version** asks which version to copy (the newest by default) and opens the next version as a **draft**. Copying
+  an older version also puts the project's code back as it was for that version (your current code is kept in git
+  first, at `refs/rnote/backup/<time>`; branches and commits are untouched). Only one draft is open at a time.
+- A draft is the version you change: its title and idea, its data-flow graph, its hyperparameters, and the code, by
+  hand or by asking the AI in the conversation. The AI changes only the open draft; when there is none, it asks before
+  opening one.
+- **▶ Start training** on a draft **locks** it: the code is kept as it is in git (`refs/rnote/<version>`) and the
+  version can no longer be changed. If its runs all fail or are stopped and none finished, it opens again as a draft;
+  once a run finishes it shows as **Trained** until you mark the result (Success / Failed).
+- The newest locked version can be **run again** with the same code (another seed, say); with changed code, or an older
+  version, a new draft is needed. **Discard draft** removes a draft that never ran.
+- From the command line: `python .rnote/rnote.py draft` (copies the newest), `draft --from v003` (restores v003's code
+  and copies it; `--keep-code` leaves the code alone), `draft --show`, `draft --discard v005`.
 
 ## Long training runs (Runs)
 
-Start training with a button, under **Start training** in the **Experiments** tab.
+Start training with a button: **▶ Start training** under **Training settings** (or on a draft) in the **Experiments** tab.
 
-- **▶ Start training**: type the training command (e.g. `python train.py --epochs 100`), a title, the version and GPUs,
-  and press it; it runs right away, without the AI. The command is filled in from the previous run. When the PC uses a
+- **▶ Start training**: type the training command (e.g. `python train.py --epochs 100`), a title and GPUs, and press
+  it (it runs as the open draft, else the newest version); it runs right away, without the AI. The command is filled in from the previous run. When the PC uses a
   project on a server, the server helper starts it (once the file is saved); without a helper, you get the command to
   run in a server terminal. If the command fails at once (a typo in a file name, say), its output is shown.
 - **✦ Have the AI prepare and start training**: the conversation's AI checks and fixes the training code against the
@@ -258,15 +285,15 @@ Start training with a button, under **Start training** in the **Experiments** ta
 - **Runs the AI started are one button away too**: when the AI starts training from the conversation, its command and
   GPUs fill the start form (which follows the newest run until you type in it), and an environment the AI gave outright
   (`--docker-image`, `--docker-script`, `--host`) stays as the note's run environment. **Load settings** on a run fills
-  the form with its command, title, version, GPUs and environment; **↻ Run again, same settings** starts it right away
+  the form with its command, title, GPUs and environment; **↻ Run again, same settings** starts it right away
   after one confirmation.
 
 ### Hyperparameters
 
-Under the start form, **Hyperparameters** is a table you edit in place, like the dashboard's hyperparameter table.
+A version's **Hyperparameters** tab is a table you edit in place (on a draft); below it, the values across versions.
 
 - One row per value: its name (a dotted path such as `optim.lr`, with the file's comment on it under it), then the values
-  the last three runs used, then **Next run**, where you type. Cells that differ from the run before are coloured, so you
+  the last three runs used, then the version's own column (**v005 (this version)**), where you type. Cells that differ from the run before are coloured, so you
   see what changed between runs and what the next run will change. **Save** writes just those values (comments, order and
   layout stay); pressing **▶ Start training** with unsaved changes saves them first.
 - Behind the table is the config file (YAML/JSON) the training code reads; its path is shown small under the table. The
@@ -317,7 +344,7 @@ waits are time-limited (Claude Code's background commands stop after two hours);
 training carries on after the agent or the terminal ends.
 
 ```bash
-python .rnote/rnote.py run --version v003 --title "SE block, lr 3e-4" --author claude --gpu 0 \
+python .rnote/rnote.py run --title "SE block, lr 3e-4" --author claude --gpu 0 \
   -- python train.py --lr 3e-4 --epochs 100
 python .rnote/rnote.py jobs            # runs and their status
 python .rnote/rnote.py job <id>        # details and the last output
@@ -327,7 +354,7 @@ python .rnote/rnote.py wait <id> --minutes 3   # a short wait (0 finished, 1 fai
 
 - Each run leaves `.rnote/jobs/<id>.json` (command, start and end times, exit code, status: running, finished, failed,
   stopped or lost) and its output in `.rnote/jobs/<id>.log` (logs are kept out of git). The training code's
-  `rnote.log(...)` records are linked to the run, and with `--version` to that version.
+  `rnote.log(...)` records are linked to the run and to its version.
 - **Runs** in Research Note's **Experiments** tab shows status, time taken, latest metrics and the last output, and a
   **Stop** button for a run in progress. Training on the server shows, and can be stopped, from the PC too.
 - A run whose runner is gone (a server reboot, say) shows as "Lost"; one not heard from in a while as "Not responding".
@@ -358,5 +385,6 @@ check and the tests.
 
 - Models torch.fx cannot trace (data-dependent branches, some Transformers) are drawn with layers in call order;
   branches and residual connections may not show.
-- Remote projects are view-only through the dashboard; change status and results with `rnote.py update` on the server.
+- On a remote project without the server helper, versions are view-only; change status and results with
+  `rnote.py update` on the server.
 - The analysis and paper stages are not built yet.

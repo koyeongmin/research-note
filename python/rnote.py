@@ -428,6 +428,63 @@ def _git_env(root: str, env: Dict[str, str], *args: str) -> Optional[str]:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+# Opening, discarding and starting versions is the person's (the research note's buttons, or a
+# terminal of their own); agents prepare (draft --diff, update, prepare, run --trial). Outside the
+# research automation mode (project.rnote "automation": true), a call from an agent is refused.
+_AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID")
+
+
+def _agent_caller() -> str:
+    """The coding agent this runs under ('' when none is seen): its environment, or (Linux) a
+    claude or codex process among the ancestors."""
+    for k in _AGENT_ENV:
+        if os.environ.get(k):
+            return "codex" if k.startswith("CODEX") else "claude"
+    pid = os.getppid()
+    for _ in range(40):
+        if pid <= 1:
+            break
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0")[:3] if a]
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                pid = int(f.read().rsplit(b")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        for a in argv[:2]:
+            name = os.path.basename(a).lower()
+            if name in ("claude", "codex") or name.startswith("codex-") or a.replace("\\", "/").rstrip("/").endswith(("/claude-code/cli.js", "/claude-code/cli.mjs", "/codex/bin/codex.js", "/bin/codex", "/bin/claude")):
+                return "codex" if "codex" in name or "codex" in a else "claude"
+    return ""
+
+
+def _automation(root: str) -> bool:
+    hub = _read_hub(root) or {}
+    return hub.get("automation") is True
+
+
+def _person_only(root: str, person: bool, what: str) -> None:
+    """Refuses an agent `what` (open a version, start training) unless the person asked through
+    the note (`person`) or the project is in research automation mode."""
+    if person:
+        return
+    agent = _agent_caller()
+    if not agent or _automation(root):
+        return
+    if what == "run":
+        raise SystemExit(_say(
+            "에이전트는 학습을 시작하지 않아요(연구 자동화 모드가 아니에요). python .rnote/rnote.py prepare --title \"...\" -- <학습 명령> 으로 준비하고, "
+            "연구자에게 연구노트 실험 탭에서 설정을 확인하고 ▶ 학습 시작을 눌러 달라고 하세요. 짧은 시험은 run --trial 로 할 수 있어요.",
+            "Agents don't start training (the project is not in research automation mode). Prepare it with "
+            "python .rnote/rnote.py prepare --title \"...\" -- <training command>, and ask the researcher to check the settings and press "
+            "▶ Start training in the research note's Experiments tab. Smoke tests can use run --trial."))
+    raise SystemExit(_say(
+        "에이전트는 버전을 열거나 버리지 않아요(연구 자동화 모드가 아니에요). 연구자에게 연구노트 실험 탭의 '새 버전 개발'로 초안을 열어 달라고 하세요. "
+        "열린 초안이 없으면 코드는 고치지 말고 기다리세요.",
+        "Agents don't open or discard versions (the project is not in research automation mode). Ask the researcher to open a draft "
+        "with 'New version' in the research note's Experiments tab, and don't change the code until one is open."))
+
+
 def is_locked(rec: Dict[str, Any]) -> bool:
     """Locked once training started for it. Older records without the field: all but drafts."""
     if "locked" in rec:
@@ -551,6 +608,98 @@ def _flow_for(hub: Dict[str, Any], versions: Dict[str, Dict[str, Any]], vid: Opt
         vid = (versions.get(vid) or {}).get("parent")
     flow = (hub.get("design") or {}).get("flow") if isinstance(hub.get("design"), dict) else None
     return flow if isinstance(flow, list) else []
+
+
+_NODE_FIELDS = ("title", "kind", "inputs", "summary", "points", "output", "open")
+
+
+def _node_text(n: Dict[str, Any], indent: str = "    ") -> List[str]:
+    out = []
+    for k in _NODE_FIELDS[1:]:
+        v = n.get(k)
+        if v in (None, "", []):
+            continue
+        out.append(f"{indent}{k}: {', '.join(map(str, v)) if isinstance(v, list) else v}")
+    return out
+
+
+def draft_changes(root: str) -> str:
+    """What changed in the open draft since the version it came from, as text for an agent: the
+    data-flow graph (nodes added, changed, removed), the title and idea typed in the note, the
+    hyperparameter config and the code. The person's own edits in the note show up here."""
+    root = os.path.abspath(root)
+    draft = open_draft(root)
+    if not draft:
+        return _say("열린 초안이 없어요. 연구자에게 연구노트의 '새 버전 개발'로 초안을 열어 달라고 하세요.",
+                    "No draft is open. Ask the researcher to open one with 'New version' in the research note.")
+    vid, parent = draft["id"], draft.get("parent")
+    by_id = {v["id"]: v for v in list_versions(root)}
+    hub = _read_hub(root) or {}
+    lines = [_say(f"초안 {vid} ({parent or '-'}에서 복사)에서 바뀐 것", f"Changes in draft {vid} (copied from {parent or '-'})"), ""]
+    told = False
+
+    notes = (hub.get("versionNotes") or {}).get(vid) if isinstance(hub.get("versionNotes"), dict) else None
+    if isinstance(notes, dict) and any(str(notes.get(k) or "").strip() for k in ("title", "idea")):
+        told = True
+        lines.append(_say("## 연구자가 적은 제목·아이디어 (연구노트)", "## Title and idea the researcher typed (research note)"))
+        for k in ("title", "idea"):
+            if str(notes.get(k) or "").strip():
+                lines.append(f"- {k}: {notes[k]}")
+        lines.append("")
+
+    now = {n.get("id"): n for n in _flow_for(hub, by_id, vid) if isinstance(n, dict)}
+    before = {n.get("id"): n for n in _flow_for(hub, by_id, parent) if isinstance(n, dict)} if parent else {}
+    flow: List[str] = []
+    for nid, n in now.items():
+        if nid not in before:
+            flow.append(_say(f"+ 추가: {n.get('title') or nid} [{nid}]", f"+ added: {n.get('title') or nid} [{nid}]"))
+            flow += _node_text(n)
+            continue
+        old = before[nid]
+        same = lambda k: json.dumps(old.get(k) or None, sort_keys=True, ensure_ascii=False) == json.dumps(n.get(k) or None, sort_keys=True, ensure_ascii=False)
+        diffs = [k for k in _NODE_FIELDS if not same(k)]
+        if diffs:
+            flow.append(_say(f"~ 바뀜: {n.get('title') or nid} [{nid}]", f"~ changed: {n.get('title') or nid} [{nid}]"))
+            for k in diffs:
+                fmt = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else ("" if v is None else str(v))
+                flow.append(f"    {k}: {fmt(old.get(k)) or '-'}  →  {fmt(n.get(k)) or '-'}")
+    for nid, n in before.items():
+        if nid not in now:
+            flow.append(_say(f"- 삭제: {n.get('title') or nid} [{nid}]", f"- removed: {n.get('title') or nid} [{nid}]"))
+    if flow:
+        told = True
+        lines.append(_say("## 데이터 흐름 연결도 (project.rnote의 versionFlows)", "## Data-flow graph (versionFlows in project.rnote)"))
+        lines += flow + [""]
+
+    snap = (by_id.get(parent or "") or {}).get("snapshot") or {}
+    commit = snap.get("commit")
+    config = _note_config(root)
+    if config and commit:
+        then = _git(root, "show", f"{commit}:./{config}")
+        try:
+            with open(os.path.join(root, config), encoding="utf-8") as f:
+                current = f.read()
+        except OSError:
+            current = None
+        if then is not None and current is not None and then.strip() != current.strip():
+            import difflib
+
+            told = True
+            lines.append(_say(f"## 하이퍼파라미터 ({config}, {parent} 학습 때와 비교)", f"## Hyperparameters ({config}, against {parent}'s training)"))
+            lines += [l.rstrip("\n") for l in difflib.unified_diff(then.strip().splitlines(), current.strip().splitlines(), lineterm="", n=0)][2:]
+            lines.append("")
+    if commit:
+        tree = _code_tree(root)
+        then_tree = _git(root, "rev-parse", "-q", "--verify", f"{commit}^{{tree}}")
+        if tree and then_tree and tree["tree"] != then_tree:
+            stat = _git(root, "diff", "--stat", "--relative", then_tree, tree["tree"], "--", ".", ":(exclude).rnote")
+            if stat:
+                told = True
+                lines.append(_say(f"## 코드 ({parent} 학습 때와 비교, git diff {commit[:12]})", f"## Code (against {parent}'s training, git diff {commit[:12]})"))
+                lines += stat.splitlines() + [""]
+    if not told:
+        lines.append(_say("바뀐 것이 없어요.", "Nothing has changed."))
+    return "\n".join(lines).rstrip()
 
 
 def _give_flow(root: str, vid: str, source: Optional[str]) -> None:
@@ -1151,7 +1300,10 @@ def log(
     or the newest version (creating v001 when there is none). Never raises on capture errors."""
     root = root or find_root()
     _ensure(root)
-    trial = _in_trial(root)
+    # a trial, or training code an agent runs by hand (not through rnote.py run): measured, not
+    # recorded, so a check never lands in a version's runs
+    trial = _in_trial(root) or (not version and not os.environ.get("RNOTE_JOB") and not os.environ.get("RNOTE_VERSION")
+                                and bool(_agent_caller()) and not _automation(root))
     vid = version or os.environ.get("RNOTE_VERSION")
     if vid:
         vid = normalize_id(vid)
@@ -1738,11 +1890,14 @@ def start_job(
     docker_workdir: Optional[str] = None,
     container_user: bool = False,
     trial: bool = False,
+    person: bool = False,
 ) -> Dict[str, Any]:
     """Starts `command` under a detached supervisor and returns its job record. In a container when
     a docker image or run script is given, or (unless `host`) when the research note's run settings
     say so (project.rnote "runner"), so an agent's runs use the same environment as the button's."""
     root = root or find_root()
+    if not trial:
+        _person_only(root, person, "run")
     d = _ensure(root)
     os.makedirs(d["jobs"], exist_ok=True)
     _jobs_gitignore(d["jobs"])
@@ -2229,6 +2384,7 @@ def _version_fields(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_new(args: argparse.Namespace) -> None:
+    _person_only(args.root, args.person, "draft")
     fields = _version_fields(args)
     if not fields.get("title"):
         raise SystemExit("rnote: --title is required")
@@ -2428,7 +2584,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     job = start_job(_job_cmd(args), args.root, version=args.version, title=args.title, author=args.author, gpu=args.gpu,
                     docker_image=args.docker_image, docker_script=args.docker_script_text, host=args.host,
                     docker_script_file=args.docker_script, docker_exec=args.docker_exec,
-                    docker_workdir=args.docker_workdir, container_user=args.container_user, trial=args.trial)
+                    docker_workdir=args.docker_workdir, container_user=args.container_user, trial=args.trial, person=args.person)
     print(_job_line(job))
     if isinstance(job.get("docker"), dict) and job["docker"].get("exec"):
         print(_say(f"  기존 컨테이너 {job['docker']['container']} 안에서 ({job['docker']['workdir']})",
@@ -2455,6 +2611,11 @@ def cmd_run(args: argparse.Namespace) -> None:
 def cmd_draft(args: argparse.Namespace) -> None:
     """Opens the next version as a draft (what the note's "New version" does), or discards one."""
     root = os.path.abspath(args.root)
+    if args.diff:
+        print(draft_changes(root))
+        return
+    if not args.show:
+        _person_only(root, args.person, "draft")
     if args.discard:
         what = discard_draft(root, normalize_id(args.discard))
         vid = normalize_id(args.discard)
@@ -2616,6 +2777,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     sp = sub.add_parser("new", help="create the next version")
     version_opts(sp, True)
+    sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)
     sp.add_argument("--parent", help="default: the newest version")
     sp.set_defaults(func=cmd_new)
 
@@ -2626,6 +2788,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--keep-code", action="store_true", help="copy only the records, leave the code as it is")
     sp.add_argument("--discard", metavar="ID", help="discard this open draft")
     sp.add_argument("--show", action="store_true", help="print the open draft's id")
+    sp.add_argument("--diff", action="store_true", help="what changed in the open draft since the version it came from: the data-flow graph, hyperparameters, title and idea, code")
+    sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)  # the research note's "New version"
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_draft)
 
@@ -2660,6 +2824,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--container-user", action="store_true", help="with --docker-exec: run as the container's own user (default: as you, so files aren't root's)")
     sp.add_argument("--host", action="store_true", help="run on this machine even if the research note says docker")
     sp.add_argument("--trial", action="store_true", help="a short trial (smoke test): no version, nothing locked, no training record kept")
+    sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)  # the research note's start button
     sp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command, e.g. -- python train.py --lr 3e-4 (may be left out with --docker-script)")
     sp.set_defaults(func=cmd_run)
 

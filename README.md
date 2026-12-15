@@ -140,6 +140,7 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
 | `tasks/references.md` | Find related work | runs an agent of its own |
 | `tasks/train.md` | Have the AI prepare training (Experiments tab) | sent in the chat |
+| `tasks/apply.md` | Have the AI apply my edits to code (a draft in the Experiments tab) | sent in the chat |
 | `tasks/hparams.md` | Have the AI gather the hyperparameters (Experiments tab) | sent in the chat |
 
 ```markdown
@@ -264,10 +265,18 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   hand or by asking the AI in the conversation. The AI changes only the open draft; when there is none, it asks before
   opening one. What the conversation settles goes into the draft's **Overview** (title, idea, summary, changed files):
   the AI writes it there with `rnote.py update`, so you can read what you are about to start.
-- **The AI doesn't start training by default.** It prepares the run (`rnote.py prepare`): the command, title and GPUs
-  fill the start form under a "✦ Run prepared by …" notice, and you check them with the run environment and the
-  hyperparameters, then press **▶ Start training**. It starts a run itself only when you plainly ask it to in the
-  conversation. Its smoke tests run with `rnote.py run --trial`: no version, nothing locked, no training record (shown
+- **Opening versions and starting training are yours.** The AI prepares the run (`rnote.py prepare`): the command,
+  title and GPUs fill the start form under a "✦ Run prepared by …" notice, and you check them with the run environment
+  and the hyperparameters, then press **▶ Start training**. Every change you ask for goes into the open draft until you
+  start it; with no draft open, the AI changes nothing and asks you to press **New version**. `rnote.py` enforces this:
+  `run`, `draft` and `new` called from Claude or Codex (seen from their environment or processes) are refused, and
+  training code an agent runs by hand records nothing. The research note's buttons and your own terminal work as usual.
+  A research automation mode that lets the AI do these will come later.
+- **Your own edits reach the code through the AI**: the data-flow graph of a draft is a plan, so editing it doesn't change
+  the code. Press **✦ Have the AI apply my edits to code** (in the draft's header and above its graph): the AI reads what
+  you changed with `rnote.py draft --diff` (nodes added, changed and removed against the version it came from, the title
+  and idea you typed, the config, the code), changes the code to match, writes the overview, tries a short run and
+  prepares the training run. Hyperparameters you save in the table are in the config file already. Its smoke tests run with `rnote.py run --trial`: no version, nothing locked, no training record (shown
   as **Trial** under Runs).
 - **▶ Start training** on a draft **locks** it: the code is kept as it is in git (`refs/rnote/<version>`) and the
   version can no longer be changed. If its runs all fail or are stopped and none finished, it opens again as a draft;
@@ -275,7 +284,8 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
 - The newest locked version can be **run again** with the same code (another seed, say); with changed code, or an older
   version, a new draft is needed. **Discard draft** removes a draft that never ran.
 - From the command line: `python .rnote/rnote.py draft` (copies the newest), `draft --from v003` (restores v003's code
-  and copies it; `--keep-code` leaves the code alone), `draft --show`, `draft --discard v005`.
+  and copies it; `--keep-code` leaves the code alone), `draft --show`, `draft --diff` (what changed in the draft),
+  `draft --discard v005`.
 
 ## Long training runs (Runs)
 

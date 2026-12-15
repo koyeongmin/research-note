@@ -17,11 +17,15 @@ Check the history first so you don't repeat an attempt that already failed.
 
 A version is one round of "idea → change → experiment". It opens as a **draft**, and starting training with it **locks** it.
 
-- The person opens a new version with "New version" in the research note's Experiments tab (it copies an earlier version; from an older one, the code goes back to it too).
-  Don't create versions yourself with `rnote.py new`. If there is no open draft and the experiment must change, ask the person first;
-  if they agree, open one with `python .rnote/rnote.py draft` (copies the newest) or `draft --from v003` (restores that version's code, then copies it).
-- `python .rnote/rnote.py draft --show` prints the open draft. Change the model, data processing, training code and config in this draft.
-  Several files changed for one intent are the same draft.
+- **Opening a version and starting training are the person's.** The person opens a new version with "New version" in the research
+  note's Experiments tab (it copies an earlier version; from an older one, the code goes back to it too) and starts training with
+  ▶ Start training. Outside the research automation mode, `rnote.py` refuses `draft` (open/discard), `new` and `run` from an agent.
+- `python .rnote/rnote.py draft --show` prints the open draft. Every change the conversation asks for (model, data processing,
+  loss, training code, config) goes into this draft, one request after another, until the person starts training.
+  **With no open draft, don't change the code**: say so and ask the person to open one with "New version".
+- **The person edits the draft too**: its data-flow graph, its hyperparameters and its title and idea, in the research note.
+  Before changing code, and whenever they ask you to apply their edits, read them with `python .rnote/rnote.py draft --diff`
+  (the graph's nodes added, changed and removed against the version it came from, the config, the code) and make the code match.
 - **Keep the draft's overview current.** As soon as the conversation settles what this draft tries, and again whenever you change
   something, write it into the draft with `update` (example below): `--title` (a short title; replace a placeholder such as
   "Started from v006"), `--idea` (the hypothesis or motivation, as agreed in the conversation), `--summary` (what changes) and one
@@ -64,10 +68,10 @@ python .rnote/rnote.py update v004 --author claude \
 
 ## Training: prepare it, the person starts it
 
-**Don't start training yourself.** Get it ready with `rnote.py prepare` and leave the start to the person: the prepared
-command, title and GPUs fill the start form in the research note's Experiments tab, where the person checks them with the
-run environment and hyperparameters and presses ▶ Start training. Start a run yourself (`rnote.py run`) only when the person
-says so plainly in the conversation for that run ("start it now").
+**Don't start training yourself**, even when asked to: get it ready with `rnote.py prepare` and ask the person to start it. The
+prepared command, title and GPUs fill the start form in the research note's Experiments tab, where the person checks them with
+the run environment and hyperparameters and presses ▶ Start training (`rnote.py run` from an agent is refused outside the research
+automation mode).
 
 ```bash
 python .rnote/rnote.py prepare --title "SE block, lr 3e-4" --author claude --gpu 0 \
@@ -82,7 +86,7 @@ python .rnote/rnote.py prepare --title "SE block, lr 3e-4" --author claude --gpu
   then `python .rnote/rnote.py wait <id> --minutes 5`.
 - In the conversation, say what you prepared (version, command, environment) and that it waits for ▶ Start training.
 
-When a run is started (by the person, or by you when asked), anything that takes more than a few minutes runs under `rnote.py run`
+When the person starts a run, anything that takes more than a few minutes runs under `rnote.py run`
 instead of in the terminal or a background command. A detached runner runs the command, so it carries on after you or the terminal
 end, even for a day or two; its output, exit code and metrics are recorded in `.rnote/jobs/` and shown in the research note (the
 "Runs" list in the Experiments tab).
@@ -153,7 +157,8 @@ python .rnote/rnote.py update v003 --status failed \
 
 ## Don't
 
-- Start training without being asked. Prepare it with `rnote.py prepare`; the person starts it.
+- Start training or open a version. Prepare it with `rnote.py prepare`; the person starts it, and opens versions with "New version".
+- Change the code while no draft is open.
 - Start training with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
 - Delete `.rnote/versions/*.json`, `.rnote/runs/*.json` or `.rnote/jobs/`, or overwrite past versions.
 - Change a locked version's code and run it again as that version. Even small fixes go into the open draft, noted with `update <draft> --change ...`.

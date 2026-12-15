@@ -1782,7 +1782,8 @@ function versionFlowTab(v: VersionRecord, ctx: VCtx): Child[] {
     flowSectionWith({
       title: t('h.ver.flowTitle', { id: v.id }),
       help: open ? t('h.ver.flowHelpDraft') : t('h.ver.flowHelpLocked'),
-      actions: [],
+      // the graph is a plan: the code changes when the agent applies it
+      actions: open ? [taskButton('apply', 'small')] : [],
       mark: diff?.mark,
       notes,
       full: false
@@ -1828,6 +1829,7 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
             { class: 'row' },
             startButton(t('h.ver.start', { id }), id, notSetUp),
             h('span', { class: 'muted small' }, t('h.run.or')),
+            taskButton('apply'),
             taskButton('train'),
             h('span', { class: 'spacer' }),
             ui.discardAsk

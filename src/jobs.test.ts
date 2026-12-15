@@ -16,6 +16,9 @@ import { DOCKER_SCRIPT, dockerScriptTemplate, normRunner, parseDockerImages, run
 import { rnotePy } from './generated/assets'
 import * as store from './store'
 
+/** As the research note's buttons call it: run, draft and new are the person's (an agent's are refused). */
+const asPerson = (args: string[]) => (['run', 'draft', 'new'].includes(args[0]) ? [args[0], '--person', ...args.slice(1)] : args)
+
 async function project(withHub = true): Promise<string> {
   const root = await fs.mkdtemp(join(tmpdir(), 'rnote-jobs-'))
   await fs.mkdir(join(root, '.rnote'))
@@ -44,7 +47,7 @@ async function project(withHub = true): Promise<string> {
 
 function rnote(root: string, args: string[]): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
-    execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env: { ...process.env, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
+    execFile('python3', ['.rnote/rnote.py', ...asPerson(args)], { cwd: root, timeout: 60000, env: { ...process.env, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
       resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
     })
   })

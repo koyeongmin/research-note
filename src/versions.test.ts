@@ -10,6 +10,9 @@ import { emptyHub, encodeHub, normalizeHub } from './hub'
 import { rnotePy } from './generated/assets'
 import * as store from './store'
 
+/** As the research note's buttons call it: run, draft and new are the person's (an agent's are refused). */
+const asPerson = (args: string[]) => (['run', 'draft', 'new'].includes(args[0]) ? [args[0], '--person', ...args.slice(1)] : args)
+
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
 
 async function project(): Promise<string> {
@@ -31,7 +34,7 @@ async function project(): Promise<string> {
 
 function rnote(root: string, args: string[]): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
-    execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env: { ...process.env, ...GIT_ENV, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
+    execFile('python3', ['.rnote/rnote.py', ...asPerson(args)], { cwd: root, timeout: 60000, env: { ...process.env, ...GIT_ENV, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
       resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
     })
   })
@@ -209,4 +212,71 @@ test("an agent's update of a draft's title and idea replaces what the note held 
   assert.equal(u.code, 0, u.out)
   assert.deepEqual((await readHub(root)).versionNotes.v002, { idea: 'typed idea' })
   assert.equal((await readVersion(root, 'v002')).title, 'Epochs 8 → 30')
+})
+
+function asAgent(root: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ out: string; code: number }> {
+  return new Promise((resolve) => {
+    execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env: { ...process.env, ...GIT_ENV, RNOTE_LANG: 'en', LANG: 'C', CLAUDECODE: '1', ...extraEnv } }, (err, stdout, stderr) => {
+      resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
+    })
+  })
+}
+
+test('an agent prepares and tries, but never opens a version or starts training (outside automation)', async () => {
+  const root = await project()
+  const run = await asAgent(root, ['run', '--', 'python3', 'train.py'])
+  assert.notEqual(run.code, 0)
+  assert.match(run.out, /Agents don't start training/)
+  await assert.rejects(fs.access(join(root, '.rnote/versions/v001.json'))) // nothing made
+  assert.equal((await asAgent(root, ['prepare', '--', 'python3', 'train.py'])).code, 0)
+  assert.equal((await asAgent(root, ['run', '--trial', '--', 'python3', 'train.py'])).code, 0)
+  // training code an agent runs by hand records nothing either
+  await fs.writeFile(join(root, 'check.py'), 'import sys; sys.path.insert(0, ".rnote"); import rnote\nr = rnote.log(hparams={"a": 1}); r.log(step=0, loss=1); r.finish()\n')
+  await new Promise<void>((resolve) => execFile('python3', ['check.py'], { cwd: root, env: { ...process.env, CLAUDECODE: '1' } }, () => resolve()))
+  assert.deepEqual((await fs.readdir(join(root, '.rnote/runs')).catch(() => [])).filter((f) => f.endsWith('.json')), [])
+
+  await runToEnd(root, ['--', 'python3', 'train.py']) // the person
+  await settled(root, 'v001', (v) => v.status === 'done')
+  const draft = await asAgent(root, ['draft'])
+  assert.notEqual(draft.code, 0)
+  assert.match(draft.out, /New version/)
+  await assert.rejects(fs.access(join(root, '.rnote/versions/v002.json')))
+  assert.notEqual((await asAgent(root, ['new', '--title', 'x'])).code, 0)
+  assert.equal((await asAgent(root, ['draft', '--show'])).code, 0)
+  // in research automation mode, it may
+  const hub = await readHub(root)
+  hub.extra.automation = true
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  assert.equal((await asAgent(root, ['draft'])).code, 0)
+})
+
+test('draft --diff lists the graph nodes, hyperparameters and code changed since the version it came from', async () => {
+  const root = await project()
+  await fs.mkdir(join(root, 'configs'))
+  await fs.writeFile(join(root, 'configs/train.yaml'), 'lr: 1.0e-3  # learning rate\nepochs: 8\n')
+  execFileSync('git', ['add', '-A'], { cwd: root })
+  execFileSync('git', ['commit', '-q', '-m', 'config'], { cwd: root, env: { ...process.env, ...GIT_ENV } })
+  assert.equal((await rnote(root, ['config', 'configs/train.yaml'])).code, 0)
+  await runToEnd(root, ['--', 'python3', 'train.py'])
+  await settled(root, 'v001', (v) => v.status === 'done')
+  await rnote(root, ['draft'])
+  assert.match((await asAgent(root, ['draft', '--diff'])).out, /Nothing has changed/)
+
+  const hub = await readHub(root)
+  hub.versionFlows.v002 = [
+    { ...hub.versionFlows.v002[0], summary: 'MNIST 5k' },
+    { ...hub.versionFlows.v002[0], id: 'conv3', title: 'ConvBlock 3', kind: 'model', inputs: ['data'], summary: '3x3 conv, 16 ch' }
+  ]
+  hub.versionNotes.v002 = { title: 'One more conv block' }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  await fs.writeFile(join(root, 'configs/train.yaml'), 'lr: 1.0e-3  # learning rate\nepochs: 30\n')
+  await fs.writeFile(join(root, 'model.py'), 'x = 1\n')
+  const out = (await asAgent(root, ['draft', '--diff'])).out
+  assert.match(out, /Changes in draft v002 \(copied from v001\)/)
+  assert.match(out, /title: One more conv block/)
+  assert.match(out, /\+ added: ConvBlock 3 \[conv3\]/)
+  assert.match(out, /summary: 3x3 conv, 16 ch/)
+  assert.match(out, /~ changed: Dataset \[data\]\n {4}summary: -  →  MNIST 5k/)
+  assert.match(out, /-epochs: 8\n\+epochs: 30/)
+  assert.match(out, /model\.py/)
 })

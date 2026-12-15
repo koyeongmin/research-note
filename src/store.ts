@@ -450,7 +450,8 @@ export class JobStartError extends Error {
 export async function startJob(root: string, command: string, job: JobStart, author = 'user'): Promise<string> {
   if (!(await exists(paths(root).helper))) throw new JobStartError('not-set-up')
   await refreshTools(root) // an older rnote.py has no `run`
-  const args = ['.rnote/rnote.py', 'run', '--author', author]
+  // --person: the research note's start button (an agent calling rnote.py run is refused)
+  const args = ['.rnote/rnote.py', 'run', '--person', '--author', author]
   if (job.title) args.push('--title', job.title)
   if (job.version) args.push('--version', job.version)
   if (job.gpu) args.push('--gpu', job.gpu)
@@ -504,7 +505,7 @@ export class DraftError extends Error {}
 export async function draftVersion(root: string, req: { from?: string; discard?: string; author?: string }): Promise<string> {
   if (!(await exists(paths(root).helper))) throw new DraftError('not set up')
   await refreshTools(root) // an older rnote.py has no `draft`
-  const args = req.discard ? ['draft', '--discard', req.discard] : ['draft', '--json', '--author', req.author ?? 'user', ...(req.from ? ['--from', req.from] : [])]
+  const args = req.discard ? ['draft', '--person', '--discard', req.discard] : ['draft', '--person', '--json', '--author', req.author ?? 'user', ...(req.from ? ['--from', req.from] : [])]
   const r = await rnote(root, args, 120000)
   if (!r.ok) throw new DraftError(r.out.slice(-1500))
   if (req.discard) return req.discard

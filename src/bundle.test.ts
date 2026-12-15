@@ -56,7 +56,7 @@ test('rnote.py install and new write the same records into the note', async () =
   assert.ok((await fs.readFile(join(root, 'CLAUDE.md'), 'utf8')).startsWith('# mine\n\n<!-- rnote:start'))
   await fs.access(join(root, '.rnote/AGENT_GUIDE.md'))
   await store.ensureHub(root)
-  execFileSync(py, [join(root, '.rnote/rnote.py'), '--root', root, 'new', '--title', 'SE 추가', '--hparam', 'lr=0.0003', '--author', 'codex'])
+  execFileSync(py, [join(root, '.rnote/rnote.py'), '--root', root, 'new', '--person', '--title', 'SE 추가', '--hparam', 'lr=0.0003', '--author', 'codex'])
   const text = (await store.readHub(root))!.records
   const b = parseBundle(text)
   assert.ok(b, 'python wrote the records')

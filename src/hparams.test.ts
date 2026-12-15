@@ -14,6 +14,9 @@ import { builtinSkill, type Skill } from './skills'
 import * as store from './store'
 import { PLUGIN_VERSION } from './version'
 
+/** As the research note's buttons call it: run, draft and new are the person's (an agent's are refused). */
+const asPerson = (args: string[]) => (['run', 'draft', 'new'].includes(args[0]) ? [args[0], '--person', ...args.slice(1)] : args)
+
 
 const YAML = `# training config
 seed: 0            # random seed
@@ -98,7 +101,7 @@ async function project(): Promise<string> {
 
 function rnote(root: string, args: string[]): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
-    execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env: { ...process.env, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
+    execFile('python3', ['.rnote/rnote.py', ...asPerson(args)], { cwd: root, timeout: 60000, env: { ...process.env, RNOTE_LANG: 'en', LANG: 'C' } }, (err, stdout, stderr) => {
       resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 })
     })
   })
@@ -285,7 +288,7 @@ test('rnote.py: an existing container is checked before anything starts, and rem
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RNOTE_LANG: 'en', LANG: 'C' }
   const run = (args: string[]) =>
     new Promise<{ out: string; code: number }>((resolve) => {
-      execFile('python3', ['.rnote/rnote.py', ...args], { cwd: root, timeout: 60000, env }, (err, stdout, stderr) => resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 }))
+      execFile('python3', ['.rnote/rnote.py', ...asPerson(args)], { cwd: root, timeout: 60000, env }, (err, stdout, stderr) => resolve({ out: stdout + stderr, code: err ? ((err as { code?: number }).code ?? 1) : 0 }))
     })
   const missing = await run(['run', '--docker-exec', 'team_env', '--', 'true'])
   assert.equal(missing.code, 1)

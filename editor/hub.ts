@@ -1388,6 +1388,56 @@ let composing = false
 let lastChatCount = -1
 let renderDeferred = false
 
+// ------------------------------------------------------------------ the view, per note
+// Switching to another Orca project closes this frame; coming back opens a new one. What the
+// person was looking at (stage, sub-tab, scroll, open cards, an unsent message) is kept per note
+// (its createdAt) in the plugin's storage and put back when the note opens again.
+
+type View = { stage: Stage; sub: Sub; scroll: number; chatDraft: string; openIdeas: string[] }
+const VIEW_KEY = (note: string) => `view:${note}`
+let viewReady = false
+let viewTimer: ReturnType<typeof setTimeout> | null = null
+let lastView = ''
+
+function currentView(): View {
+  return { stage: ui.stage, sub: ui.sub, scroll: app.querySelector('main')?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas] }
+}
+
+function saveView(): void {
+  if (!viewReady || !hub.createdAt) return
+  if (viewTimer) clearTimeout(viewTimer)
+  viewTimer = setTimeout(() => {
+    viewTimer = null
+    const v = JSON.stringify(currentView())
+    if (v === lastView) return
+    lastView = v
+    orca.storage.set(VIEW_KEY(hub.createdAt), JSON.parse(v)).catch(() => {})
+  }, 400)
+}
+
+async function restoreView(): Promise<void> {
+  try {
+    if (!hub.createdAt) return
+    const v = (await orca.storage.get(VIEW_KEY(hub.createdAt))) as Partial<View> | null
+    if (!v || typeof v !== 'object') return
+    if (STAGES.some(([id]) => id === v.stage)) ui.stage = v.stage as Stage
+    if (v.sub === 'chat' || v.sub === 'summary') ui.sub = v.sub
+    if (typeof v.chatDraft === 'string' && !ui.chatDraft) ui.chatDraft = v.chatDraft
+    if (Array.isArray(v.openIdeas)) ui.openIdeas = new Set(v.openIdeas.filter((x): x is string => typeof x === 'string'))
+    render()
+    const top = typeof v.scroll === 'number' ? v.scroll : 0
+    // after layout, so the page is tall enough to scroll back
+    requestAnimationFrame(() => {
+      const main = app.querySelector('main')
+      if (main) main.scrollTop = top
+    })
+  } catch {
+    // no stored view: the default one
+  } finally {
+    viewReady = true
+  }
+}
+
 function render(): void {
   // rebuilding the DOM mid-composition (Korean, Japanese input) would break the syllable being typed
   if (composing) {
@@ -1412,6 +1462,7 @@ function render(): void {
   )
   const main = app.querySelector('main')
   if (main) main.scrollTop = scroll
+  saveView()
   const nextLog = app.querySelector<HTMLElement>('[data-scroll="chat"]')
   if (nextLog) nextLog.scrollTop = logAtEnd || grew ? nextLog.scrollHeight : logTop
   if (focusKey) {
@@ -1461,6 +1512,10 @@ async function boot(): Promise<void> {
   session = s
   ui.readOnly = s.readOnly
   applyDoc(s.value, false)
+  await restoreView()
+  // scrolling and typing change the view without a render
+  document.addEventListener('scroll', saveView, true)
+  document.addEventListener('input', saveView, true)
   reportSeen()
   s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })
 }

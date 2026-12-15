@@ -10,22 +10,22 @@
 //   title: Polish the design
 //   tip: What the button does, shown on hover
 //   mode: chat | agent      (new buttons only; built-in buttons keep theirs)
-//   where: summary | ideas | refs   (new buttons only: where the button sits)
+//   where: summary | ideas | refs | experiment   (new buttons only: where the button sits)
 //   hidden: true            (hides the button)
 //   ---
 //   The request itself. {agent} becomes the agent's name.
 //
-// A file named like a built-in task (organize, fill, tidy, title, meeting, references) replaces
+// A file named like a built-in task (organize, fill, tidy, title, meeting, references, train) replaces
 // that button's text; any other name adds a button. What makes the note work (the conversation's
 // wait, the file format, the note check) is not part of a task: prompts.ts always adds it.
 
 import type { Lang } from './i18n'
 import { readFrontMatter, type Skill, type SkillFile } from './skills'
 
-export const BUILTIN_TASKS = ['organize', 'fill', 'tidy', 'title', 'meeting', 'references'] as const
+export const BUILTIN_TASKS = ['organize', 'fill', 'tidy', 'title', 'meeting', 'references', 'train'] as const
 export type BuiltinTask = (typeof BUILTIN_TASKS)[number]
 export type TaskMode = 'chat' | 'agent'
-export const TASK_PLACES = ['summary', 'ideas', 'refs'] as const
+export const TASK_PLACES = ['summary', 'ideas', 'refs', 'experiment'] as const
 export type TaskPlace = (typeof TASK_PLACES)[number]
 
 export type SkillTask = {
@@ -48,7 +48,8 @@ export const TASK_BODY_MAX = 8000
 const TITLE_MAX = 40
 const TIP_MAX = 300
 
-const BUILTIN_MODE: Record<BuiltinTask, TaskMode> = { organize: 'chat', fill: 'chat', tidy: 'chat', title: 'agent', meeting: 'agent', references: 'agent' }
+const BUILTIN_MODE: Record<BuiltinTask, TaskMode> = { organize: 'chat', fill: 'chat', tidy: 'chat', title: 'agent', meeting: 'agent', references: 'agent', train: 'chat' }
+const BUILTIN_WHERE: Partial<Record<BuiltinTask, TaskPlace>> = { train: 'experiment' }
 
 type TaskText = { title: string; tip: string; body: string }
 
@@ -84,6 +85,11 @@ export const DEFAULT_TASKS: Record<Lang, Record<BuiltinTask, TaskText>> = {
       title: `{agent}로 관련 연구 찾기`,
       tip: `{agent}가 이 연구와 관련된 선행 연구·자료를 찾아 참고자료에 더해요.`,
       body: `이 연구와 관련된 선행 연구·자료를 3~6개 찾아 주세요. 실제로 존재한다고 확신하는 것만 적고, 웹 검색을 쓸 수 있으면 확인해 주세요. design.background가 비어 있으면 관련 연구 흐름을 3~5줄로 요약해도 좋아요.`
+    },
+    train: {
+      title: `{agent}에게 학습 준비·시작 맡기기`,
+      tip: `{agent}가 실험 설계대로 학습 코드를 확인·수정하고 버전을 남긴 뒤, 짧게 시험해 보고 학습을 시작해요. 학습이 끝날 때까지 기다리지는 않아요.`,
+      body: `실험 설계(design.flow의 연결도와 각 노드에 정한 내용)대로 학습을 준비하고 시작해 줘. (1) 지금 코드가 설계와 맞는지 확인하고 다른 부분은 고쳐 줘. 학습 코드가 없으면 설계대로 만들어 줘. 학습 코드가 rnote.log로 구조·하이퍼파라미터·지표를 기록하는지도 확인해 줘. (2) 코드나 설정을 바꿨으면 python .rnote/rnote.py new로 버전을 남겨 줘. (3) 아주 짧게(몇 step, 작은 데이터) 돌려서 오류가 없는지 확인해 줘. (4) python .rnote/rnote.py run --version <버전> --title "<짧은 제목>" --author {agent} -- <학습 명령> 으로 학습을 시작해 줘. 학습이 끝날 때까지 기다리지 말고, 1~2분 뒤 python .rnote/rnote.py job <id>로 잘 돌고 있는지만 확인해 줘. 대화창에는 바꾼 것, 버전, 실행 id, 학습 명령을 짧게 알려 줘. 설계에 정해지지 않아 정할 수 없는 게 있으면 시작하기 전에 먼저 물어봐 줘.`
     }
   },
   en: {
@@ -116,6 +122,11 @@ export const DEFAULT_TASKS: Record<Lang, Record<BuiltinTask, TaskText>> = {
       title: `Find related work with {agent}`,
       tip: `{agent} finds prior work and resources related to this research and adds them to the references.`,
       body: `Find 3–6 prior works or resources related to this research. Only list ones you are confident exist; verify with web search if you can. If design.background is empty, you may summarise the line of related work there in 3–5 lines.`
+    },
+    train: {
+      title: `Have {agent} prepare and start training`,
+      tip: `{agent} checks and fixes the training code against the design, records a version, tries a very short run, then starts training. It does not wait for training to finish.`,
+      body: `Prepare and start training as the experiment design says (the graph in design.flow and what each node settled). (1) Check that the code matches the design and fix what differs; if there is no training code yet, write it from the design. Check too that it records the architecture, hyperparameters and metrics with rnote.log. (2) If you changed code or settings, record a version with python .rnote/rnote.py new. (3) Try a very short run (a few steps, little data) to make sure nothing fails. (4) Start training with python .rnote/rnote.py run --version <version> --title "<short title>" --author {agent} -- <training command>. Don't wait for training to finish: after a minute or two, check with python .rnote/rnote.py job <id> that it is running well. In the conversation, say briefly what you changed, the version, the run id and the training command. If something the design leaves open has to be decided first, ask before starting.`
     }
   }}
 
@@ -158,7 +169,7 @@ export function skillTasks(skill: Skill, lang: Lang): SkillTask[] {
   for (const id of BUILTIN_TASKS) {
     const base = DEFAULT_TASKS[lang][id]
     const f = files.get(id)
-    const task: SkillTask = { id, ...base, mode: BUILTIN_MODE[id], where: 'summary', origin: 'builtin', hidden: false }
+    const task: SkillTask = { id, ...base, mode: BUILTIN_MODE[id], where: BUILTIN_WHERE[id] ?? 'summary', origin: 'builtin', hidden: false }
     if (f) {
       const fm = readFrontMatter(f.text)
       const title = clip(fm.meta.title ?? '', TITLE_MAX)

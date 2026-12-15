@@ -58,6 +58,12 @@ TEXT = {
         'apply': '이 결정을 설계에 반영해 주세요. 채택은 확정된 결정이니 관련 단계(stage)의 design.flow에 넣어요(stage가 비어 있으면 알맞은 단계 id를 stage에 적어요). 채택이 풀린 아이디어(보류·폐기·취소)는 그 아이디어로 넣었던 내용을 design.flow에서 빼요. 처리한 카드마다 applied를 지금의 status 값으로 바꾸고 status는 바꾸지 마세요. detail(무엇·왜)이나 how(구현 방법)가 비어 있으면 대화를 바탕으로 채워요. 무엇을 바꿨는지 design.chat에 짧게 한 번만 알려 주세요.',
         'next': '다 했으면 다시 기다려 주세요:',
         'updated': '[연구노트 대화] 이 대기 스크립트가 새 버전으로 바뀌었어요. 같은 명령을 다시 실행해 계속 기다려 주세요:',
+        'tab': {'experiment': '실험 탭', 'analysis': '결과 분석 탭', 'paper': '논문 작성 탭'},
+        'tabhint': {
+            'experiment': '(연구자가 실험 탭을 보며 보낸 메시지예요. 버전과 학습 기록은 python .rnote/rnote.py list, show, jobs, job <id>, runs로 확인하고, 학습은 python .rnote/rnote.py run --version <버전> --title "..." -- <학습 명령>으로 시작해요. 학습이 끝날 때까지 기다리지 말아요.)',
+            'analysis': '(연구자가 결과 분석 탭을 보며 보낸 메시지예요. python .rnote/rnote.py list, show, jobs, runs로 지표를 모아 비교·해석하고 다음 실험을 제안해요. 설계를 바꾸기로 하면 design.flow와 아이디어에 반영해요.)',
+            'paper': '(연구자가 논문 작성 탭을 보며 보낸 메시지예요. 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.)',
+        },
     },
     'en': {
         'new': "[Research Note chat] The person's new message",
@@ -74,6 +80,12 @@ TEXT = {
         'apply': 'Carry these decisions into the design. Adopted is a settled decision: put it into design.flow at its step (stage; when empty, set stage to the fitting step id). An idea no longer adopted (on hold, dropped, undone): take what it put into design.flow out again. For each card you handled, set applied to its current status and leave status alone. Fill in detail (what and why) or how (how to build it) when empty, from the conversation. Say briefly, once, in design.chat what you changed.',
         'next': 'When done, wait again:',
         'updated': '[Research Note chat] This wait script was updated. Run the same command again to keep waiting:',
+        'tab': {'experiment': 'Experiments tab', 'analysis': 'Analysis tab', 'paper': 'Paper tab'},
+        'tabhint': {
+            'experiment': "(Sent while looking at the Experiments tab. Read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs; start training with python .rnote/rnote.py run --version <version> --title \"...\" -- <training command>. Don't wait for training to finish.)",
+            'analysis': '(Sent while looking at the Analysis tab. Gather metrics with python .rnote/rnote.py list, show, jobs and runs, compare and interpret them, and propose the next experiment. When a design change is decided, carry it into design.flow and the ideas.)',
+            'paper': '(Sent while looking at the Paper tab. Shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.)',
+        },
     },
 }
 
@@ -277,8 +289,11 @@ def main():
                     reported[str(it['id'])] = it.get('status') or 'new'
                 stamp(data, True)
                 for m in new:
-                    print('%s (%s, %s):' % (T['new'], m.get('id', ''), m.get('createdAt', '')))
-                    print(str(m.get('text', '')).strip())
+                    tab = T['tab'].get(m.get('stage') or '')
+                    print('%s (%s, %s%s):' % (T['new'], m.get('id', ''), m.get('createdAt', ''), ', ' + tab if tab else ''))
+                    print(('[%s] ' % tab if tab else '') + str(m.get('text', '')).strip())
+                    if tab:
+                        print(T['tabhint'][m['stage']])
                     print('---')
                 if changes:
                     print(T['ideas'])

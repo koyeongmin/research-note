@@ -7,7 +7,7 @@
 
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
-import { builtinSkill, encodeSkill, normSkills, type Skill, type SkillStage } from './skills'
+import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
 
 export const HUB_SCHEMA = 'rnote.project/1'
@@ -79,7 +79,8 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
  * button that sent it rather than typing (re-summarise, polish, a skill's own button), sent to the
  * conversation's agent like a message; the screen shows it as a small label.
  */
-export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: string }
+/** One conversation serves every tab; `stage` is the tab a message was sent from (absent: design). */
+export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: string; stage?: SkillStage }
 
 export const FLOW_STATUSES = ['todo', 'discussing', 'decided'] as const
 export type FlowStatus = (typeof FLOW_STATUSES)[number]
@@ -141,9 +142,12 @@ export type AgentRequest = {
   /** Model and reasoning effort to run with; absent means the CLI's own setting. */
   model?: string
   effort?: string
-  /** The first turn of a design conversation (later turns reach its agent through the file). */
-  kind?: 'chat'
+  /** The first turn of a design conversation (later turns reach its agent through the file); or
+   *  `job`: start a training run, `prompt` being its command (no agent involved). */
+  kind?: 'chat' | 'job'
   chat?: string
+  /** For a job: what `rnote.py run` gets besides the command. */
+  job?: JobStart
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -201,6 +205,21 @@ export type Job = {
 }
 /** A running job's runner writes the file at least this often; much longer means it may be gone. */
 export const JOB_SILENT_MS = 15 * 60 * 1000
+
+/** A training run the note asks to start (the command itself travels as the request's prompt). */
+export type JobStart = { title: string; version: string; gpu: string }
+const VERSION_ARG_RE = /^v?\d{1,6}$/
+const GPU_ARG_RE = /^[0-9, ]{0,40}$/
+
+/** The start fields as `rnote.py run` may take them, or null when one isn't safe to pass on. */
+export function cleanJobStart(v: unknown): JobStart | null {
+  const o = obj(v)
+  const title = str(o.title).replace(/\s+/g, ' ').trim().slice(0, 200)
+  const version = str(o.version).trim()
+  const gpu = str(o.gpu).replace(/\s+/g, '')
+  if ((version && !VERSION_ARG_RE.test(version)) || !GPU_ARG_RE.test(gpu)) return null
+  return { title, version, gpu }
+}
 
 export type HelperInfo = {
   protocol: number
@@ -280,6 +299,11 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     r.kind = 'chat'
     if (str(o.chat)) r.chat = str(o.chat)
   }
+  if (o.kind === 'job') {
+    r.kind = 'job'
+    const job = o.job && typeof o.job === 'object' ? cleanJobStart(o.job) : null
+    if (job) r.job = job // a request without it is never run
+  }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
 }
@@ -294,6 +318,7 @@ function normChat(v: unknown, i: number): ChatMessage | null {
   const role = str(o.role ?? o.author ?? o.from).toLowerCase()
   const m: ChatMessage = { id: str(o.id) || `m-${i}`, role: !role || role === 'user' || role === 'person' ? 'me' : role, text, createdAt: str(o.createdAt ?? o.at) }
   if (typeof o.task === 'string' && TASK_ID_RE.test(o.task)) m.task = o.task
+  if (SKILL_STAGES.includes(o.stage as SkillStage) && o.stage !== 'design') m.stage = o.stage as SkillStage
   return m
 }
 

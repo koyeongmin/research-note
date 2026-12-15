@@ -1,0 +1,5 @@
+---
+title: Have {agent} prepare and start training
+tip: {agent} checks and fixes the training code against the design, records a version, tries a very short run, then starts training. It does not wait for training to finish.
+---
+Prepare and start training as the experiment design says (the graph in design.flow and what each node settled). (1) Check that the code matches the design and fix what differs; if there is no training code yet, write it from the design. Check too that it records the architecture, hyperparameters and metrics with rnote.log. (2) If you changed code or settings, record a version with python .rnote/rnote.py new. (3) Try a very short run (a few steps, little data) to make sure nothing fails. (4) Start training with python .rnote/rnote.py run --version <version> --title "<short title>" --author {agent} -- <training command>. Don't wait for training to finish: after a minute or two, check with python .rnote/rnote.py job <id> that it is running well. In the conversation, say briefly what you changed, the version, the run id and the training command. If something the design leaves open has to be decided first, ask before starting.

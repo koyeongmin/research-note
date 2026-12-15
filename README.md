@@ -47,6 +47,11 @@ The design stage puts ideas, design and conversation on one screen: the **idea b
 the **data-flow graph** and the selected node's details are on the left and the **conversation** on the right. Edit
 the design yourself while you read it, or ask the AI in the conversation to change it.
 
+The **Experiments, Analysis and Paper** tabs have the same conversation on the right. All tabs share one conversation,
+so what you discussed in the design carries on while you look at the results. A message sent from another tab carries
+the tab's name, and the AI answers for that tab (on Experiments it reads the runs and versions, on Analysis it compares
+metrics). Each tab offers a few common questions above the message box.
+
 - **Talk with AI**: start from an idea and make the design concrete in conversation. The built-in skill is
   **Data-flow design**: the AI walks problem → dataset → preprocessing & augmentation → model → loss → training →
   post-processing & inference → evaluation, asking 1–3 questions at a time with options, and checks what goes in and
@@ -135,13 +140,14 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/title.md` | Suggest titles with AI | runs an agent of its own |
 | `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
 | `tasks/references.md` | Find related work | runs an agent of its own |
+| `tasks/train.md` | Have the AI prepare and start training (Experiments tab) | sent in the chat |
 
 ```markdown
 ---
 title: Stats check
 tip: Shown on hover
 mode: agent        # new buttons only: chat (default) or agent
-where: summary     # new buttons only: summary (default, above the graph), ideas or refs
+where: summary     # new buttons only: summary (default, above the graph), ideas, refs or experiment (Experiments tab)
 hidden: true       # hides the button
 ---
 The request itself. {agent} becomes the agent's name.
@@ -194,6 +200,9 @@ Claude/Codex in the server's projects (an Orca limit). So:
 Everything works without the helper too: AI requests come as text to copy into a Claude/Codex terminal. When updating,
 update both the PC and the server (server: `orca plugin update`); mismatched versions keep working.
 
+The Start training button goes through the server helper the same way; then the training command as typed runs, with
+no AI involved.
+
 Security: a request in the file only runs if it was **made in the last 10 minutes** and carries the helper's
 **single-use nonce**, so requests pulled in through git, or old ones, never run. Agents run in ordinary Orca terminals
 with your usual permission settings.
@@ -235,6 +244,16 @@ Records are plain JSON in `.rnote/versions/v001.json` and `.rnote/runs/<id>.json
 `dashboard.rnote` is rebuilt from them and is ignored through `.rnote/.gitignore`.
 
 ## Long training runs (Runs)
+
+Start training with a button, under **Start training** in the **Experiments** tab.
+
+- **▶ Start training**: type the training command (e.g. `python train.py --epochs 100`), a title, the version and GPUs,
+  and press it; it runs right away, without the AI. The command is filled in from the previous run. When the PC uses a
+  project on a server, the server helper starts it (once the file is saved); without a helper, you get the command to
+  run in a server terminal. If the command fails at once (a typo in a file name, say), its output is shown.
+- **✦ Have the AI prepare and start training**: the conversation's AI checks and fixes the training code against the
+  design, records a version, tries a very short run, then starts training. It does not wait for it to finish; it checks
+  that it started well and says so in the conversation. A skill's `tasks/train.md` changes this request.
 
 So that nobody has to hold on while training takes a day or two, training starts under a **detached runner**. An agent's
 waits are time-limited (Claude Code's background commands stop after two hours); the runner is a process of its own, so

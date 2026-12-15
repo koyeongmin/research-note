@@ -5,7 +5,12 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { emptyHub, encodeHub, jobSilent, mergeHub, normalizeHub, type Hub, type Job } from './hub'
+import { cleanJobStart, emptyHub, encodeHub, HELPER_PROTOCOL, jobSilent, mergeHub, normalizeHub, type Hub, type Job } from './hub'
+import { helperPass, resetHelperState } from './helper'
+import { buildPrompt, tabTag } from './prompts'
+import { builtinSkill, type Skill } from './skills'
+import { skillTasks } from './skill-tasks'
+import { PLUGIN_VERSION } from './version'
 import { rnotePy } from './generated/assets'
 import * as store from './store'
 
@@ -192,4 +197,91 @@ test('refreshTools updates the helper, guide and marked rules of a set-up projec
   assert.ok(after.startsWith('# Mine\n'))
   assert.ok(after.includes('rnote.py run'))
   assert.deepEqual(await store.refreshTools(root), [], 'second pass: nothing to do')
+})
+
+test('store.startJob starts a run with the note\'s fields; bad fields never reach the command line', async () => {
+  const root = await project()
+  const id = await store.startJob(root, 'python3 train.py 2', { title: 'from the note', version: 'v001', gpu: '0' })
+  assert.match(id, /^j-\d{8}-\d{6}-[0-9a-f]{6}$/)
+  const waited = await rnote(root, ['wait', id, '--minutes', '0.5'])
+  assert.equal(waited.code, 0, waited.out)
+  const job = await readJob(root, id)
+  assert.deepEqual([job.title, job.version, job.gpu, job.author, job.shell, job.status], ['from the note', 'v001', '0', 'user', true, 'finished'])
+
+  // a failing start reports the output
+  await assert.rejects(store.startJob(root, 'python3 -c "import sys; print(\'boom\'); sys.exit(4)"', { title: '', version: '', gpu: '' }), /boom/)
+  // not set up
+  const bare = await fs.mkdtemp(join(tmpdir(), 'rnote-bare-'))
+  await assert.rejects(store.startJob(bare, 'python3 train.py 1', { title: '', version: '', gpu: '' }), (e: unknown) => e instanceof store.JobStartError && e.code === 'not-set-up')
+
+  assert.deepEqual(cleanJobStart({ title: '  a\n b ', version: 'v12', gpu: '0, 1' }), { title: 'a b', version: 'v12', gpu: '0,1' })
+  assert.equal(cleanJobStart({ version: 'v1; rm -rf /' }), null)
+  assert.equal(cleanJobStart({ gpu: '$(id)' }), null)
+})
+
+test('the server helper starts a queued run; one without its fields, or stale, never runs', async () => {
+  resetHelperState()
+  const now = Date.now()
+  const hub = emptyHub('t0')
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  const base = { agent: 'job', status: 'pending' as const, createdAt: new Date(now - 5000).toISOString(), nonce: 'n1', handledAt: '', error: '', kind: 'job' as const }
+  hub.requests = [
+    { ...base, id: 'q-ok', prompt: 'python3 train.py 1', job: { title: 't', version: '', gpu: '' } },
+    { ...base, id: 'q-nojob', prompt: 'python3 train.py 1' },
+    { ...base, id: 'q-old', prompt: 'python3 train.py 1', job: { title: '', version: '', gpu: '' }, createdAt: new Date(now - 3600000).toISOString() },
+    { ...base, id: 'q-fail', prompt: 'false', job: { title: '', version: '', gpu: '' } }
+  ]
+  const root = await fs.mkdtemp(join(tmpdir(), 'rnote-helper-job-'))
+  await fs.mkdir(join(root, '.rnote'))
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(normalizeHub(JSON.parse(encodeHub(hub)))))
+  const started: string[] = []
+  const launched: string[] = []
+  await helperPass(root, async (agent) => void launched.push(agent), PLUGIN_VERSION, () => now, [], async (command, job) => {
+    if (command === 'false') throw new Error('it failed')
+    started.push(`${command}|${job.title}`)
+    return 'j-20260101-000000-abcdef'
+  })
+  assert.deepEqual(started, ['python3 train.py 1|t'])
+  assert.deepEqual(launched, [], 'a job request never launches an agent')
+  const after = (await store.readHub(root))!
+  const by = (id: string) => after.requests.find((r) => r.id === id)!
+  assert.deepEqual([by('q-ok').status, by('q-nojob').status, by('q-old').status, by('q-fail').status], ['sent', 'expired', 'expired', 'failed'])
+  assert.equal(by('q-fail').error, 'it failed')
+  assert.equal(by('q-ok').prompt, '', 'the command is emptied once handled')
+  assert.notEqual(after.helper?.nonce, 'n1')
+})
+
+test('one conversation for every tab: messages keep their tab, and the agent is told', async () => {
+  const hub = normalizeHub({
+    schema: 'rnote.project/1',
+    createdAt: 't0',
+    design: { chatId: 'c-tabs01', chat: [{ id: 'm-1', role: 'me', text: 'design talk' }, { id: 'm-2', role: 'claude', text: 'ok' }, { id: 'm-3', role: 'me', text: 'how did the run go?', stage: 'experiment' }, { id: 'm-4', role: 'me', text: 'x', stage: 'nowhere' }] }
+  })
+  assert.equal(hub.design.chat[2].stage, 'experiment')
+  assert.equal(hub.design.chat[3].stage, undefined)
+  assert.equal(tabTag('experiment', 'ko'), '[실험 탭] ')
+  assert.equal(tabTag('design', 'en'), '')
+  hub.design.chat.pop()
+  const prompt = buildPrompt({ kind: 'chat' }, hub, 'claude', 'en')
+  assert.ok(prompt.includes("The person's new message: [Experiments tab] how did the run go?"), prompt.slice(-400))
+  assert.ok(prompt.includes('Tabs: every tab'))
+
+  // the waiting agent gets the tab and what to look at
+  const root = await fs.mkdtemp(join(tmpdir(), 'rnote-tabs-'))
+  await fs.mkdir(join(root, '.rnote'))
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  await store.prepareAgentDir(root)
+  const out = await new Promise<string>((resolve) => {
+    execFile('python3', ['.rnote/agent/chat_wait.py', '--chat', 'c-tabs01', '--agent', 'claude', '--lang', 'ko', '--after', 'm-1', '--minutes', '0.02'], { cwd: root, timeout: 20000 }, (_e, stdout, stderr) => resolve(stdout + stderr))
+  })
+  assert.ok(out.includes('[실험 탭] how did the run go?'), out)
+  assert.ok(out.includes('rnote.py run'), out)
+})
+
+test('the train button is built in, sits in the experiments tab and talks in the conversation', () => {
+  const train = skillTasks(builtinSkill('design', 'ko') as Skill, 'ko').find((x) => x.id === 'train')!
+  assert.deepEqual([train.mode, train.where, train.origin], ['chat', 'experiment', 'builtin'])
+  assert.ok(train.body.includes('rnote.py run'))
+  const en = skillTasks(builtinSkill('design', 'en') as Skill, 'en').find((x) => x.id === 'train')!
+  assert.ok(en.body.includes('rnote.py run'))
 })

@@ -7,13 +7,18 @@
 // so the helper only runs requests that are fresh (made in the last few minutes) and carry its
 // current nonce, which changes after every use. The agent runs in an ordinary Orca terminal, with
 // the person's own permission settings, where its work is visible.
-import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type Hub } from './hub'
+import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type AgentRequest, type Hub, type JobStart } from './hub'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
 import * as store from './store'
 
 /** Starts the agent; resolves to its terminal when known. */
 export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Promise<string | void>
+/** Starts a training run (rnote.py run) in the project; resolves to its job id. */
+export type StartJob = (command: string, job: JobStart) => Promise<string>
+
+const isJob = (r: AgentRequest) => r.kind === 'job'
+
 
 export const CHAT_ID_RE = /^c-[a-z0-9]{4,40}$/
 
@@ -40,7 +45,8 @@ export async function helperPass(
   version: string,
   now = () => Date.now(),
   /** Codex's models on this machine, stamped so the PC can offer them. */
-  codexModels: ModelOption[] = []
+  codexModels: ModelOption[] = [],
+  startJob?: StartJob
 ): Promise<{ launched: number; wrote: boolean }> {
   const hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
@@ -59,8 +65,18 @@ export async function helperPass(
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
   for (const r of pending) {
     handled.add(r.id)
-    if (!AGENTS.includes(r.agent as AgentId) || !requestRunnable(r, nonce, now())) {
+    const valid = isJob(r) ? !!r.job && !!startJob : AGENTS.includes(r.agent as AgentId)
+    if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
+      continue
+    }
+    if (isJob(r)) {
+      try {
+        await startJob!(r.prompt, r.job!)
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 2000) })
+      }
       continue
     }
     try {

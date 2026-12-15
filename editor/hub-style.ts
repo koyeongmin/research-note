@@ -170,6 +170,16 @@ textarea:disabled, input:disabled { opacity: .7; }
 .empty { padding: 6px 0; }
 .setup { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .vlist, .adoptedlist { margin: 6px 0 0; padding-left: 18px; }
+.runform { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 10px; }
+.runform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); min-width: 0; }
+.runform label.wide { grid-column: 1 / -1; }
+.runform input, .runform select { width: 100%; box-sizing: border-box; }
+.runform input.mono { font-family: var(--mono); font-size: 12.5px; font-variant-ligatures: none; }
+.sec.train .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sec.train .notice { margin-top: 10px; }
+.tabtag { align-self: flex-end; font-size: 10.5px; color: var(--muted-fg); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-bottom: 2px; }
+.msg.ai .tabtag { align-self: flex-start; }
+.composer .quick { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 6px; }
 .jobs { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .jobs li.job { border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); }
 .jobs li.job.running, .jobs li.job.starting { border-left-color: #3b82f6; }
@@ -178,7 +188,7 @@ textarea:disabled, input:disabled { opacity: .7; }
 .jobs li.job.stopped { border-left-color: var(--hold); }
 .jobhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jobhead .spacer { flex: 1; }
-.jobcmd, .jobtail { font-variant-ligatures: none; }
+.jobcmd, .jobtail { font-family: var(--mono); font-variant-ligatures: none; }
 .jobcmd { margin-top: 3px; color: var(--muted-fg); word-break: break-all; }
 .jobmeta { margin-top: 3px; }
 .jobmetrics { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }

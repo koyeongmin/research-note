@@ -13,6 +13,7 @@ import {
   FLOW_STATUSES,
   flowStages,
   IDEA_STATUSES,
+  cleanJobStart,
   isPristine,
   jobSilent,
   LEGACY_FIELDS,
@@ -30,6 +31,7 @@ import {
   type Idea,
   type IdeaStatus,
   type Job,
+  type JobStart,
   type JobStatus
 } from '../src/hub'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
@@ -41,7 +43,7 @@ import { clampZoom, flowCanvas } from './flow-canvas'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from '../src/i18n'
 import type { ProjectState } from '../src/model'
 import { CLAUDE_MODELS, CODEX_FALLBACK, cleanChoice, DEFAULT_CHOICE, effortsFor, isDefault, validModel, type ModelChoice, type ModelOption } from '../src/models'
-import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, type AgentId, type Task } from '../src/prompts'
+import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, TAB_NAME, type AgentId, type Task } from '../src/prompts'
 import { h, truncate, type Child } from './dom'
 import { hubCss } from './hub-style'
 
@@ -128,7 +130,12 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string }>(),
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean }>(),
+  /** The training start form (filled from the newest run the first time it shows). */
+  jobForm: null as null | { command: string; title: string; version: string; gpu: string },
+  jobStarting: false,
+  /** The run couldn't be started from here: the command to run in the project's terminal. */
+  runManual: null as null | { reason: string; command: string; copied?: boolean; failed?: boolean },
   /** An agent was asked and nothing arrived since: the next outside write is announced. */
   waiting: false,
   project: null as ProjectState | null,
@@ -186,6 +193,13 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     const mine = ui.queued.get(r.id)
     const was = before.requests.find((x) => x.id === r.id)
     if (!mine || r.status === 'pending' || was?.status === r.status) continue
+    if (mine.job) {
+      if (r.status === 'sent') ui.notice = { tone: 'info', text: t('h.run.startedHelper') }
+      else ui.runManual = { reason: r.status === 'failed' ? r.error : t('h.run.expired'), command: mine.prompt }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
     const name = AGENT_NAME[mine.agent]
     if (r.status === 'sent') ui.notice = { tone: 'info', text: t('h.ask.helperSent', { agent: name }) }
     else ui.fallback = { agent: mine.agent, prompt: mine.prompt, reason: r.status === 'failed' ? t('h.ask.helperFailed', { agent: name, error: r.error }) : t('h.ask.expired') }
@@ -347,7 +361,7 @@ function sendTask(task: SkillTask): void {
   if (!editable()) return
   const text = `[${fillAgent(task.title, AGENT_NAME[ui.agent])}] ${fillAgent(task.body, AGENT_NAME[ui.agent])}`
   update((d) => {
-    d.design.chat.push({ id: newId('m'), role: 'me', text, createdAt: new Date().toISOString(), task: task.id })
+    d.design.chat.push({ id: newId('m'), role: 'me', text, createdAt: new Date().toISOString(), task: task.id, ...tabOf() })
   })
   void chatTurn()
 }
@@ -369,11 +383,16 @@ function addedButtons(where: TaskPlace, extra = ''): (HTMLButtonElement | null)[
   return tasks().filter((x) => x.origin === 'added' && x.where === where).map((x) => taskButton(x.id, extra))
 }
 
+/** The tab a message is sent from, recorded unless it is the design tab. */
+function tabOf(): Pick<ChatMessage, 'stage'> {
+  return ui.stage === 'design' ? {} : { stage: ui.stage }
+}
+
 function sendChat(text: string): void {
   const value = text.trim()
   if (!value || !editable()) return
   update((d) => {
-    d.design.chat.push({ id: newId('m'), role: 'me', text: value, createdAt: new Date().toISOString() })
+    d.design.chat.push({ id: newId('m'), role: 'me', text: value, createdAt: new Date().toISOString(), ...tabOf() })
   })
   ui.chatDraft = ''
   void chatTurn()
@@ -877,14 +896,16 @@ function richText(text: string): Child[] {
 
 function chatMessage(m: ChatMessage): HTMLElement {
   const mine = m.role === 'me'
+  const tab = mine && m.stage ? h('span', { class: 'tabtag' }, TAB_NAME[getLang()][m.stage]) : null
   if (mine && m.task) {
     const task = tasks().find((x) => x.id === m.task)
-    return h('div', { class: 'msg me task' }, h('span', { class: 'taskpill', title: m.text }, '✦ ', task ? fillAgent(task.title, AGENT_NAME[ui.agent]) : m.task))
+    return h('div', { class: 'msg me task' }, tab, h('span', { class: 'taskpill', title: m.text }, '✦ ', task ? fillAgent(task.title, AGENT_NAME[ui.agent]) : m.task))
   }
   return h(
     'div',
     { class: `msg ${mine ? 'me' : 'ai'}` },
     mine ? null : h('span', { class: 'badge ai' }, authorName(m.role)),
+    tab,
     h('div', { class: 'bubble' }, richText(m.text))
   )
 }
@@ -908,12 +929,19 @@ function thinkingHint(th: { agent: AgentId; at: number; relay?: boolean; msgId?:
   return h('div', { class: 'needsave small' }, t(late ? 'h.chat.noReplyRelay' : 'h.chat.needSave', { agent: name }))
 }
 
+/** Questions to start from on the other tabs (also offered above the box there). */
+const TAB_STARTERS: Record<Exclude<Stage, 'design'>, MessageKey[]> = {
+  experiment: ['h.chat.exp1', 'h.chat.exp2'],
+  analysis: ['h.chat.ana1', 'h.chat.ana2'],
+  paper: ['h.chat.pap1', 'h.chat.pap2']
+}
+
 function chatLog(): HTMLElement {
   // file order: an answer is merged in after the message it answers
   const list = hub.design.chat
   const name = AGENT_NAME[ui.agent]
   // the dataset starter belongs to the built-in data-flow skill
-  const keys: MessageKey[] = skill().source === 'builtin' ? ['h.chat.starter1', 'h.chat.starter2', 'h.chat.starter3'] : ['h.chat.starter1', 'h.chat.starter3']
+  const keys: MessageKey[] = ui.stage !== 'design' ? TAB_STARTERS[ui.stage] : skill().source === 'builtin' ? ['h.chat.starter1', 'h.chat.starter2', 'h.chat.starter3'] : ['h.chat.starter1', 'h.chat.starter3']
   const starters = keys.map((k) => button(t(k), () => sendChat(t(k)), 'chip starter', { disabled: !editable() }))
   const th = ui.thinking
   return h(
@@ -956,9 +984,13 @@ function composer(): HTMLElement {
     }
   })
   const live = liveListener(hub, ui.agent)
+  const quick = ui.stage !== 'design' && hub.design.chat.length
+    ? h('div', { class: 'quick' }, TAB_STARTERS[ui.stage].map((k) => button(t(k), () => sendChat(t(k)), 'chip starter', { disabled: !editable() })))
+    : null
   return h(
     'div',
     { class: 'composer' },
+    quick,
     live ? h('div', { class: 'liveline muted small' }, h('span', { class: 'livedot', 'aria-hidden': 'true' }), t('h.chat.live', { agent: AGENT_NAME[ui.agent] })) : null,
     box,
     button(t('h.chat.send'), send, 'btn primary', { disabled: !editable() })
@@ -970,7 +1002,7 @@ function chatPane(): HTMLElement {
   return h(
     'aside',
     { class: 'sec chat chatpane' },
-    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.sub.chat'))), h('div', { class: 'actions' }, resetControl('chat'))),
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.sub.chat')), ui.stage !== 'design' ? h('p', { class: 'muted small' }, t('h.chat.shared')) : null), h('div', { class: 'actions' }, resetControl('chat'))),
     chatLog(),
     composer()
   )
@@ -1407,18 +1439,23 @@ async function openDashboard(): Promise<void> {
   render()
 }
 
+/** A tab's own content on the left and the shared conversation on the right, as in the design tab. */
+function withChat(...left: Child[]): HTMLElement {
+  return h('div', { class: 'stage designstage tabstage' }, h('div', { class: 'designgrid' }, h('div', { class: 'dleft', dataset: { scroll: 'left' } }, left), chatPane()))
+}
+
 function experimentStage(): HTMLElement {
   const p = ui.project
   const versions = p?.kind === 'ok' ? (p.initialized ? p.versions : null) : p?.kind === 'remote' ? p.versions : null
   const recording = p?.kind === 'ok' ? p.initialized : p?.kind === 'remote' ? versions !== null : false
   const adopted = hub.design.ideas.filter((i) => i.status === 'adopted')
-  return h(
-    'div',
-    { class: 'stage' },
+  return withChat(
+    trainSection(versions?.map((v) => v.id) ?? [], p?.kind === 'ok' && !p.initialized),
+    jobsSection(),
     h(
       'section',
       { class: 'sec' },
-      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.title')), h('p', { class: 'muted' }, t('h.exp.desc'))), h('div', { class: 'actions' }, button(t('h.exp.open'), () => void openDashboard(), 'btn primary'))),
+      h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.title')), h('p', { class: 'muted' }, t('h.exp.desc'))), h('div', { class: 'actions' }, button(t('h.exp.open'), () => void openDashboard(), 'btn'))),
       ui.projectError ? h('p', { class: 'note error' }, ui.projectError) : null,
       versions && versions.length
         ? h(
@@ -1432,13 +1469,144 @@ function experimentStage(): HTMLElement {
         ? h('div', { class: 'setup' }, h('p', null, t('h.exp.setupDesc')), aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' }))
         : null
     ),
-    jobsSection(),
     h(
       'section',
       { class: 'sec' },
       h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.exp.adopted')))),
       adopted.length ? h('ul', { class: 'adoptedlist' }, adopted.map((i) => h('li', null, i.text))) : h('p', { class: 'muted empty' }, t('h.exp.adoptedNone'))
     )
+  )
+}
+
+// ------------------------------------------------------------------ starting a run
+
+/** The form, first filled from the newest run (its command and GPUs). */
+function jobForm(): NonNullable<typeof ui.jobForm> {
+  if (!ui.jobForm) {
+    const last = hub.jobs[hub.jobs.length - 1]
+    ui.jobForm = { command: last?.command ?? '', title: '', version: '', gpu: last?.gpu ?? '' }
+  }
+  return ui.jobForm
+}
+
+/** What to type in the project's terminal when the note can't start the run itself. */
+function manualRun(command: string, job: JobStart): string {
+  const q = (v: string) => `"${v.replace(/(["\\$`])/g, '\\$1')}"`
+  return [
+    'python3 .rnote/rnote.py run',
+    job.title ? ` --title ${q(job.title)}` : '',
+    job.version ? ` --version ${job.version}` : '',
+    job.gpu ? ` --gpu ${job.gpu}` : '',
+    ` -- ${q(command)}`
+  ].join('')
+}
+
+function queueJob(command: string, job: JobStart): void {
+  const id = newId('q')
+  update((d) => {
+    d.requests.push({ id, agent: 'job', prompt: command, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'job', job })
+  })
+  ui.queued.set(id, { agent: ui.agent, prompt: manualRun(command, job), job: true })
+  ui.notice = { tone: 'info', text: t('h.run.queued') }
+  setTimeout(() => {
+    const r = hub.requests.find((x) => x.id === id)
+    if (!r || r.status !== 'pending' || !ui.queued.has(id)) return
+    ui.queued.delete(id)
+    ui.runManual = { reason: t('h.run.stale'), command: manualRun(command, job) }
+    render()
+  }, STALE_AFTER_MS)
+}
+
+async function startTraining(): Promise<void> {
+  const f = jobForm()
+  const command = f.command.trim()
+  if (!command || ui.jobStarting || !editable()) return
+  const job = cleanJobStart(f)
+  if (!job) {
+    ui.notice = { tone: 'error', text: t('h.run.badArgs') }
+    render()
+    return
+  }
+  ui.jobStarting = true
+  ui.runManual = null
+  ui.notice = null
+  render()
+  try {
+    await session?.flush().catch(() => {})
+    const r = await orca.plugin.request('job.start', { command, ...job, note: hub.createdAt })
+    if (r.ok) {
+      ui.notice = { tone: 'info', text: t('h.run.started', { id: r.id ?? '' }) }
+      f.title = ''
+    } else if (r.remote && helperReady()) {
+      queueJob(command, job)
+      f.title = ''
+    } else if (r.failed) {
+      ui.runManual = { reason: r.reason ?? '', command: '', failed: true }
+    } else {
+      ui.runManual = { reason: r.remote ? t('h.run.noHelper') : (r.reason ?? t('h.run.failed')), command: manualRun(command, job) }
+    }
+  } catch (e) {
+    ui.runManual = { reason: message(e), command: manualRun(command, job) }
+  } finally {
+    ui.jobStarting = false
+    render()
+  }
+}
+
+function runManualBox(): HTMLElement | null {
+  const m = ui.runManual
+  if (!m) return null
+  return h(
+    'div',
+    { class: 'notice fallback', role: 'status' },
+    h('div', { class: 'fhead' }, h('strong', null, t(m.failed ? 'h.run.failedTitle' : 'h.run.manualTitle')), button(t('h.ask.dismiss'), () => { ui.runManual = null; render() }, 'btn small ghost')),
+    m.reason ? h('pre', { class: 'jobtail' }, m.reason) : null,
+    m.command ? h('p', { class: 'small' }, t('h.run.manualDesc')) : null,
+    m.command ? h('pre', { class: 'jobtail' }, m.command) : null,
+    m.command
+      ? button(m.copied ? t('h.ask.copied') : t('h.ask.copy'), () => {
+          void copyText(m.command).then((ok) => {
+            m.copied = ok
+            render()
+          })
+        }, 'btn primary small')
+      : null
+  )
+}
+
+function trainSection(versions: string[], notSetUp: boolean): HTMLElement {
+  const f = jobForm()
+  const rerender = () => {
+    const b = app.querySelector<HTMLButtonElement>('#run-start')
+    if (b) b.disabled = !f.command.trim() || ui.jobStarting || !editable() || notSetUp
+  }
+  const versionOptions: [string, string][] = [['', t('h.run.versionAuto')], ...[...versions].reverse().map((v): [string, string] => [v, v])]
+  return h(
+    'section',
+    { class: 'sec train' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.run.title')), h('p', { class: 'muted' }, t('h.run.desc')))),
+    h(
+      'div',
+      { class: 'runform' },
+      h('label', { class: 'wide' }, h('span', null, t('h.run.command')), input('run:command', f.command, 'python train.py --epochs 100', (v) => { f.command = v; rerender() }, { class: 'mono', spellcheck: 'false' })),
+      h('label', null, h('span', null, t('h.run.name')), input('run:title', f.title, t('h.run.namePh'), (v) => { f.title = v })),
+      h('label', null, h('span', null, t('h.run.version')), select('run:version', f.version, versionOptions, (v) => { f.version = v }, t('h.run.version'))),
+      h('label', null, h('span', null, t('h.run.gpu')), input('run:gpu', f.gpu, t('h.run.gpuPh'), (v) => { f.gpu = v }))
+    ),
+    notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
+    h(
+      'div',
+      { class: 'row' },
+      button(ui.jobStarting ? t('h.run.starting') : t('h.run.start'), () => void startTraining(), 'btn primary', {
+        id: 'run-start',
+        disabled: !f.command.trim() || ui.jobStarting || !editable() || notSetUp,
+        title: t('h.run.startTip')
+      }),
+      h('span', { class: 'muted small' }, t('h.run.or')),
+      taskButton('train'),
+      ...addedButtons('experiment')
+    ),
+    runManualBox()
   )
 }
 
@@ -1546,7 +1714,7 @@ function jobsSection(): HTMLElement {
 }
 
 function soonStage(desc: MessageKey): HTMLElement {
-  return h('div', { class: 'stage' }, h('section', { class: 'sec soon' }, h('h2', null, t('h.soon.title')), h('p', { class: 'muted' }, t(desc))))
+  return withChat(h('section', { class: 'sec soon' }, h('h2', null, t('h.soon.title')), h('p', { class: 'muted' }, t(desc)), h('p', { class: 'muted' }, t('h.soon.chat'))))
 }
 
 // ------------------------------------------------------------------ frame

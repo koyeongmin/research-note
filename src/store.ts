@@ -1,10 +1,11 @@
 // Reads and writes <project>/.rnote/ on disk. Pure Node: no Orca calls, so tests run it on a
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
-import { encodeHub, HUB_FILE, hubTemplate, normalizeHub, type Hub } from './hub'
+import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
 import {
   detailOf,
@@ -305,6 +306,47 @@ export async function refreshTools(root: string): Promise<string[]> {
     })
   }
   return done
+}
+
+/** Pythons to try, in order: the first one that exists runs rnote.py. */
+const PYTHONS = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']
+
+export class JobStartError extends Error {
+  constructor(
+    readonly code: 'not-set-up' | 'no-python' | 'failed',
+    detail = ''
+  ) {
+    super(detail || code)
+  }
+}
+
+/**
+ * Starts a training run in a project set up for recording: `rnote.py run` (which detaches it and
+ * records it in .rnote/jobs/). The command is the person's, run by a shell in the project folder.
+ * Resolves to the job id.
+ */
+export async function startJob(root: string, command: string, job: JobStart, author = 'user'): Promise<string> {
+  if (!(await exists(paths(root).helper))) throw new JobStartError('not-set-up')
+  await refreshTools(root) // an older rnote.py has no `run`
+  const args = ['.rnote/rnote.py', 'run', '--author', author]
+  if (job.title) args.push('--title', job.title)
+  if (job.version) args.push('--version', job.version)
+  if (job.gpu) args.push('--gpu', job.gpu)
+  // one argument: rnote.py hands a command with spaces to the shell, as typed
+  args.push('--', command.trim())
+  for (const python of PYTHONS) {
+    const r = await new Promise<{ code: number | string; out: string }>((resolve) => {
+      execFile(python, args, { cwd: root, timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
+        const code = err ? ((err as { code?: number | string }).code ?? 1) : 0
+        resolve({ code: code as number | string, out: `${stdout}${stderr}` })
+      })
+    })
+    if (r.code === 'ENOENT') continue
+    const id = /j-\d{8}-\d{6}-[0-9a-f]{4,8}/.exec(r.out)?.[0] ?? ''
+    if (r.code === 0 && JOB_ID_RE.test(id)) return id
+    throw new JobStartError('failed', r.out.trim().slice(-1500))
+  }
+  throw new JobStartError('no-python')
 }
 
 function nowIso(): string {

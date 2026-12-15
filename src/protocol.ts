@@ -26,6 +26,15 @@ declare module 'orca' {
       input: { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string; note?: string }
       output: { ok: boolean; terminalId?: string; reason?: string; detail?: string }
     }
+    /**
+     * Starts a training run (rnote.py run) in the focused project when it is on this computer.
+     * `remote`: the project is elsewhere, so the hub queues it for the server helper instead.
+     */
+    'job.start': {
+      input: { command: string; title?: string; version?: string; gpu?: string; note?: string }
+      /** `failed`: it ran but ended at once (its output is in `reason`). */
+      output: { ok: boolean; id?: string; remote?: boolean; failed?: boolean; reason?: string }
+    }
     /** Codex's model list on this computer (from its own cache); empty when Codex isn't set up here. */
     'agent.models': { output: { codex: ModelOption[] } }
     /** What this computer's Orca reports about workspaces and projects, for support. */

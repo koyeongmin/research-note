@@ -1225,16 +1225,23 @@ def start_job(
     finally:
         log.close()
     job["supervisorPid"] = sup.pid
-    # the supervisor writes the record from here on; wait a moment to report how the start went
+    # the supervisor writes the record from here on; wait a moment to report how the start went,
+    # including a command that fails at once (a typo in it, a missing file)
     deadline = time.time() + 5
+    settle: Optional[float] = None
     while time.time() < deadline:
         try:
             cur = _read_json(_job_path(root, job_id))
-            if cur.get("status") != "starting":
+            status = cur.get("status")
+            if status in JOB_DONE:
+                return cur
+            if status == "running" and settle is None:
+                settle = time.time() + 3
+            if settle is not None and time.time() >= settle:
                 return cur
         except Exception:
             pass
-        if sup.poll() is not None:
+        if sup.poll() is not None and settle is None:
             break
         time.sleep(0.2)
     try:

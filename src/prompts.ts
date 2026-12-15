@@ -9,7 +9,7 @@
 // conversation in its own memory: later turns send nothing but the message, through the file.
 import { designSkill, encodeHub, flowStages, HUB_FILE, ideaPending, legacyFields, type Hub } from './hub'
 import type { Lang } from './i18n'
-import type { Skill } from './skills'
+import type { Skill, SkillStage } from './skills'
 import { fillAgent, findTask, isTaskFile } from './skill-tasks'
 
 export type AgentId = 'claude' | 'codex'
@@ -212,6 +212,42 @@ function howToWait(agent: AgentId, lang: Lang): string {
     : '   - Give the command a 600000 ms (10 minute) timeout.'
 }
 
+/** A message's tab, as the agent sees it in front of the message (none for the design tab). */
+export const TAB_NAME: Record<Lang, Record<SkillStage, string>> = {
+  ko: { design: '실험 설계 탭', experiment: '실험 탭', analysis: '결과 분석 탭', paper: '논문 작성 탭' },
+  en: { design: 'Design tab', experiment: 'Experiments tab', analysis: 'Analysis tab', paper: 'Paper tab' }
+}
+
+export function tabTag(stage: SkillStage | undefined, lang: Lang): string {
+  return stage && stage !== 'design' ? `[${TAB_NAME[lang][stage]}] ` : ''
+}
+
+/** The conversation serves every tab: what a message from each tab is about. */
+function tabsBlock(lang: Lang): string {
+  return lang === 'ko'
+    ? [
+        '탭: 이 대화는 연구노트의 모든 탭이 함께 써요. 메시지 앞에 [실험 탭], [결과 분석 탭], [논문 작성 탭]이 붙어 있으면 연구자가 그 탭을 보며 보낸 것이고, 없으면 실험 설계 탭이에요. 앞의 설계 이야기도 그대로 이어서 답해요.',
+        '- 실험 탭: 버전과 학습 기록은 python .rnote/rnote.py list · show · jobs · job <id> · runs로 확인해요. 학습은 python .rnote/rnote.py run --version <버전> --title "..." -- <학습 명령>으로 시작하고, 끝날 때까지 기다리지 않아요(대기 명령은 연구자의 메시지를 기다리는 데만 써요).',
+        '- 결과 분석 탭: 위 명령으로 지표를 모아 비교·해석하고 다음 실험을 제안해요. 설계를 바꾸기로 하면 design.flow와 아이디어 카드에 반영해요.',
+        '- 논문 작성 탭: 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.'
+      ].join('\n')
+    : [
+        'Tabs: every tab of the research note uses this one conversation. A message starting with [Experiments tab], [Analysis tab] or [Paper tab] was sent while looking at that tab; one without was sent from the Design tab. Carry on from the earlier design talk as usual.',
+        '- Experiments tab: read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. Start training with python .rnote/rnote.py run --version <version> --title "..." -- <training command> and don\'t wait for it to finish (the wait command is only for waiting for the researcher\'s messages).',
+        '- Analysis tab: gather metrics with those commands, compare and interpret them, and propose the next experiment. When a design change is decided, carry it into design.flow and the idea cards.',
+        '- Paper tab: shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.'
+      ].join('\n')
+}
+
+/** The person's newest message, with its tab. */
+function lastMineTagged(hub: Hub, lang: Lang): string {
+  for (let i = hub.design.chat.length - 1; i >= 0; i--) {
+    const m = hub.design.chat[i]
+    if (m.role === 'me') return tabTag(m.stage, lang) + m.text
+  }
+  return ''
+}
+
 function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
   const wait = waitCommand(hub, agent, lang)
   return lang === 'ko'
@@ -334,11 +370,12 @@ function taskKo(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         skillBlock(skill, 'ko'),
         '',
         chatTurn(hub, agent, 'ko'),
+        tabsBlock('ko'),
         flowFormat(agent, 'ko'),
         ideaRules('ko'),
         stepsBlock(hub, skill, 'ko') + legacyNote(hub, 'ko', 'chat') + pendingIdeas(hub, 'ko') + (hub.title.trim() ? '' : TITLE_TAIL_KO),
         '',
-        `사람의 새 메시지: ${lastMine(hub) || '(아직 없음: 아이디어를 함께 구체화하자고 첫 인사와 첫 질문을 해 주세요)'}`
+        `사람의 새 메시지: ${lastMineTagged(hub, 'ko') || '(아직 없음: 아이디어를 함께 구체화하자고 첫 인사와 첫 질문을 해 주세요)'}`
       ].join('\n')
     case 'organize':
       return [
@@ -376,11 +413,12 @@ function taskEn(task: Task, hub: Hub, agent: AgentId, skill: Skill): string {
         skillBlock(skill, 'en'),
         '',
         chatTurn(hub, agent, 'en'),
+        tabsBlock('en'),
         flowFormat(agent, 'en'),
         ideaRules('en'),
         stepsBlock(hub, skill, 'en') + legacyNote(hub, 'en', 'chat') + pendingIdeas(hub, 'en') + (hub.title.trim() ? '' : TITLE_TAIL_EN),
         '',
-        `The person's new message: ${lastMine(hub) || '(none yet: greet them and ask a first question to make the idea concrete together)'}`
+        `The person's new message: ${lastMineTagged(hub, 'en') || '(none yet: greet them and ask a first question to make the idea concrete together)'}`
       ].join('\n')
     case 'organize':
       return [

@@ -12,7 +12,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
-import { HUB_FILE, hubTemplate } from './hub'
+import { cleanJobStart, HUB_FILE, hubTemplate } from './hub'
 import type { ProjectState, VersionSummary } from './model'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
 import { AGENT_NAME, AGENTS, LAUNCH_PROMPT_MAX, promptPointer, type AgentId } from './prompts'
@@ -586,6 +586,23 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort, note }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }, note))
+  orca.panels.handle('job.start', async ({ command, title, version, gpu, note }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const other = await otherProject(project, note)
+    if (other) return { ok: false, reason: other }
+    const job = cleanJobStart({ title, version, gpu })
+    if (!job || !String(command ?? '').trim()) return { ok: false, reason: t('w.job.bad') }
+    try {
+      const id = await store.startJob(project.root, String(command), job)
+      log(`job ${id} started in ${project.root}`)
+      return { ok: true, id }
+    } catch (e) {
+      const failed = e instanceof store.JobStartError && e.code === 'failed'
+      return { ok: false, reason: failed ? (e as Error).message : jobError(e), ...(failed ? { failed } : {}) }
+    }
+  })
   orca.panels.handle('agent.models', async () => ({ codex: await codexModels() }))
   orca.panels.handle('chat.send', async (input) => chatSend(input))
 
@@ -663,11 +680,30 @@ export default function activate(orca: OrcaWorkerApi): void {
       setTimeout(() => {
         helperDebounce.delete(root)
         codexModels()
-          .then((models) => helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root), PLUGIN_VERSION, () => Date.now(), models))
+          .then((models) =>
+            helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root), PLUGIN_VERSION, () => Date.now(), models, async (command, job) => {
+              try {
+                const id = await store.startJob(root, command, job)
+                log(`helper: job ${id} started in ${root}`)
+                return id
+              } catch (e) {
+                throw new Error(jobError(e))
+              }
+            })
+          )
           .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
       }, 300)
     )
+  }
+
+  function jobError(e: unknown): string {
+    if (e instanceof store.JobStartError) {
+      if (e.code === 'not-set-up') return t('w.job.notSetUp')
+      if (e.code === 'no-python') return t('w.job.noPython')
+      return t('w.job.failed', { detail: e.message })
+    }
+    return t('w.job.failed', { detail: message(e) })
   }
 
   async function helperScan(): Promise<void> {

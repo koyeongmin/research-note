@@ -2895,7 +2895,21 @@ let dragging = false
 // person was looking at (stage, sub-tab, scroll, open cards, an unsent message) is kept per note
 // (its createdAt) in the plugin's storage and put back when the note opens again.
 
-type View = { stage: Stage; sel: Sel; scroll: number; chatDraft: string; openIdeas: string[]; flow?: [number, number]; zoom?: number }
+type View = {
+  stage: Stage
+  sel: Sel
+  scroll: number
+  chatDraft: string
+  openIdeas: string[]
+  flow?: [number, number]
+  zoom?: number
+  /** The experiment tab: the version picked on the board and its sub-tab, and the views' toggles. */
+  vsel?: string
+  vtab?: VTab
+  hpChangedOnly?: boolean
+  showDiff?: boolean
+  mediaStep?: [string, number][]
+}
 const VIEW_KEY = (note: string) => `view:${note}`
 let viewReady = false
 let viewTimer: ReturnType<typeof setTimeout> | null = null
@@ -2905,7 +2919,20 @@ function currentView(): View {
   const canvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
   // the design stage scrolls its left column; other stages scroll the page
   const left = app.querySelector<HTMLElement>('[data-scroll="left"]')
-  return { stage: ui.stage, sel: ui.sel, scroll: (left ?? app.querySelector('main'))?.scrollTop ?? 0, chatDraft: ui.chatDraft, openIdeas: [...ui.openIdeas], flow: canvas ? [canvas.scrollLeft, canvas.scrollTop] : undefined, zoom: ui.zoom }
+  return {
+    stage: ui.stage,
+    sel: ui.sel,
+    scroll: (left ?? app.querySelector('main'))?.scrollTop ?? 0,
+    chatDraft: ui.chatDraft,
+    openIdeas: [...ui.openIdeas],
+    flow: canvas ? [canvas.scrollLeft, canvas.scrollTop] : undefined,
+    zoom: ui.zoom,
+    vsel: ui.vsel,
+    vtab: ui.vtab,
+    hpChangedOnly: vs.hpChangedOnly,
+    showDiff: vs.showDiff,
+    mediaStep: [...vs.mediaStep]
+  }
 }
 
 function saveView(): void {
@@ -2931,6 +2958,12 @@ async function restoreView(): Promise<void> {
     if (sel && (sel.type === 'node' || sel.type === 'idea') && typeof sel.id === 'string') ui.sel = { type: sel.type, id: sel.id }
     if (typeof v.chatDraft === 'string' && !ui.chatDraft) ui.chatDraft = v.chatDraft
     if (Array.isArray(v.openIdeas)) ui.openIdeas = new Set(v.openIdeas.filter((x): x is string => typeof x === 'string'))
+    // the version and sub-tab of the experiment tab (a version gone since falls back to the default)
+    if (typeof v.vsel === 'string' && (v.vsel === 'base' || /^v\d{3,}$/.test(v.vsel))) ui.vsel = v.vsel
+    if (VTABS.some(([k]) => k === v.vtab)) ui.vtab = v.vtab as VTab
+    if (typeof v.hpChangedOnly === 'boolean') vs.hpChangedOnly = v.hpChangedOnly
+    if (typeof v.showDiff === 'boolean') vs.showDiff = v.showDiff
+    if (Array.isArray(v.mediaStep)) for (const e of v.mediaStep.slice(0, 200)) if (Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'number') vs.mediaStep.set(e[0], e[1])
     render()
     const top = typeof v.scroll === 'number' ? v.scroll : 0
     // after layout, so the page is tall enough to scroll back

@@ -2,7 +2,8 @@
 // dragged them), edges are curves from a node's right side to the left side of the node it feeds.
 //
 // Press a node to select it; drag it to move it; drag from the dot on its right edge onto another
-// node to connect them; press an edge to select it and its × to remove it. While a drag is going
+// node to connect them; press an edge to select it and its × to remove it; drag the empty
+// background to move the view. While a drag is going
 // on the hub must not re-render (it would drop the element under the pointer): `onDrag` says when.
 
 import type { FlowStage } from '../src/hub'
@@ -216,14 +217,21 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
     })
   }
 
-  const view = h(
+  const empty = (t: EventTarget | null) => t === view || t === sizer || t === layer || t === svg
+  // a drag that moved the view is not also a press that clears the selection
+  let panned = false
+  const view: HTMLElement = h(
     'div',
     {
       class: 'fcanvas',
       dataset: { scroll: 'flow' },
       onclick: (ev: Event) => {
+        if (panned) {
+          panned = false
+          return
+        }
         // a press on empty space clears the selection
-        if (ev.target === ev.currentTarget || ev.target === sizer || ev.target === layer || ev.target === svg) {
+        if (empty(ev.target)) {
           if (p.selectedEdge) p.onSelectEdge(null)
           else if (p.selected) p.onSelect(null)
         }
@@ -238,5 +246,43 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
     },
     sizer
   )
+
+  // drag the empty background (or anything with the middle button) to move the view
+  view.addEventListener('pointerdown', (ev: PointerEvent) => {
+    panned = false
+    if (!(ev.button === 1 || (ev.button === 0 && empty(ev.target)))) return
+    // the scroll bars stay scroll bars
+    const r = view.getBoundingClientRect()
+    if (ev.clientX - r.left >= view.clientWidth || ev.clientY - r.top >= view.clientHeight) return
+    ev.preventDefault()
+    const start = { x: ev.clientX, y: ev.clientY, left: view.scrollLeft, top: view.scrollTop }
+    let moved = false
+    capture(view, ev.pointerId)
+    const move = (e: PointerEvent) => {
+      const dx = e.clientX - start.x
+      const dy = e.clientY - start.y
+      if (!moved && Math.hypot(dx, dy) < MOVE_THRESHOLD) return
+      if (!moved) {
+        moved = true
+        p.onDrag(true)
+        view.classList.add('panning')
+      }
+      view.scrollLeft = start.left - dx
+      view.scrollTop = start.top - dy
+    }
+    const up = () => {
+      view.removeEventListener('pointermove', move)
+      view.removeEventListener('pointerup', up)
+      view.removeEventListener('pointercancel', up)
+      if (moved) {
+        panned = true
+        view.classList.remove('panning')
+        p.onDrag(false)
+      }
+    }
+    view.addEventListener('pointermove', move)
+    view.addEventListener('pointerup', up)
+    view.addEventListener('pointercancel', up)
+  })
   return view
 }

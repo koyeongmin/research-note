@@ -263,6 +263,9 @@ textarea:disabled, input:disabled { opacity: .7; }
 .ftools select { width: auto; }
 .fcanvas { position: relative; overflow: auto; height: max(420px, calc(var(--mainh, 100vh) - 330px)); min-height: 240px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--muted-fg) 22%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
 .fsizer { position: relative; }
+.fcanvas { cursor: grab; }
+.fcanvas.panning { cursor: grabbing; user-select: none; }
+.fcanvas.panning .fnode2 { cursor: grabbing; }
 .fnodes { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .zoom { display: inline-flex; align-items: center; gap: 2px; }
 .zoomval { min-width: 52px; font-variant-numeric: tabular-nums; }

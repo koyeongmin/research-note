@@ -290,6 +290,11 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   and idea you typed, the config, the code), changes the code to match, writes the overview, tries a short run and
   prepares the training run. Hyperparameters you save in the table are in the config file already. Its smoke tests run with `rnote.py run --trial`: no version, nothing locked, no training record (shown
   as **Trial** under Runs).
+- **The graph follows the code.** Nodes you change in a draft's graph are marked **pending** (dashed outline) until the
+  AI has put them into the code and rewritten them as the code does it (`rnote.py flow --node '<JSON>'`), so a rough note
+  such as "use mse" becomes what was implemented. When the AI changes code from the conversation it updates the draft's
+  graph the same way. Starting training with pending nodes asks first (apply them, or start anyway); a version trained
+  with them says so above its graph, and a draft copied from it keeps them pending.
 - **▶ Start training** on a draft **locks** it: the code is kept as it is in git (`refs/rnote/<version>`) and the
   version can no longer be changed. If its runs all fail or are stopped and none finished, it opens again as a draft;
   once a run finishes it shows as **Trained** until you mark the result (Success / Failed).
@@ -297,7 +302,8 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   version, a new draft is needed. **Discard draft** removes a draft that never ran.
 - From the command line: `python .rnote/rnote.py draft` (copies the newest), `draft --from v003` (restores v003's code
   and copies it; `--keep-code` leaves the code alone), `draft --show`, `draft --diff` (what changed in the draft),
-  `draft --discard v005`.
+  `draft --discard v005`; `flow` (a version's graph, pending nodes marked), `flow --node '<JSON>'` / `--remove <id>` /
+  `--applied <id>` (change the open draft's graph).
 
 ## Long training runs (Runs)
 

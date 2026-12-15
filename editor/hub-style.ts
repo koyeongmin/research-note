@@ -228,6 +228,12 @@ textarea:disabled, input:disabled { opacity: .7; }
 .vbody .flowsec { border: 0; padding: 0; margin: 0 0 10px; box-shadow: none; }
 .fnode2.vadd { background: color-mix(in srgb, #1a7f37 12%, var(--card)); border-color: #1a7f37; }
 .fnode2.vchg { background: var(--hold-bg); border-color: var(--hold); }
+.fnode2.vpend { outline: 2px dashed var(--hold); outline-offset: 3px; }
+.vview .sw.vpend { background: transparent; border: 2px dashed var(--hold); }
+.vview .note.pending { border-left: 3px solid var(--hold); }
+.notice.pendingask { display: block; margin-top: 10px; border: 1px solid var(--hold); background: var(--hold-bg); border-radius: 8px; padding: 10px 12px; }
+.notice.pendingask p { margin: 0 0 8px; }
+.notice.pendingask .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .vview .sw.vadd { background: color-mix(in srgb, #1a7f37 12%, var(--card)); border-color: #1a7f37; }
 .vview .sw.vchg { background: var(--hold-bg); border-color: var(--hold); }
 .hparams { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }

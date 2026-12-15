@@ -21,6 +21,8 @@ Agents / terminal:
     python .rnote/rnote.py show v003
     python .rnote/rnote.py new --title "..." --idea "..." --summary "..." --change "model.py: ..." --hparam lr=3e-4
     python .rnote/rnote.py update v003 --status failed --result "..." --metric val_acc=0.81
+    python .rnote/rnote.py flow                                  # the draft's data-flow graph (pending nodes marked)
+    python .rnote/rnote.py flow --node '{"id": "loss", "summary": "CrossEntropy"}'   # write it as the code does it
 
 Long training (hours or days) runs detached from the agent and the terminal:
     python .rnote/rnote.py run --version v003 --title "..." -- python train.py --lr 3e-4
@@ -678,6 +680,18 @@ def draft_changes(root: str) -> str:
         told = True
         lines.append(_say("## 데이터 흐름 연결도 (project.rnote의 versionFlows)", "## Data-flow graph (versionFlows in project.rnote)"))
         lines += flow + [""]
+    pending = _pending(hub, vid)
+    if pending:
+        told = True
+        titles = [f"{(now.get(p) or before.get(p) or {}).get('title') or p} [{p}]" + ("" if p in now else _say(" (삭제)", " (removed)")) for p in pending]
+        lines.append(_say("## 반영 전: 연구자가 연결도에서 고쳤고 코드에는 아직 없는 노드",
+                          "## Pending: nodes the researcher changed in the graph that the code doesn't have yet"))
+        lines += [f"- {x}" for x in titles]
+        lines.append(_say("코드에 반영한 뒤 `rnote.py flow --node '<JSON>'`로 그 노드를 실제 코드가 하는 일로 고쳐 적으세요(반영 전 표시가 지워져요). "
+                          "적힌 그대로가 맞으면 `rnote.py flow --applied <id>`.",
+                          "Once the code has it, rewrite the node with `rnote.py flow --node '<JSON>'` to say what the code does (that clears it), "
+                          "or `rnote.py flow --applied <id>` when it is right as written."))
+        lines.append("")
 
     snap = (by_id.get(parent or "") or {}).get("snapshot") or {}
     commit = snap.get("commit")
@@ -723,9 +737,159 @@ def _give_flow(root: str, vid: str, source: Optional[str]) -> None:
             return False
         flows[vid] = copy.deepcopy(flow)
         hub["versionFlows"] = flows
+        # edits the person made there and the code never got travel with the copy, still unapplied
+        carried = _pending(hub, source) if source else []
+        if carried:
+            _set_pending(hub, vid, carried)
         return True
 
     _update_hub(root, change)
+
+
+# ---------------------------------------------------------------------------- a draft's data-flow graph
+#
+# Each version has its own copy of the graph (versionFlows in project.rnote). The person edits the
+# draft's copy in the note; those nodes stay "pending" (versionNotes[<id>].pending) until an agent
+# has put them into the code and rewritten them with `rnote.py flow`, so the graph says what the
+# code does when training starts.
+
+FLOW_STATUSES = ("todo", "discussing", "decided")
+_FLOW_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _pending(hub: Dict[str, Any], vid: Optional[str]) -> List[str]:
+    notes = hub.get("versionNotes") if isinstance(hub.get("versionNotes"), dict) else {}
+    mine = notes.get(vid) if isinstance(notes.get(vid), dict) else {}
+    got = mine.get("pending")
+    return [x for x in got if isinstance(x, str)] if isinstance(got, list) else []
+
+
+def _set_pending(hub: Dict[str, Any], vid: str, ids: List[str]) -> None:
+    notes = hub.get("versionNotes") if isinstance(hub.get("versionNotes"), dict) else {}
+    mine = dict(notes.get(vid)) if isinstance(notes.get(vid), dict) else {}
+    ids = list(dict.fromkeys(ids))[:200]
+    if ids:
+        mine["pending"] = ids
+    else:
+        mine.pop("pending", None)
+    if mine:
+        notes[vid] = mine
+    else:
+        notes.pop(vid, None)
+    hub["versionNotes"] = notes
+
+
+def _clean_node(raw: Any, old: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A node from an agent, merged over the node it replaces (fields left out are kept)."""
+    if not isinstance(raw, dict):
+        raise SystemExit(_say("노드는 JSON 객체여야 해요.", "A node must be a JSON object."))
+    nid = str(raw.get("id") or "").strip()
+    if not _FLOW_ID_RE.match(nid):
+        raise SystemExit(_say(f"노드 id가 올바르지 않아요: {nid!r}", f"Not a valid node id: {nid!r}"))
+    node: Dict[str, Any] = dict(old) if old else {"id": nid, "title": nid, "kind": "", "inputs": [], "summary": "",
+                                                  "points": [], "output": "", "open": [], "status": "decided"}
+
+    def text(v: Any, cap: int) -> str:
+        return str(v).strip()[:cap]
+
+    def items(v: Any) -> List[str]:
+        v = v if isinstance(v, list) else [v] if isinstance(v, str) and v.strip() else []
+        return [text(x, 500) for x in v if str(x).strip()][:40]
+
+    for k in ("title", "summary", "output"):
+        if k in raw:
+            node[k] = text(raw[k], 200 if k == "title" else 4000)
+    if "kind" in raw:
+        node["kind"] = text(raw["kind"], 32)
+    for k in ("points", "open"):
+        if k in raw:
+            node[k] = items(raw[k])
+    if "inputs" in raw:
+        node["inputs"] = list(dict.fromkeys(i for i in items(raw["inputs"]) if _FLOW_ID_RE.match(i)))[:24]
+    if raw.get("status") in FLOW_STATUSES:
+        node["status"] = raw["status"]
+    node["id"] = nid
+    if not node.get("title"):
+        node["title"] = nid
+    return node
+
+
+def edit_flow(root: str, nodes: List[Any], remove: List[str], applied: List[str]) -> Dict[str, Any]:
+    """Changes the open draft's data-flow graph: `nodes` replace or add nodes by id (fields left
+    out are kept), `remove` takes nodes out (and their links), `applied` marks the person's edits as
+    in the code. Every node written or removed here counts as applied."""
+    import copy
+
+    root = os.path.abspath(root)
+    draft = open_draft(root)
+    if not draft:
+        raise SystemExit(_say("열린 초안이 없어요. 확정된 버전의 연결도는 바꿀 수 없어요. 연구자에게 '새 버전 개발'로 초안을 열어 달라고 하세요.",
+                              "No draft is open; a locked version's graph can't change. Ask the researcher to open one with 'New version'."))
+    vid = draft["id"]
+    by_id = {v["id"]: v for v in list_versions(root)}
+    out: Dict[str, Any] = {"version": vid}
+
+    def change(hub: Dict[str, Any]) -> bool:
+        flows = hub.get("versionFlows") if isinstance(hub.get("versionFlows"), dict) else {}
+        flow = flows.get(vid) if isinstance(flows.get(vid), list) and flows.get(vid) else copy.deepcopy(_flow_for(hub, by_id, vid))
+        flow = [n for n in flow if isinstance(n, dict)]
+        done: List[str] = []
+        for raw in nodes:
+            nid = str((raw or {}).get("id") or "").strip() if isinstance(raw, dict) else ""
+            at = next((i for i, n in enumerate(flow) if n.get("id") == nid), None)
+            node = _clean_node(raw, flow[at] if at is not None else None)
+            if at is None:
+                flow.append(node)
+            else:
+                flow[at] = node
+            done.append(node["id"])
+        for nid in remove:
+            flow = [n for n in flow if n.get("id") != nid]
+            for n in flow:
+                if isinstance(n.get("inputs"), list) and nid in n["inputs"]:
+                    n["inputs"] = [i for i in n["inputs"] if i != nid]
+            done.append(nid)
+        pending = _pending(hub, vid)
+        clear = set(pending) if "all" in applied else set(applied) | set(done)
+        left = [p for p in pending if p not in clear]
+        out["pending"] = left
+        if not nodes and not remove and left == pending:
+            return False
+        if nodes or remove:
+            flows[vid] = flow
+            hub["versionFlows"] = flows
+        _set_pending(hub, vid, left)
+        return True
+
+    _update_hub(root, change)
+    return out
+
+
+def flow_text(root: str, vid: Optional[str] = None) -> str:
+    """A version's graph as text (default: the open draft, else the newest), pending nodes marked."""
+    root = os.path.abspath(root)
+    versions = list_versions(root)
+    by_id = {v["id"]: v for v in versions}
+    if vid:
+        vid = normalize_id(vid)
+    else:
+        d = open_draft(root)
+        vid = d["id"] if d else (versions[-1]["id"] if versions else None)
+    hub = _read_hub(root) or {}
+    flow = [n for n in _flow_for(hub, by_id, vid) if isinstance(n, dict)]
+    pending = set(_pending(hub, vid))
+    rec = by_id.get(vid or "")
+    state = _say("초안", "draft") if rec and not is_locked(rec) else _say("확정", "locked")
+    lines = [_say(f"{vid or '-'} 데이터 흐름 연결도 ({state})", f"{vid or '-'} data-flow graph ({state})"), ""]
+    for n in flow:
+        mark = _say("  ← 반영 전(연구자가 고침, 코드에 아직 없음)", "  ← pending (the researcher's edit, not in the code yet)") if n.get("id") in pending else ""
+        lines.append(f"- {n.get('title') or n.get('id')} [{n.get('id')}]{mark}")
+        lines += _node_text(n)
+    gone = [p for p in pending if p not in {n.get("id") for n in flow}]
+    if gone:
+        lines.append(_say(f"반영 전 삭제: {', '.join(gone)} (연구자가 지운 노드; 코드에서도 빼야 해요)",
+                          f"Pending removal: {', '.join(gone)} (nodes the researcher deleted; take them out of the code too)"))
+    return "\n".join(lines).rstrip()
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -834,11 +998,16 @@ def _lock_for_run(root: str, vid: str) -> None:
     update_version(vid, root=root, refresh_git=True, **fields)
 
     def change(hub: Dict[str, Any]) -> bool:
+        # the title and idea are in the record now; graph edits the code never got stay marked
         notes = hub.get("versionNotes")
-        if isinstance(notes, dict) and vid in notes:
+        if not isinstance(notes, dict) or vid not in notes:
+            return False
+        keep = _pending(hub, vid)
+        if keep:
+            notes[vid] = {"pending": keep}
+        else:
             del notes[vid]
-            return True
-        return False
+        return True
 
     _update_hub(root, change)
 
@@ -3032,6 +3201,25 @@ def cmd_draft(args: argparse.Namespace) -> None:
         print(json.dumps(rec, ensure_ascii=False))
 
 
+def cmd_flow(args: argparse.Namespace) -> None:
+    """Shows a version's data-flow graph, or changes the open draft's."""
+    root = os.path.abspath(args.root)
+    if not (args.node or args.remove or args.applied):
+        print(flow_text(root, args.version))
+        return
+    nodes = []
+    for raw in args.node or []:
+        try:
+            got = json.loads(raw)
+        except ValueError as exc:
+            raise SystemExit(_say(f"--node는 JSON이어야 해요: {exc}", f"--node must be JSON: {exc}"))
+        nodes += got if isinstance(got, list) else [got]
+    out = edit_flow(root, nodes, [x.strip() for x in args.remove or [] if x.strip()], [x.strip() for x in args.applied or [] if x.strip()])
+    left = out.get("pending") or []
+    print(_say(f"{out['version']} 연결도를 고쳤어요." + (f" 아직 반영 전: {', '.join(left)}" if left else " 반영 전인 수정은 없어요."),
+               f"Updated {out['version']}'s graph." + (f" Still pending: {', '.join(left)}" if left else " Nothing is pending.")))
+
+
 def cmd_config(args: argparse.Namespace) -> None:
     """Shows or sets the hyperparameter config the research note shows and edits."""
     if args.clear or args.path:
@@ -3188,6 +3376,14 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)  # the research note's "New version"
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_draft)
+
+    sp = sub.add_parser("flow", help="show a version's data-flow graph, or change the open draft's to match the code")
+    sp.add_argument("--version", help="the version to show (default: the open draft, else the newest)")
+    sp.add_argument("--node", action="append", metavar="JSON",
+                    help='replace or add a node by id: {"id": "loss", "summary": "...", "points": ["..."]} (fields left out are kept; a list is fine)')
+    sp.add_argument("--remove", action="append", metavar="ID", help="take a node out (and its links)")
+    sp.add_argument("--applied", action="append", metavar="ID", help="the researcher's edit to this node is in the code as written ('all' for every one)")
+    sp.set_defaults(func=cmd_flow)
 
     sp = sub.add_parser("update", help="add to / change a version")
     sp.add_argument("id")

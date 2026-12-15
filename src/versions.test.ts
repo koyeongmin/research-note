@@ -280,3 +280,52 @@ test('draft --diff lists the graph nodes, hyperparameters and code changed since
   assert.match(out, /-epochs: 8\n\+epochs: 30/)
   assert.match(out, /model\.py/)
 })
+
+test("the person's graph edits stay pending until an agent writes the node as the code does it", async () => {
+  const root = await project()
+  await runToEnd(root, ['--', 'python3', 'train.py'])
+  await settled(root, 'v001', (v) => v.status === 'done')
+  await rnote(root, ['draft'])
+  // the person rewrites the data node and adds a loss node in the note
+  const hub = await readHub(root)
+  hub.versionFlows.v002 = [
+    { ...hub.versionFlows.v002[0], summary: 'use mnist' },
+    { ...hub.versionFlows.v002[0], id: 'loss', title: 'Loss', kind: 'loss', inputs: ['data'], summary: 'use mse' }
+  ]
+  hub.versionNotes.v002 = { title: 'MSE', pending: ['data', 'loss'] }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  assert.match((await asAgent(root, ['flow'])).out, /Loss \[loss\] {2}← pending/)
+  assert.match((await asAgent(root, ['draft', '--diff'])).out, /## Pending[^\n]*\n- Dataset \[data\]\n- Loss \[loss\]/)
+
+  // an agent writes the loss node as implemented: that one is no longer pending
+  let r = await asAgent(root, ['flow', '--node', '{"id": "loss", "summary": "MSE of softmax vs one-hot (loss.name=mse)", "points": ["F.mse_loss"]}'])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /Still pending: data/)
+  let after = await readHub(root)
+  const loss = after.versionFlows.v002.find((n) => n.id === 'loss')!
+  assert.deepEqual([loss.title, loss.kind, loss.inputs, loss.summary, loss.points], ['Loss', 'loss', ['data'], 'MSE of softmax vs one-hot (loss.name=mse)', ['F.mse_loss']])
+  assert.deepEqual(after.versionNotes.v002, { title: 'MSE', pending: ['data'] }, 'the title the person typed stays')
+  r = await asAgent(root, ['flow', '--applied', 'all'])
+  assert.match(r.out, /Nothing is pending/)
+  assert.deepEqual((await readHub(root)).versionNotes.v002, { title: 'MSE' })
+
+  // a new node, a removed one, and a bad one
+  r = await asAgent(root, ['flow', '--node', '{"id": "aug", "title": "Flip", "inputs": ["data"]}', '--remove', 'loss'])
+  assert.equal(r.code, 0, r.out)
+  after = await readHub(root)
+  assert.deepEqual(after.versionFlows.v002.map((n) => n.id), ['data', 'aug'])
+  assert.notEqual((await asAgent(root, ['flow', '--node', '{"id": "../x"}'])).code, 0)
+
+  // unapplied edits travel to the next draft; a locked version's graph can't change
+  hub.versionNotes.v002 = { pending: ['aug'] }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub({ ...(await readHub(root)), versionNotes: { v002: { pending: ['aug'] } } }))
+  await runToEnd(root, ['--', 'python3', 'train.py'])
+  await settled(root, 'v002', (v) => v.status === 'done')
+  r = await asAgent(root, ['flow', '--node', '{"id": "aug", "summary": "x"}'])
+  assert.notEqual(r.code, 0)
+  assert.match(r.out, /No draft is open/)
+  await rnote(root, ['draft'])
+  after = await readHub(root)
+  assert.deepEqual(after.versionNotes.v003?.pending, ['aug'])
+  assert.deepEqual(after.versionFlows.v003.map((n) => n.id), ['data', 'aug'])
+})

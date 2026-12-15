@@ -332,7 +332,11 @@ export type Hub = {
   extra: Record<string, unknown>
 }
 
-export type VersionNote = { title?: string; idea?: string }
+/**
+ * What the person typed for a draft in the note: its title and idea, and `pending`, the graph nodes
+ * they changed that the code doesn't have yet (an agent clears them with `rnote.py flow`).
+ */
+export type VersionNote = { title?: string; idea?: string; pending?: string[] }
 export type NextRun = { command: string; title: string; gpu: string; version: string; by: string; at: string }
 
 function normNextRun(v: unknown): NextRun | null {
@@ -628,6 +632,10 @@ export function normalizeHub(input: unknown): Hub {
     const note: VersionNote = {}
     if (typeof n.title === 'string') note.title = n.title.slice(0, 300)
     if (typeof n.idea === 'string') note.idea = n.idea.slice(0, 2000)
+    if (Array.isArray(n.pending)) {
+      const ids = [...new Set(n.pending.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.slice(0, 64)))].slice(0, 200)
+      if (ids.length) note.pending = ids
+    }
     if (Object.keys(note).length) hub.versionNotes[k] = note
   }
   hub.records = typeof o.records === 'string' ? o.records : ''
@@ -764,6 +772,16 @@ function pickObj(base: object, outside: object, mine: object): object {
   return out
 }
 
+/** Field by field, so an agent clearing `pending` and the person typing a title both stay. */
+function mergeNotes(base: Record<string, VersionNote>, outside: Record<string, VersionNote>, mine: Record<string, VersionNote>): Record<string, VersionNote> {
+  const out: Record<string, VersionNote> = {}
+  for (const k of new Set([...Object.keys(base), ...Object.keys(outside), ...Object.keys(mine)])) {
+    const note = pickObj(base[k] ?? {}, outside[k] ?? {}, mine[k] ?? {}) as VersionNote
+    if (Object.keys(note).length) out[k] = note
+  }
+  return out
+}
+
 function mergeFlows(base: Record<string, FlowStage[]>, outside: Record<string, FlowStage[]>, mine: Record<string, FlowStage[]>): Record<string, FlowStage[]> {
   const out: Record<string, FlowStage[]> = {}
   for (const k of new Set([...Object.keys(base), ...Object.keys(outside), ...Object.keys(mine)])) {
@@ -796,7 +814,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     runner: pickObj(base.runner, outside.runner, mine.runner) as Runner,
     jobs: mergeList(base.jobs, outside.jobs, mine.jobs).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     versionFlows: mergeFlows(base.versionFlows, outside.versionFlows, mine.versionFlows),
-    versionNotes: pickObj(base.versionNotes, outside.versionNotes, mine.versionNotes) as Record<string, VersionNote>,
+    versionNotes: mergeNotes(base.versionNotes, outside.versionNotes, mine.versionNotes),
     records: pick(base.records, outside.records, mine.records),
     nextRun: pick(base.nextRun, outside.nextRun, mine.nextRun),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>

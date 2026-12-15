@@ -169,6 +169,9 @@ const ui = {
   newVer: null as null | { from: string },
   verBusy: false,
   discardAsk: false,
+  /** The draft whose start waits for "start anyway" (graph edits the code doesn't have yet). */
+  pendingAsk: '',
+  pendingOk: '',
   /** The docker images where the project is: asked here, or stamped by the server helper. */
   images: null as null | { list: DockerImage[]; from: 'here' | 'helper'; error?: string; loading?: boolean },
   /** The containers where the project is (for "existing container"), the same way. */
@@ -1089,12 +1092,28 @@ function flowEditable(): boolean {
   return editable() && (!flowTarget || versionOpen(flowTarget))
 }
 
-/** Edits one node of the graph. */
-function editStage(id: string, fn: (st: FlowStage) => void, rerender = false): void {
+/** Edits one node of the graph; a change to what it says (not its place or status) in a draft's
+ *  graph leaves it pending until an agent puts it into the code. */
+function editStage(id: string, fn: (st: FlowStage) => void, rerender = false, content = true): void {
   update((d) => {
     const st = flowOf(d).find((x) => x.id === id)
-    if (st) fn(st)
+    if (st) {
+      fn(st)
+      if (content) markPending(d, id)
+    }
   }, rerender)
+}
+
+/** Nodes of the draft's graph the person changed that the code doesn't have yet. */
+function markPending(d: Hub, ...ids: string[]): void {
+  if (!flowTarget || !versionOpen(flowTarget)) return
+  const note = { ...d.versionNotes[flowTarget] }
+  note.pending = [...new Set([...(note.pending ?? []), ...ids])]
+  d.versionNotes[flowTarget] = note
+}
+
+function pendingOf(id: string): string[] {
+  return hub.versionNotes[id]?.pending ?? []
 }
 
 const splitLines = (v: string) => v.split('\n').map((x) => x.trim()).filter(Boolean)
@@ -1132,6 +1151,7 @@ function addNode(kind: string): void {
     const flow = flowOf(d)
     id = newNodeId(flow, kind)
     flow.push({ id, title: kindLabel(kind), kind, inputs: from && flow.some((x) => x.id === from) ? [from] : [], summary: '', points: [], output: '', open: [], status: 'todo' })
+    markPending(d, id)
   })
   ui.sel = { type: 'node', id }
   ui.selEdge = null
@@ -1161,6 +1181,7 @@ function removeEdge(e: { from: string; to: string }): void {
 function deleteNode(id: string): void {
   update((d) => {
     setFlowOf(d, removeNode(flowOf(d), id))
+    markPending(d, id)
   })
   ui.sel = null
   ui.nodeConfirm = ''
@@ -1228,7 +1249,7 @@ function flowSectionWith(o: { title: string; help: string; actions: Child[]; mar
     labels: { connect: t('h.flow.connect'), removeEdge: t('h.flow.removeEdge'), openCount: (n) => t('h.flow.openCount', { n }) },
     onSelect: selectNode,
     onSelectEdge: (e) => { ui.selEdge = e; render() },
-    onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y } }, true),
+    onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y } }, true, false),
     onConnect: connect,
     onRemoveEdge: removeEdge,
     mark: o.mark,
@@ -1301,7 +1322,7 @@ function nodeDetail(st: FlowStage): HTMLElement {
 function nodeDetailInner(st: FlowStage): HTMLElement {
   const nodes = graphNodes()
   const hint = skill().sections.find((x) => x.id === st.kind)?.hint ?? ''
-  const setStatus = (status: FlowStatus) => editStage(st.id, (x) => { x.status = status }, true)
+  const setStatus = (status: FlowStatus) => editStage(st.id, (x) => { x.status = status }, true, false)
   const title = (id: string) => nodes.find((x) => x.id === id)?.title ?? id
   const outs = nodes.filter((x) => x.inputs.includes(st.id))
   const canTake = nodes.filter((x) => x.id !== st.id && !st.inputs.includes(x.id) && !edgeRefusal(nodes, x.id, st.id))
@@ -1776,20 +1797,44 @@ function versionFlowTab(v: VersionRecord, ctx: VCtx): Child[] {
   if (!hub.versionFlows[v.id] && !graph.some(stageHasContent) && ctx.detail.dataflow.length) return [stepsFlowTab(ctx)]
   const diff = flowDiff(v.id)
   const open = versionOpen(v.id)
+  const pending = new Set(pendingOf(v.id))
   const notes: Child[] = []
-  if (diff) notes.push(h('p', { class: 'legend small muted' }, h('span', null, h('span', { class: 'sw vadd' }), t('e.legend.add')), h('span', null, h('span', { class: 'sw vchg' }), t('e.legend.chg')), diff.removed.length ? h('span', null, t('h.ver.flowRemoved', { parent: v.parent ?? '', nodes: diff.removed.map((n) => n.title).join(', ') })) : null))
+  if (pending.size) {
+    const before = v.parent ? versionFlow(v.parent) : []
+    const names = [...pending].map((p) => graph.find((n) => n.id === p)?.title ?? (before.find((n) => n.id === p)?.title ?? p) + t('h.ver.pendingGone'))
+    notes.push(h('p', { class: `note ${open ? 'pending' : ''}`, role: 'status' }, t(open ? 'h.ver.pendingDraft' : 'h.ver.pendingLocked', { nodes: names.join(', ') })))
+  }
+  if (diff || pending.size) notes.push(h('p', { class: 'legend small muted' }, diff ? [h('span', null, h('span', { class: 'sw vadd' }), t('e.legend.add')), h('span', null, h('span', { class: 'sw vchg' }), t('e.legend.chg'))] : null, pending.size ? h('span', null, h('span', { class: 'sw vpend' }), t('h.ver.pendingLegend')) : null, diff?.removed.length ? h('span', null, t('h.ver.flowRemoved', { parent: v.parent ?? '', nodes: diff.removed.map((n) => n.title).join(', ') })) : null))
   return [
     flowSectionWith({
       title: t('h.ver.flowTitle', { id: v.id }),
       help: open ? t('h.ver.flowHelpDraft') : t('h.ver.flowHelpLocked'),
       // the graph is a plan: the code changes when the agent applies it
       actions: open ? [taskButton('apply', 'small')] : [],
-      mark: diff?.mark,
+      mark: (n) => `${diff?.mark(n) ?? ''} ${pending.has(n) ? 'vpend' : ''}`,
       notes,
       full: false
     }),
     detailPanel()
   ]
+}
+
+/** Before a draft with pending graph edits starts: apply them first, or start anyway. */
+function pendingConfirm(id: string): HTMLElement {
+  const graph = versionFlow(id)
+  const names = pendingOf(id).map((p) => graph.find((n) => n.id === p)?.title ?? p)
+  return h(
+    'div',
+    { class: 'notice pendingask', role: 'alert' },
+    h('p', null, t('h.ver.pendingAsk', { nodes: names.join(', ') })),
+    h(
+      'div',
+      { class: 'row' },
+      taskButton('apply', 'small'),
+      button(t('h.ver.pendingStart'), () => { ui.pendingOk = id; void startTraining(id) }, 'btn small'),
+      button(t('h.reset.no'), () => { ui.pendingAsk = ''; render() }, 'btn small ghost')
+    )
+  )
 }
 
 /** Opens a run's image or video (under .rnote/media/) in an Orca tab, through the worker. */
@@ -1846,6 +1891,7 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
               ? h('span', { class: 'confirm', role: 'alert' }, h('span', null, t('h.ver.discardAsk', { id })), button(t('h.ver.discardYes'), () => void versionAction({ discard: id }), 'btn small danger', { disabled: ui.verBusy }), button(t('h.reset.no'), () => { ui.discardAsk = false; render() }, 'btn small ghost'))
               : button(t('h.ver.discard'), () => { ui.discardAsk = true; render() }, 'btn small ghost reset', { disabled: !editable() || ui.verBusy })
           ),
+          ui.pendingAsk === id && pendingOf(id).length ? pendingConfirm(id) : null,
           h('p', { class: 'muted small' }, t('h.ver.startNote')),
           runManualBox()
         ]
@@ -1997,6 +2043,14 @@ function queueJob(command: string, job: JobStart): void {
 }
 
 async function startTraining(version = ''): Promise<void> {
+  // graph edits the code doesn't have yet: training would run without them
+  if (version && versionOpen(version) && pendingOf(version).length && ui.pendingOk !== version) {
+    ui.pendingAsk = version
+    render()
+    return
+  }
+  ui.pendingAsk = ''
+  ui.pendingOk = ''
   const f = jobForm()
   f.version = version
   const command = f.command.trim()

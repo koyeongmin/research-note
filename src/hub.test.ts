@@ -147,6 +147,17 @@ test('per-version graphs, draft notes and records: tolerant read, records last, 
   assert.deepEqual(m.versionFlows.v002.map((s) => [s.id, s.summary]), [['data', 'CIFAR-10'], ['s2', ''], ['mix', '']])
   assert.equal(m.versionNotes.v002.title, 'SE 블록 + mixup')
   assert.equal(m.records, '{"versions":[1]}')
+
+  // pending graph edits: kept tidy, and merged field by field (an agent clearing them while the
+  // person types a title keeps both)
+  const p = normalizeHub(JSON.stringify({ versionNotes: { v002: { pending: ['loss', 'loss', 3, ''] } } }))
+  assert.deepEqual(p.versionNotes.v002, { pending: ['loss'] })
+  const b2 = normalizeHub(JSON.stringify({ versionNotes: { v002: { title: 'a', pending: ['loss'] } } }))
+  const me = structuredClone(b2)
+  me.versionNotes.v002.title = 'b'
+  const agent = structuredClone(b2)
+  agent.versionNotes.v002 = { title: 'a' }
+  assert.deepEqual(mergeHub(b2, agent, me).versionNotes.v002, { title: 'b' })
 })
 
 test('version requests take only a well-formed version id', () => {

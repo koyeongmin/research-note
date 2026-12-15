@@ -26,6 +26,14 @@ A version is one round of "idea → change → experiment". It opens as a **draf
 - **The person edits the draft too**: its data-flow graph, its hyperparameters and its title and idea, in the research note.
   Before changing code, and whenever they ask you to apply their edits, read them with `python .rnote/rnote.py draft --diff`
   (the graph's nodes added, changed and removed against the version it came from, the config, the code) and make the code match.
+- **The draft's graph must match its code.** Each version has its own data-flow graph (a copy of the one it came from), locked
+  with the code when training starts. When you change code from the Experiments tab, change **the draft's graph**, not the
+  Design tab's `design.flow`: see it with `python .rnote/rnote.py flow` and rewrite the nodes that changed as the code now does it
+  (`rnote.py flow --node '{"id": "loss", "summary": "CrossEntropy (loss.name=ce)", "points": ["..."]}'`; fields left out are
+  kept, a new id adds a node, `--remove <id>` deletes one).
+  - Nodes the person changed in the graph are **pending** (`flow` and `draft --diff` list them). They may be rough notes such
+    as "use mse". Once the code has them, rewrite the node with `flow --node` as implemented, which clears the mark, or use
+    `flow --applied <id>` when it is right as written. Starting training with pending nodes makes the research note ask the person.
 - **Keep the draft's overview current.** As soon as the conversation settles what this draft tries, and again whenever you change
   something, write it into the draft with `update` (example below): `--title` (a short title; replace a placeholder such as
   "Started from v006"), `--idea` (the hypothesis or motivation, as agreed in the conversation), `--summary` (what changes) and one

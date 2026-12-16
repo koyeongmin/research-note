@@ -1262,10 +1262,20 @@ def edit_ref(root: str, fields: Dict[str, str], kind: str = "research", where: s
 def refs_text(root: str, kind: Optional[str] = None) -> str:
     hub = _read_hub(root) or {}
     refs = [r for r in ((hub.get("design") or {}).get("references") or []) if isinstance(r, dict)]
+    # where the paper outline plans to cite each reference (section titles)
+    planned: Dict[str, List[str]] = {}
+    for sec in _paper(hub).get("sections") or []:
+        if isinstance(sec, dict):
+            for rid in sec.get("refs") or []:
+                planned.setdefault(rid, []).append(str(sec.get("title") or sec.get("id")))
     lines = []
     for r in refs:
         uses = [u for u in (r.get("uses") or []) if isinstance(u, dict)]
-        if kind and not any(u.get("kind", "research") == kind for u in uses) and not (kind == "research" and not uses and not r.get("key")):
+        plan = planned.get(r.get("id"), [])
+        used = any(u.get("kind", "research") == kind for u in uses)
+        if kind == "research" and not used and not (not uses and not r.get("key") and not plan):
+            continue
+        if kind == "paper" and not used and not plan:
             continue
         head = f"{r.get('id')}  {r.get('title') or r.get('url')}"
         meta = ", ".join(x for x in (r.get("authors", ""), r.get("venue", ""), r.get("year", "")) if x)
@@ -1277,6 +1287,9 @@ def refs_text(root: str, kind: Optional[str] = None) -> str:
                 continue
             tag = _say("논문", "paper") if u.get("kind") == "paper" else _say("연구", "research")
             lines.append(f"    - [{tag}] {u.get('where', '')}: {u.get('what', '') or _say('(용도 비어 있음)', '(purpose empty)')}")
+        if plan and kind != "research":
+            lines.append(_say("    - [초안 구성] 넣을 섹션: ", "    - [outline] to cite in: ") + ", ".join(plan)
+                         + ("" if any(u.get("kind") == "paper" for u in uses) else _say(" (아직 논문에 인용 전)", " (not cited in the paper yet)")))
     return "\n".join(lines) or _say("기록된 참고문헌이 없어요.", "No references recorded yet.")
 
 

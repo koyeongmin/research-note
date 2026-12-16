@@ -48,7 +48,7 @@ import {
   type Reference,
   type RefUse
 } from '../src/hub'
-import { findMainTex, isMainTex, libraryRefs, refMatches, safeMember, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
+import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
 import { paperGuideEn, paperGuideKo } from '../src/generated/assets'
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
@@ -3361,7 +3361,8 @@ function refLink(r: Reference): string {
   return ''
 }
 
-function refCard(r: Reference, tab: LibTab): HTMLElement {
+/** `plan`: the outline sections planning to cite it (Paper sub-tab). */
+function refCard(r: Reference, tab: LibTab, plan: string[] = []): HTMLElement {
   const edit = (fn: (x: Reference) => void, rerender = false) =>
     update((d) => {
       const x = d.design.references.find((y) => y.id === r.id)
@@ -3382,10 +3383,17 @@ function refCard(r: Reference, tab: LibTab): HTMLElement {
       delete u.by
     }, rerender)
   // × takes the reference off this tab: its uses here go, and with no use left anywhere, the reference
+  // one only planned in the outline leaves the outline instead (and goes when nothing else holds it)
+  const onlyPlanned = tab === 'paper' && plan.length > 0 && mine.length === 0
   const remove = () =>
     update((d) => {
       const x = d.design.references.find((y) => y.id === r.id)
       if (!x) return
+      if (onlyPlanned) {
+        for (const s of d.paper.sections) s.refs = s.refs.filter((id) => id !== r.id)
+        if (!x.uses.length && !x.note.trim()) d.design.references = d.design.references.filter((y) => y.id !== r.id)
+        return
+      }
       const rest = x.uses.filter((u) => u.kind !== tab)
       if (rest.length) x.uses = rest
       else d.design.references = d.design.references.filter((y) => y.id !== r.id)
@@ -3401,7 +3409,7 @@ function refCard(r: Reference, tab: LibTab): HTMLElement {
       r.key ? h('code', { class: 'rkey', title: t('h.lib.keyTip') }, r.key) : null,
       r.verified ? h('span', { class: 'badge ok', title: t('h.lib.verifiedTip') }, t('h.lib.verified')) : h('span', { class: 'badge', title: t('h.lib.unverifiedTip') }, t('h.lib.unverified')),
       r.author !== 'me' ? h('span', { class: 'badge ai' }, authorName(r.author)) : null,
-      button('×', remove, 'icon', { title: t(tab === 'paper' ? 'h.lib.removePaper' : 'h.lib.removeResearch'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
+      button('×', remove, 'icon', { title: t(onlyPlanned ? 'h.lib.removePlanned' : tab === 'paper' ? 'h.lib.removePaper' : 'h.lib.removeResearch'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
     ),
     h(
       'div',
@@ -3416,7 +3424,18 @@ function refCard(r: Reference, tab: LibTab): HTMLElement {
       input(`l:${r.id}:url`, r.url, t('h.ref.url'), (v) => edit((x) => { x.url = v }), { class: 'rurl' }),
       link ? button(t('h.ref.open'), () => { orca.shell?.openExternal(link).catch(() => {}) }, 'btn small') : null
     ),
-    h(
+    plan.length
+      ? h(
+          'div',
+          { class: 'rrow rplan' },
+          h('span', { class: 'muted small' }, t('h.lib.planned')),
+          plan.map((title) => button(title, () => { ui.stage = 'paper'; ui.paperTab = 'outline'; render() }, 'chip', { title: t('h.lib.plannedTip') })),
+          onlyPlanned ? h('span', { class: 'muted small' }, t('h.lib.plannedWait')) : null
+        )
+      : null,
+    onlyPlanned
+      ? null
+      : h(
       'div',
       { class: 'ruses' },
       h('div', { class: 'muted small' }, t(tab === 'paper' ? 'h.lib.usesPaper' : 'h.lib.usesResearch')),
@@ -3441,15 +3460,21 @@ function refCard(r: Reference, tab: LibTab): HTMLElement {
 function libraryStage(): HTMLElement {
   const tab = ui.libTab
   const refs = hub.design.references
-  const lists: Record<LibTab, Reference[]> = { research: libraryRefs(refs, 'research'), paper: libraryRefs(refs, 'paper') }
+  const plan = plannedSections(hub.paper.sections)
+  const lists: Record<LibTab, Reference[]> = { research: libraryRefs(refs, 'research', plan), paper: libraryRefs(refs, 'paper') }
+  // planned in the paper outline, not cited in the paper yet: their own group on the Paper sub-tab
+  const pending = plannedOnly(refs, plan)
+  const count: Record<LibTab, number> = { research: lists.research.length, paper: lists.paper.length + pending.length }
   const shown = lists[tab].filter((r) => refMatches(r, ui.libQuery))
+  const shownPending = tab === 'paper' ? pending.filter((r) => refMatches(r, ui.libQuery)) : []
   const tabs = h(
     'nav',
     { class: 'vtabs', role: 'tablist' },
     (['research', 'paper'] as LibTab[]).map((k) =>
-      button(t(k === 'research' ? 'h.lib.tabResearch' : 'h.lib.tabPaper', { n: lists[k].length }), () => { ui.libTab = k; render() }, tab === k ? 'on' : '', { role: 'tab', 'aria-selected': tab === k ? 'true' : 'false' })
+      button(t(k === 'research' ? 'h.lib.tabResearch' : 'h.lib.tabPaper', { n: count[k] }), () => { ui.libTab = k; render() }, tab === k ? 'on' : '', { role: 'tab', 'aria-selected': tab === k ? 'true' : 'false' })
     )
   )
+  const card = (r: Reference) => refCard(r, tab, tab === 'paper' ? plan.get(r.id) ?? [] : [])
   const actions = tab === 'research' ? [taskButton('references', 'small'), taskButton('ref-check', 'small')] : [taskButton('paper-refs', 'small')]
   const add = () =>
     update((d) => {
@@ -3467,10 +3492,18 @@ function libraryStage(): HTMLElement {
       ),
       tabs,
       h('p', { class: 'muted small' }, t(tab === 'research' ? 'h.lib.helpResearch' : 'h.lib.helpPaper')),
-      lists[tab].length > 3 ? input('lib:query', ui.libQuery, t('h.lib.search'), (v) => { ui.libQuery = v; render() }, { class: 'lsearch', disabled: false }) : null,
+      count[tab] > 3 ? input('lib:query', ui.libQuery, t('h.lib.search'), (v) => { ui.libQuery = v; render() }, { class: 'lsearch', disabled: false }) : null,
+      tab === 'paper' && pending.length ? h('h3', { class: 'lgroup' }, t('h.lib.citedGroup', { n: lists.paper.length })) : null,
       shown.length
-        ? h('div', { class: 'refs' }, shown.map((r) => refCard(r, tab)))
-        : h('p', { class: 'muted empty' }, t(lists[tab].length ? 'h.lib.noMatch' : tab === 'research' ? 'h.lib.emptyResearch' : 'h.lib.emptyPaper')),
+        ? h('div', { class: 'refs' }, shown.map(card))
+        : h('p', { class: 'muted empty' }, t(lists[tab].length ? 'h.lib.noMatch' : tab === 'research' ? 'h.lib.emptyResearch' : pending.length ? 'h.lib.emptyCited' : 'h.lib.emptyPaper')),
+      tab === 'paper' && pending.length
+        ? [
+            h('h3', { class: 'lgroup' }, t('h.lib.plannedGroup', { n: pending.length })),
+            h('p', { class: 'muted small' }, t('h.lib.plannedHelp')),
+            shownPending.length ? h('div', { class: 'refs' }, shownPending.map(card)) : h('p', { class: 'muted empty' }, t('h.lib.noMatch'))
+          ]
+        : null,
       tab === 'research' ? button(`+ ${t('h.ref.add')}`, add, 'btn ghost', { disabled: !editable() }) : null
     )
   )

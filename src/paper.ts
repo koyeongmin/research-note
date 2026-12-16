@@ -1,7 +1,7 @@
 // The paper tab's pure parts: what an uploaded LaTeX template holds (its files as rnote.py will
 // unpack them, and the main .tex), and which references each sub-tab of the References tab lists.
 
-import type { Reference, RefUse } from './hub'
+import type { PaperSection, Reference, RefUse } from './hub'
 
 /** A zip entry's path inside the paper folder, or null (absolute, climbing out, macOS litter). Same rule as rnote.py. */
 export function safeMember(name: string): string | null {
@@ -50,13 +50,25 @@ export type LibTab = 'research' | 'paper'
 /** A reference's uses on one sub-tab of the References tab. */
 export const usesOf = (r: Reference, tab: LibTab): RefUse[] => r.uses.filter((u) => u.kind === tab)
 
+/** Where the paper outline plans to cite each reference: reference id → the sections' titles. */
+export function plannedSections(sections: PaperSection[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const s of sections) for (const id of s.refs) out.set(id, [...(out.get(id) ?? []), s.title])
+  return out
+}
+
 /**
  * The references a sub-tab lists: those used there. A reference with no use at all (added in the
  * design tab, or before uses existed) belongs to the research it was found for, unless it was
- * cited (it has a BibTeX key).
+ * cited (it has a BibTeX key) or the paper outline plans to cite it (`planned`).
  */
-export function libraryRefs(refs: Reference[], tab: LibTab): Reference[] {
-  return refs.filter((r) => usesOf(r, tab).length > 0 || (tab === 'research' && r.uses.length === 0 && !r.key))
+export function libraryRefs(refs: Reference[], tab: LibTab, planned: ReadonlyMap<string, unknown> = new Map()): Reference[] {
+  return refs.filter((r) => usesOf(r, tab).length > 0 || (tab === 'research' && r.uses.length === 0 && !r.key && !planned.has(r.id)))
+}
+
+/** References the paper outline plans to cite that the paper doesn't cite yet (shown apart on the Paper sub-tab). */
+export function plannedOnly(refs: Reference[], planned: ReadonlyMap<string, unknown>): Reference[] {
+  return refs.filter((r) => planned.has(r.id) && usesOf(r, 'paper').length === 0)
 }
 
 /** Whether a reference matches a search (title, authors, venue, year, key, note and its uses). */

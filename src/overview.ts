@@ -5,7 +5,7 @@
 import { analysisRows, higherIsBetter, metricBases } from './analysis'
 import type { Hub } from './hub'
 import type { VersionStatus, VersionSummary } from './model'
-import { libraryRefs } from './paper'
+import { libraryRefs, plannedOnly, plannedSections } from './paper'
 
 export type HubOverview = {
   title: string
@@ -69,6 +69,7 @@ export function hubOverview(hub: Hub, versions: VersionSummary[]): HubOverview {
   }
 
   const p = hub.paper
+  const planned = plannedSections(p.sections)
   return {
     title: hub.title.trim(),
     question: oneLine(d.question) || oneLine(d.goal),
@@ -85,7 +86,8 @@ export function hubOverview(hub: Hub, versions: VersionSummary[]): HubOverview {
       polished: p.sections.filter((s) => s.status === 'polished').length,
       plan: !!p.plan.trim()
     },
-    refs: { research: libraryRefs(d.references, 'research').length, paper: libraryRefs(d.references, 'paper').length },
+    // the paper's: cited, and planned in the outline but not cited yet
+    refs: { research: libraryRefs(d.references, 'research', planned).length, paper: libraryRefs(d.references, 'paper').length + plannedOnly(d.references, planned).length },
     lastActivity: newest([
       hub.createdAt,
       ...d.chat.map((m) => m.createdAt),

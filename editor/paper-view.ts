@@ -46,6 +46,9 @@ export const paperCss = `
 .paper .psec.draft { --pc: var(--ai); }
 .paper .psec.polished { --pc: var(--ok); }
 .lib .vtabs { overflow: visible; margin-top: 2px; }
+.lib .lgroup { font-size: 13px; margin: 14px 0 4px; }
+.lib .rplan { gap: 4px; align-items: center; }
+.lib .rplan .chip { font-size: 12px; padding: 1px 8px; }
 .lib .lsearch { width: 100%; box-sizing: border-box; margin: 4px 0 2px; }
 .lib .lref .rtitle { flex: 1 1 240px; }
 .lib .rkey { font-family: var(--mono); font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: var(--muted); }

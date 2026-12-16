@@ -394,6 +394,8 @@ The **References** tab records, for each reference, **where it was used and what
   and `.bib` files, creates the references (BibTeX key, authors, year, venue, DOI, arXiv) and one purpose per citing
   section; references no longer cited drop out. The AI fills in the purposes
   (`rnote.py ref use <key> --paper --where "Introduction" --what "..."`).
+  References the ① Outline plans to cite in a section but the paper doesn't cite yet are listed apart under **Planned
+  in the outline**, with their sections; once the written paper cites them they move up.
 - The same reference (BibTeX key, DOI, arXiv, URL, title) is kept once; used in both, it shows in both sub-tabs.
   References the AI checked exist are marked **Verified**. Title, authors, year, venue, link, purposes and notes can be
   edited.

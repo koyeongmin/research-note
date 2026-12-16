@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { emptyHub, encodeHub, mergeHub, normalizeHub, type Reference } from './hub'
 import { rnotePy } from './generated/assets'
-import { findMainTex, isMainTex, libraryRefs, refMatches, safeMember, shortAuthors, templateFiles } from './paper'
+import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles } from './paper'
 
 function rnote(root: string, args: string[], env: Record<string, string> = {}): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
@@ -58,6 +58,15 @@ test('the References tab: research and paper sub-tabs, search, short author list
   assert.deepEqual(libraryRefs(refs, 'paper').map((r) => r.id), ['c', 'd'])
   assert.ok(refMatches(refs[1], 'RESIDUAL v004'))
   assert.ok(!refMatches(refs[1], 'attention'))
+  // the outline plans to cite c (cited already), a (no use yet) and f (added from the outline)
+  const all = [...refs, ref({ id: 'f', title: 'Planned, never cited', key: 'f2020' })]
+  const plan = plannedSections([
+    { id: 'intro', title: 'Introduction', status: 'todo', note: '', points: [], refs: ['c', 'f'] },
+    { id: 'related', title: 'Related Work', status: 'todo', note: '', points: [], refs: ['f', 'a'] }
+  ])
+  assert.deepEqual(plan.get('f'), ['Introduction', 'Related Work'])
+  assert.deepEqual(libraryRefs(all, 'research', plan).map((r) => r.id), ['b', 'd'], 'a reference with no use the outline plans to cite is the paper\'s')
+  assert.deepEqual(plannedOnly(all, plan).map((r) => r.id), ['a', 'f'], 'c is cited already: it is listed with the cited ones')
   assert.equal(shortAuthors('Kaiming He and Xiangyu Zhang and Jian Sun'), 'He et al.')
   assert.equal(shortAuthors('He, Kaiming and Sun, Jian'), 'He, Sun')
 })
@@ -240,6 +249,11 @@ test('rnote.py paper --section fills the outline: bullets kept and added, refere
   r = await rnote(root, ['paper'], agent)
   assert.match(r.out, /Writing skill: built-in/)
   assert.match(r.out, /1\. Method[\s\S]*2\. Abstract  \(id abstract[\s\S]*- CNNs advanced quickly[\s\S]*\[cite\] r-he \(he2016\): Deep Residual Learning/)
+  // the paper's references as the agent lists them: the planned ones, not cited yet
+  r = await rnote(root, ['ref', '--paper'], agent)
+  assert.match(r.out, /r-mix  mixup[\s\S]*\[outline\] to cite in: Abstract \(not cited in the paper yet\)/)
+  r = await rnote(root, ['ref', '--research'], agent)
+  assert.ok(!/mixup/.test(r.out), r.out)
   // a section planned to cite a reference keeps it when no LaTeX cites it yet
   await fs.mkdir(join(root, 'paper'), { recursive: true })
   await fs.writeFile(join(root, 'paper/main.tex'), '\\documentclass{article}\n\\begin{document}\n\\section{Intro} x\n\\end{document}\n')

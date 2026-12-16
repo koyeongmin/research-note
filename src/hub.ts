@@ -7,7 +7,7 @@
 
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
-import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
+import { encodeSkill, normSkills, SKILL_STAGES, stageSkill, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
 import { VERDICTS, type Verdict } from './analysis'
 import { cleanHpPath, HP_MAX_ENTRIES, HP_VALUE_MAX, normHpFile, type HpFile } from './hparams'
@@ -1140,5 +1140,5 @@ export const KEEP_REQUESTS = 20
 
 /** The skill the design stage follows: the person's own, else the built-in data-flow skill. */
 export function designSkill(hub: Hub, lang: Lang): Skill {
-  return hub.skills.design ?? (builtinSkill('design', lang) as Skill)
+  return stageSkill(hub.skills, 'design', lang)
 }

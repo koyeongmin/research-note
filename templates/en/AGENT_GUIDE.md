@@ -207,16 +207,30 @@ python .rnote/rnote.py ref                 # the list (--research / --paper for 
 - The same reference (found by id, BibTeX key, DOI, arXiv, URL or title) is not duplicated; it gains a use.
 - `--where` says where (research design, ideas, v003, reading the results ...), `--what` what it was consulted for, in one sentence.
 
+## Every tab has a skill
+
+Each tab of the research note (Design, Experiments, Analysis, Paper, References) has a skill the AI follows there: the
+built-in one, or one the researcher edited or uploaded in the tab. When you handle a message or an AI button's request from a
+tab, read that tab's skill and follow it. Each message in the conversation comes with its tab's skill name and edit time;
+read it again when they differ from the ones you read.
+
+```bash
+python .rnote/rnote.py skill                 # which skill each tab follows (built-in, edited or uploaded by the researcher)
+python .rnote/rnote.py skill analysis        # one tab's skill (design, experiment, analysis, paper, library)
+python .rnote/rnote.py skill paper --file <path>   # a file that came with a skill
+```
+
 ## The paper tab
 
 It has two sub-tabs. **① Outline** holds the section order and, for each section, what it must say (bullet points, one per
 line) and what it should cite. The researcher writes there, and the AI puts there what the conversation settled. **② Write**
 writes the paper in LaTeX in the paper folder (`paper/` by default) from that outline, following the LaTeX template the
-researcher uploaded. Follow the writing skill the researcher uploaded if there is one (`paper --skill`), else `.rnote/PAPER_GUIDE.md`.
+researcher uploaded. Write the way this tab's skill says (`skill paper`): `.rnote/PAPER_GUIDE.md` by default, or the one the
+researcher edited or uploaded.
 
 ```bash
 python .rnote/rnote.py paper                 # template, venue rules, writing skill, outline (sections, points, references), section status
-python .rnote/rnote.py paper --skill         # the writing skill the researcher uploaded (--skill-file <path> for its files)
+python .rnote/rnote.py skill paper           # this tab's writing skill (--file <path> for its files)
 python .rnote/rnote.py paper --setup         # unpack the uploaded template into the paper folder (existing files kept; --force overwrites)
 python .rnote/rnote.py paper --plan -        # main claim and contributions (stdin)
 python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["CNNs have advanced quickly", "..."], "refs": ["he2016deep"]}'

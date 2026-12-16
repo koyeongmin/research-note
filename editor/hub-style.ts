@@ -301,6 +301,10 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 .skillline { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .start .skillline { margin-top: -4px; }
 .skillpanel { border-color: color-mix(in srgb, var(--ai) 35%, var(--border)); }
+.tabskill { margin-bottom: 8px; }
+.skillhead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 12px 0 6px; }
+.skilledit { width: 100%; box-sizing: border-box; height: 360px; field-sizing: fixed; overflow: auto; resize: vertical; font-family: var(--mono); font-size: 12px; font-variant-ligatures: none; line-height: 1.55; white-space: pre-wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); tab-size: 2; }
+.skilledit:focus { outline: 2px solid color-mix(in srgb, var(--primary) 40%, transparent); outline-offset: -1px; }
 .skillsteps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 10px 0; }
 .chip.static { cursor: default; color: var(--fg); background: var(--bg); }
 .chip.task.changed, .chip.task.added { border-color: var(--ai); }

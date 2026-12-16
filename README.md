@@ -103,16 +103,35 @@ metrics). Each tab offers a few common questions above the message box.
   in the conversation the agent asks whether to carry them on, works them into the flow only if you say so, and then
   empties them. **Delete earlier fields** there removes them yourself (with Undo).
 
-### Changing the skill
+### Skills: one per tab
 
-Press **Change skill** and drop a skill file (`.md`, or a `.zip` holding `SKILL.md`): how the AI talks and which steps
-the summary shows follow that skill. Research skills other people made (`SKILL.md`) work as they are. The skill is
-kept in the research note file, so other computers and the server use the same one. **Back to the built-in skill**
-undoes it.
+Every tab has a skill, the way the AI works there. The bar at the top of each tab shows which one is in use and whether
+it is **built-in**, **edited** or **uploaded**; **View · edit** opens it.
 
-A skill is Markdown with an optional front matter block. List `sections` and the summary uses those steps; without
-them the AI picks steps that fit the skill. See [`skills/data-flow/`](skills/data-flow/), also offered as a zip by
-**Download the built-in skill (zip)** in the skill panel.
+| Tab | Built-in skill |
+|---|---|
+| Design | **Data-flow design** ([`skills/data-flow/`](skills/data-flow/)): how the AI talks, the summary steps, the graph |
+| Experiments | **Running experiments** ([`templates/en/skills/experiment.md`](templates/en/skills/experiment.md)): one change per version, a hypothesis, a trial run first, prepare only |
+| Analysis | **Analysing results** ([`templates/en/skills/analysis.md`](templates/en/skills/analysis.md)): fair comparisons, seed variance, observation apart from interpretation |
+| Paper | **Paper writing guide** ([`templates/en/PAPER_GUIDE.md`](templates/en/PAPER_GUIDE.md)) |
+| References | **Managing references** ([`templates/en/skills/library.md`](templates/en/skills/library.md)): verify with `cite`, the published version, a purpose for each |
+
+- **See and edit**: the panel shows the whole skill as text. Change a line and **Save**: it becomes this research
+  note's own skill (marked *edited*, with the time), and the built-in one stays as it is. **Discard changes** drops an
+  unsaved edit; saving text equal to the built-in skill goes back to it.
+- **Replace**: drop a skill file (`.md`, or a `.zip` holding `SKILL.md`) on **Use another skill**. Skills other people
+  made work as they are. **Back to the built-in skill** undoes it.
+- **Download this skill (zip)**: the skill as `SKILL.md`, its files and this tab's AI-button requests (`tasks/`), to
+  change and upload again.
+- Skills are kept in the research note file, so other computers and the server use the same ones. The built-in ones are
+  written to `.rnote/skills/<tab>.md` (the paper's is `.rnote/PAPER_GUIDE.md`). The agent reads a tab's skill with
+  `python .rnote/rnote.py skill <design|experiment|analysis|paper|library>` (with no tab, it lists them), and each
+  message from a tab names the tab's skill and edit time, so the agent reads it again after you change it.
+- The Design skill goes into the conversation's first message; changing it starts a new conversation. The other tabs'
+  skills apply from the next message without restarting.
+
+A skill is Markdown with an optional front matter block. In the Design skill, list `sections` and the summary uses
+those steps; without them the AI picks steps that fit the skill.
 
 ```markdown
 ---
@@ -130,7 +149,8 @@ Instructions for the AI (how to talk, how to summarise)…
 #### AI buttons
 
 What each AI button asks for is part of the skill too. A skill zip may carry a `tasks/` folder with one Markdown file
-per button; the skill panel lists the buttons and marks what the skill changed, added or hid.
+per button; the skill panel lists the buttons and marks what the skill changed, added or hid. The Design skill may
+change any button. Another tab's skill changes only that tab's buttons, and a button it adds sits in that tab.
 
 | File | Button | How it runs |
 |---|---|---|
@@ -172,9 +192,6 @@ The request itself. {agent} becomes the agent's name.
   format a result must use (title candidates, idea cards, references), the check that the note belongs to this
   project, and the idea rules. A skill adds to these and cannot turn them off.
 - The defaults are in [`skills/data-flow/tasks/`](skills/data-flow/tasks/): copy that folder to start your own.
-
-The skill itself (SKILL.md) is for the design stage only for now; the other tabs' AI buttons change through the `tasks/`
-files above.
 
 ### More
 
@@ -358,10 +375,10 @@ right and it puts it here.
 
 **② Write** writes the paper from the outline.
 
-- **Writing skill**: the built-in one is the Research Note paper guide (`.rnote/PAPER_GUIDE.md`). Upload another
-  paper-writing skill (a SKILL.md, or the skill folder as a .zip) and the AI follows it (it reads it with
-  `rnote.py paper --skill`), still taking numbers only from the records, citing only verified literature and keeping the
-  template. You can download the built-in skill, change it and upload it.
+- **Writing skill**: the Paper tab's skill (the bar at the top). The built-in one is the Research Note paper guide
+  (`.rnote/PAPER_GUIDE.md`); edit it in place or upload another paper-writing skill (a SKILL.md, or the skill folder as
+  a .zip), and the AI follows it (`rnote.py skill paper`), still taking numbers only from the records, citing only
+  verified literature and keeping the template.
 - **LaTeX template**: drop the template `.zip` (or a single `.tex`, up to 4 MB). The main file (the one with
   `\documentclass`) is found and shown with the file list. The template is held in the note and unpacked into the paper
   folder by `rnote.py paper --setup` on the machine with the project when the AI starts (server projects work too).
@@ -391,7 +408,7 @@ numbers only from the records, only verified citations in their published form, 
 
 Command line: `rnote.py paper` (status and outline), `--setup [--force]`, `--plan "..."` (`-` reads stdin),
 `--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id or key>"]}'` (`points` replaces the whole list),
-`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill`, `--skill-file <path>`, `--check` (what
+`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill` (the same as `skill paper`), `--check` (what
 the paper still lacks), `--compile` (build the PDF and record it for View PDF); `rnote.py cite "<title, words, DOI or arXiv id>"`
 (`--add` into the `.bib` and the References tab, `--key`), `cite --check` / `--fix` (arXiv entries that have a published
 version, replaced keeping their keys).

@@ -1,7 +1,9 @@
-// Skills: what the AI follows when it talks with the researcher in a stage, and which sections
-// the stage's summary (the dashboard) shows. The design stage ships one built-in skill (data-flow
-// design); a person can drop in their own (a Markdown file, or a zip with SKILL.md and its files),
-// which is kept in the hub file so every computer and the server helper see the same one.
+// Skills: what the AI follows when it works with the researcher in a tab. Every tab ships a
+// built-in skill (design: data-flow design; experiment; analysis; paper: the paper guide;
+// references). A person can read and edit the one in use, or drop in their own (a Markdown file,
+// or a zip with SKILL.md and its files); either is kept in the hub file so every computer and the
+// server helper see the same one. The built-in ones are also written into .rnote/skills/ (the
+// paper's is .rnote/PAPER_GUIDE.md) for `rnote.py skill <tab>`.
 //
 // Format: Markdown with an optional front matter block.
 //   ---
@@ -20,6 +22,7 @@
 // A bundle may also carry tasks/*.md: the requests of the AI buttons (see skill-tasks.ts).
 
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
+import { paperGuideEn, paperGuideKo, skillAnalysisEn, skillAnalysisKo, skillExperimentEn, skillExperimentKo, skillLibraryEn, skillLibraryKo } from './generated/assets'
 import type { Lang } from './i18n'
 
 export const SKILL_STAGES = ['design', 'experiment', 'analysis', 'paper', 'library'] as const
@@ -41,6 +44,8 @@ export type Skill = {
   /** Other text files that came with it (a zip), for the AI to read. */
   files: SkillFile[]
   addedAt: string
+  /** When the person last edited its text in the note (a built-in one edited becomes their own). */
+  edited?: string
 }
 
 /** Limits for a skill kept in the hub file. */
@@ -190,9 +195,58 @@ export function skillFromFiles(files: SkillFile[], addedAt = ''): Skill {
   return parseSkill(main.text, rest, 'custom', addedAt)
 }
 
-export function builtinSkill(stage: SkillStage, lang: Lang): Skill | null {
-  if (stage !== 'design') return null
-  return parseSkill(lang === 'ko' ? DATA_FLOW_KO : DATA_FLOW_EN, [], 'builtin')
+/** The paper guide as a skill: its front matter added (the guide file itself has none). */
+function paperSkillText(lang: Lang): string {
+  const meta =
+    lang === 'ko'
+      ? '---\nname: paper-writing\ntitle: 논문 작성 안내 (연구노트)\ndescription: 기록에서 논문을 쓰는 방법 — 이야기 잡기, 숫자는 기록에서만, 출판본으로 인용, AI 티 없애기 (.rnote/PAPER_GUIDE.md)\nstage: paper\n---\n\n'
+      : '---\nname: paper-writing\ntitle: Paper writing guide (Research Note)\ndescription: How to write the paper from the records: the story, numbers only from the records, citations in their published form, no AI tells (.rnote/PAPER_GUIDE.md)\nstage: paper\n---\n\n'
+  return meta + (lang === 'ko' ? paperGuideKo : paperGuideEn)
+}
+
+/** A tab's built-in skill as its Markdown (SKILL.md). */
+export function builtinSkillText(stage: SkillStage, lang: Lang): string {
+  const ko = lang === 'ko'
+  switch (stage) {
+    case 'design':
+      return ko ? DATA_FLOW_KO : DATA_FLOW_EN
+    case 'experiment':
+      return ko ? skillExperimentKo : skillExperimentEn
+    case 'analysis':
+      return ko ? skillAnalysisKo : skillAnalysisEn
+    case 'paper':
+      return paperSkillText(lang)
+    case 'library':
+      return ko ? skillLibraryKo : skillLibraryEn
+  }
+}
+
+export function builtinSkill(stage: SkillStage, lang: Lang): Skill {
+  return parseSkill(builtinSkillText(stage, lang), [], 'builtin')
+}
+
+/** The skill a tab follows: the person's own (uploaded or edited), else the built-in one. */
+export function stageSkill(skills: Partial<Record<SkillStage, Skill>>, stage: SkillStage, lang: Lang): Skill {
+  return skills[stage] ?? builtinSkill(stage, lang)
+}
+
+const fmValue = (v: string) => (/^\s|\s$|^["']|[\n#]|:\s/.test(v) ? JSON.stringify(v) : v)
+
+/** A skill back as its Markdown (SKILL.md): front matter (name, title, description, stage, sections), then the instructions. */
+export function skillMarkdown(s: Skill, stage?: SkillStage): string {
+  const lines = ['---', `name: ${s.name}`, `title: ${fmValue(s.title)}`]
+  if (s.description) lines.push(`description: ${fmValue(s.description)}`)
+  if (stage) lines.push(`stage: ${stage}`)
+  if (s.sections.length) {
+    lines.push('sections:')
+    for (const x of s.sections) {
+      lines.push(`  - id: ${x.id}`, `    title: ${fmValue(x.title)}`)
+      if (x.hint) lines.push(`    hint: ${fmValue(x.hint)}`)
+      if (x.standalone) lines.push('    standalone: true')
+    }
+  }
+  lines.push('---', '', s.body)
+  return `${lines.join('\n')}\n`
 }
 
 /** A stored custom skill, or null when the value isn't one. */
@@ -211,7 +265,8 @@ export function normSkill(v: unknown): Skill | null {
     body,
     sections: normSections(Array.isArray(o.sections) ? o.sections : []),
     files: limitFiles(files),
-    addedAt: str(o.addedAt)
+    addedAt: str(o.addedAt),
+    ...(str(o.edited) ? { edited: str(o.edited) } : {})
   }
 }
 
@@ -219,6 +274,7 @@ export function normSkill(v: unknown): Skill | null {
 export function encodeSkill(s: Skill): Record<string, unknown> {
   const out: Record<string, unknown> = { name: s.name, title: s.title, description: s.description, sections: s.sections, body: s.body, addedAt: s.addedAt }
   if (s.files.length) out.files = s.files
+  if (s.edited) out.edited = s.edited
   return out
 }
 

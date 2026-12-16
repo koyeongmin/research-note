@@ -58,12 +58,15 @@ TEXT = {
         'apply': '이 결정을 설계에 반영해 주세요. 채택은 확정된 결정이니 관련 단계(stage)의 design.flow에 넣어요(stage가 비어 있으면 알맞은 단계 id를 stage에 적어요). 채택이 풀린 아이디어(보류·폐기·취소)는 그 아이디어로 넣었던 내용을 design.flow에서 빼요. 처리한 카드마다 applied를 지금의 status 값으로 바꾸고 status는 바꾸지 마세요. detail(무엇·왜)이나 how(구현 방법)가 비어 있으면 대화를 바탕으로 채워요. 무엇을 바꿨는지 design.chat에 짧게 한 번만 알려 주세요.',
         'next': '다 했으면 다시 기다려 주세요:',
         'updated': '[연구노트 대화] 이 대기 스크립트가 새 버전으로 바뀌었어요. 같은 명령을 다시 실행해 계속 기다려 주세요:',
-        'tab': {'experiment': '실험 탭', 'analysis': '결과 분석 탭', 'paper': '논문 작성 탭'},
+        'tab': {'experiment': '실험 탭', 'analysis': '결과 분석 탭', 'paper': '논문 작성 탭', 'library': '참고문헌 탭'},
         'tabhint': {
-            'experiment': '(연구자가 실험 탭을 보며 보낸 메시지예요. 버전과 학습 기록은 python .rnote/rnote.py list, show, jobs, job <id>, runs로 확인하고, 학습은 python .rnote/rnote.py run --version <버전> --title "..." -- <학습 명령>으로 시작해요. 학습이 끝날 때까지 기다리지 말아요.)',
-            'analysis': '(연구자가 결과 분석 탭을 보며 보낸 메시지예요. python .rnote/rnote.py list, show, jobs, runs로 지표를 모아 비교·해석하고 다음 실험을 제안해요. 설계를 바꾸기로 하면 design.flow와 아이디어에 반영해요.)',
+            'experiment': '(연구자가 실험 탭을 보며 보낸 메시지예요. 버전과 학습 기록은 python .rnote/rnote.py list, show, jobs, job <id>, runs로 확인해요. 변경은 열린 초안(python .rnote/rnote.py draft --show)에 넣고, 학습은 시작하지 말고 python .rnote/rnote.py prepare 로 준비만 해요. 학습이 끝날 때까지 기다리지 말아요.)',
+            'analysis': '(연구자가 결과 분석 탭을 보며 보낸 메시지예요. python .rnote/rnote.py analysis, show, runs로 지표를 모아 비교·해석하고, 판정과 해석은 python .rnote/rnote.py analysis --version <id> --verdict ... --note "..."로 적어요. 설계를 바꾸기로 하면 design.flow와 아이디어에 반영해요.)',
             'paper': '(연구자가 논문 작성 탭을 보며 보낸 메시지예요. 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.)',
+            'library': '(연구자가 참고문헌 탭을 보며 보낸 메시지예요. 문헌은 python .rnote/rnote.py ref (--research / --paper)로 보고, python .rnote/rnote.py cite 로 확인한 뒤 ref add / ref use 로 용도와 함께 남겨요.)',
         },
+        'skill': '이 탭의 스킬: "{title}" ({kind}{at}). 이 대화에서 아직 읽지 않았거나 이름·시각이 전에 읽은 것과 다르면 먼저 python .rnote/rnote.py skill {stage} 로 읽고, 이 메시지는 그 스킬을 따라 처리해요.',
+        'kind': {'builtin': '기본', 'edited': '연구자가 고침', 'uploaded': '연구자가 올림'},
     },
     'en': {
         'new': "[Research Note chat] The person's new message",
@@ -80,14 +83,36 @@ TEXT = {
         'apply': 'Carry these decisions into the design. Adopted is a settled decision: put it into design.flow at its step (stage; when empty, set stage to the fitting step id). An idea no longer adopted (on hold, dropped, undone): take what it put into design.flow out again. For each card you handled, set applied to its current status and leave status alone. Fill in detail (what and why) or how (how to build it) when empty, from the conversation. Say briefly, once, in design.chat what you changed.',
         'next': 'When done, wait again:',
         'updated': '[Research Note chat] This wait script was updated. Run the same command again to keep waiting:',
-        'tab': {'experiment': 'Experiments tab', 'analysis': 'Analysis tab', 'paper': 'Paper tab'},
+        'tab': {'experiment': 'Experiments tab', 'analysis': 'Analysis tab', 'paper': 'Paper tab', 'library': 'References tab'},
         'tabhint': {
-            'experiment': "(Sent while looking at the Experiments tab. Read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs; start training with python .rnote/rnote.py run --version <version> --title \"...\" -- <training command>. Don't wait for training to finish.)",
-            'analysis': '(Sent while looking at the Analysis tab. Gather metrics with python .rnote/rnote.py list, show, jobs and runs, compare and interpret them, and propose the next experiment. When a design change is decided, carry it into design.flow and the ideas.)',
+            'experiment': "(Sent while looking at the Experiments tab. Read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. Put changes into the open draft (python .rnote/rnote.py draft --show); don't start training, only get it ready with python .rnote/rnote.py prepare. Don't wait for training to finish.)",
+            'analysis': '(Sent while looking at the Analysis tab. Gather metrics with python .rnote/rnote.py analysis, show and runs, compare and interpret them, and write verdicts and readings with python .rnote/rnote.py analysis --version <id> --verdict ... --note "...". When a design change is decided, carry it into design.flow and the ideas.)',
             'paper': '(Sent while looking at the Paper tab. Shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.)',
+            'library': '(Sent while looking at the References tab. See the literature with python .rnote/rnote.py ref (--research / --paper), check works with python .rnote/rnote.py cite and record them with their purpose with ref add / ref use.)',
         },
+        'skill': 'This tab\'s skill: "{title}" ({kind}{at}). If you haven\'t read it in this conversation, or its name or time differs from the one you read, first read it with python .rnote/rnote.py skill {stage}, then handle this message the way it says.',
+        'kind': {'builtin': 'built-in', 'edited': 'edited by the researcher', 'uploaded': 'uploaded by the researcher'},
     },
 }
+
+
+def skill_line(T, data, stage):
+    sk = (data.get('skills') or {}).get(stage) if isinstance(data.get('skills'), dict) else None
+    if isinstance(sk, dict) and str(sk.get('body') or '').strip():
+        title, kind, at = str(sk.get('title') or sk.get('name') or stage), 'edited' if sk.get('edited') else 'uploaded', str(sk.get('edited') or sk.get('addedAt') or '')
+    else:
+        base = os.path.dirname(HUB)
+        path = os.path.join(base, 'PAPER_GUIDE.md') if stage == 'paper' else os.path.join(base, 'skills', stage + '.md')
+        title, kind, at = stage, 'builtin', ''
+        try:
+            with open(path, encoding='utf-8') as f:
+                head = f.read(4000)
+            m = re.search(r'^title:\s*(.+)$', head, re.M) or re.search(r'^#\s+(.+)$', head, re.M)
+            if m:
+                title = m.group(1).strip().strip('"')
+        except OSError:
+            pass
+    return T['skill'].format(title=title, kind=T['kind'][kind], at=(', ' + at) if at else '', stage=stage)
 
 
 def now():
@@ -294,6 +319,7 @@ def main():
                     print(('[%s] ' % tab if tab else '') + str(m.get('text', '')).strip())
                     if tab:
                         print(T['tabhint'][m['stage']])
+                        print(skill_line(T, data, m['stage']))
                     print('---')
                 if changes:
                     print(T['ideas'])

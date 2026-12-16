@@ -114,6 +114,28 @@ test("chat_wait.py stops in another project's note and waits for a first message
   await fs.rm(root, { recursive: true, force: true })
 })
 
+test("chat_wait.py names the skill of the tab a message came from, so the agent reads it again after an edit", async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'first'), { ...msg('m-2', 'me', 'compare v2 and v3'), stage: 'analysis' }]
+  const root = await project(hub)
+  await fs.mkdir(join(root, '.rnote/skills'), { recursive: true })
+  await fs.writeFile(join(root, '.rnote/skills/analysis.md'), '---\nname: analysis\ntitle: Analysing results\n---\nbody\n')
+  const base = ['--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.02']
+  let r = await run(root, [...base, '--after', 'm-1'])
+  assert.equal(r.code, 0, r.out)
+  assert.ok(r.out.includes('[Analysis tab] compare v2 and v3'), r.out)
+  assert.ok(r.out.includes('This tab\'s skill: "Analysing results" (built-in)') && r.out.includes('rnote.py skill analysis'), r.out)
+  // the researcher edits it in the note: the line says so, with the time
+  const h = await read(root)
+  h.skills = { analysis: { name: 'analysis', title: 'Analysing results', description: '', source: 'custom', body: 'three seeds', sections: [], files: [], addedAt: '', edited: '2026-01-03T00:00:00Z' } }
+  h.design.chat.push({ ...msg('m-3', 'me', 'and v4?'), stage: 'analysis' })
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
+  r = await run(root, [...base, '--token', tokenOf(r.out), '--after', 'm-2'])
+  assert.ok(r.out.includes('"Analysing results" (edited by the researcher, 2026-01-03T00:00:00Z)'), r.out)
+  await fs.rm(root, { recursive: true, force: true })
+})
+
 test('chat_wait.py hands over idea cards the person decided on, once, together', async () => {
   const hub = emptyHub('t0')
   hub.design.chatId = 'c-abc123'

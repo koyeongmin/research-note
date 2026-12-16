@@ -25,6 +25,7 @@ Agents / terminal:
     python .rnote/rnote.py flow --node '{"id": "loss", "summary": "CrossEntropy"}'   # write it as the code does it
     python .rnote/rnote.py analysis                              # results: each version's metric and verdict
     python .rnote/rnote.py ref add --title "..." --url ... --where "설계 · 손실 함수" --what "..."   # a source you read
+    python .rnote/rnote.py skill experiment                      # the skill the AI follows in a tab (design, experiment, analysis, paper, library)
     python .rnote/rnote.py paper --setup                         # unpack the paper's LaTeX template into paper/
     python .rnote/rnote.py paper --refs                          # the paper's citations into the References tab
     python .rnote/rnote.py cite "Batch Normalization" --add      # a paper's published version into the .bib
@@ -1653,11 +1654,9 @@ def paper_text(root: str) -> str:
         lines.append(_say("양식: 없음 (연구노트의 논문 작성 탭에서 LaTeX 양식을 올려요)", "Template: none (upload a LaTeX template in the research note's Paper tab)"))
     if p.get("guide"):
         lines += ["", _say("학회 규칙:", "Venue rules:"), str(p["guide"])]
-    skill = _paper_skill(hub)
-    lines.append(_say("작성 스킬: ", "Writing skill: ") + (
-        _say(f"연구자가 올린 \"{skill.get('title') or skill.get('name')}\" — rnote.py paper --skill 로 읽고 따라요 (PAPER_GUIDE.md의 숫자·인용 규칙은 그대로 지켜요)",
-             f"\"{skill.get('title') or skill.get('name')}\", uploaded by the researcher — read it with rnote.py paper --skill and follow it (the number and citation rules of PAPER_GUIDE.md still hold)")
-        if skill else _say("기본 (.rnote/PAPER_GUIDE.md)", "built-in (.rnote/PAPER_GUIDE.md)")))
+    st = skill_title(root, "paper", hub)
+    kind = {"builtin": _say("기본", "built-in"), "edited": _say("연구자가 고침", "edited by the researcher"), "uploaded": _say("연구자가 올림", "uploaded by the researcher")}[st["kind"]]
+    lines.append(_say("작성 스킬: ", "Writing skill: ") + f"\"{st['title']}\" ({kind}) — " + _say("python .rnote/rnote.py skill paper 로 읽고 따라요", "read it with python .rnote/rnote.py skill paper and follow it"))
     lines += ["", _say("논문 구성", "Plan") + (f" ({p['planBy']})" if p.get("planBy") else "") + ":", str(p.get("plan") or _say("(아직 없음)", "(none yet)")), "",
               _say("초안 구성 (섹션 순서, 섹션마다 꼭 넣을 내용과 넣을 참고문헌):", "Outline (section order, what each section must say, and what it should cite):")]
     refs = {r.get("id"): r for r in ((hub or {}).get("design") or {}).get("references") or [] if isinstance(r, dict)}
@@ -1681,27 +1680,9 @@ def paper_text(root: str) -> str:
     return "\n".join(lines)
 
 
-def _paper_skill(hub: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    skills = (hub or {}).get("skills")
-    sk = skills.get("paper") if isinstance(skills, dict) else None
-    return sk if isinstance(sk, dict) and str(sk.get("body") or "").strip() else {}
-
-
 def paper_skill_text(root: str, file: str = "") -> str:
-    """The paper-writing skill the researcher uploaded in the Paper tab, or one of its files."""
-    sk = _paper_skill(_read_hub(root))
-    if not sk:
-        return _say("올린 논문 작성 스킬이 없어요. 기본 안내 .rnote/PAPER_GUIDE.md 를 따라요.",
-                    "No paper-writing skill was uploaded; follow the built-in .rnote/PAPER_GUIDE.md.")
-    files = [f for f in (sk.get("files") or []) if isinstance(f, dict) and f.get("path")]
-    if file:
-        hit = next((f for f in files if f.get("path") == file), None)
-        if not hit:
-            raise SystemExit(_say(f"스킬에 {file} 파일이 없어요. 있는 파일: ", f"The skill has no file {file}. Its files: ") + (", ".join(str(f["path"]) for f in files) or "-"))
-        return str(hit.get("text") or "")
-    head = f"# {sk.get('title') or sk.get('name')}" + (f"\n{sk['description']}" if sk.get("description") else "")
-    tail = (_say("\n\n함께 온 파일 (rnote.py paper --skill-file <경로>로 읽어요): ", "\n\nFiles that came with it (read with rnote.py paper --skill-file <path>): ") + ", ".join(str(f["path"]) for f in files)) if files else ""
-    return head + "\n\n" + str(sk.get("body") or "") + tail
+    """The paper tab's skill (`paper --skill`, the same as `skill paper`)."""
+    return skill_text(root, "paper", file)
 
 
 # ---------------------------------------------------------------------------- citations
@@ -2469,6 +2450,103 @@ def _latex_errors(log: str) -> str:
         if len(out) >= 4:
             break
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------- skills
+#
+# Every tab of the research note has a skill the AI follows there: the built-in one (written into
+# .rnote/skills/<tab>.md; the paper's is .rnote/PAPER_GUIDE.md), or the researcher's own, uploaded
+# or edited in the note and kept in its "skills".
+
+SKILL_STAGES = ("design", "experiment", "analysis", "paper", "library")
+_STAGE_NAMES = {
+    "ko": {"design": "실험 설계", "experiment": "실험", "analysis": "결과 분석", "paper": "논문 작성", "library": "참고문헌"},
+    "en": {"design": "Design", "experiment": "Experiments", "analysis": "Analysis", "paper": "Paper", "library": "References"},
+}
+
+
+def _stage_skill(hub: Optional[Dict[str, Any]], stage: str) -> Dict[str, Any]:
+    skills = (hub or {}).get("skills")
+    sk = skills.get(stage) if isinstance(skills, dict) else None
+    return sk if isinstance(sk, dict) and str(sk.get("body") or "").strip() else {}
+
+
+def _builtin_skill_file(root: str, stage: str) -> str:
+    base = _dirs(root)["base"]
+    return os.path.join(base, "PAPER_GUIDE.md") if stage == "paper" else os.path.join(base, "skills", stage + ".md")
+
+
+def _front(text: str) -> Dict[str, str]:
+    m = re.match(r"^\ufeff?---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)", text or "")
+    out: Dict[str, str] = {}
+    for line in (m.group(1).split("\n") if m else []):
+        kv = re.match(r"^([A-Za-z_][\w-]*)\s*:\s*(.+)$", line)
+        if kv:
+            out[kv.group(1)] = kv.group(2).strip().strip('"')
+    return out
+
+
+def skill_title(root: str, stage: str, hub: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Which skill a tab follows: its title, kind (builtin, edited, uploaded) and when it last changed."""
+    sk = _stage_skill(hub if hub is not None else _read_hub(root), stage)
+    if sk:
+        return {"title": str(sk.get("title") or sk.get("name") or "skill"), "kind": "edited" if sk.get("edited") else "uploaded",
+                "at": str(sk.get("edited") or sk.get("addedAt") or "")}
+    path = _builtin_skill_file(root, stage)
+    title = ""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read(4000)
+        title = _front(text).get("title", "")
+        if not title:
+            m = re.search(r"^#\s+(.+)$", text, re.M)
+            title = m.group(1).strip() if m else ""
+    except OSError:
+        pass
+    return {"title": title or stage, "kind": "builtin", "at": ""}
+
+
+def skill_text(root: str, stage: str, file: str = "") -> str:
+    """The skill a tab follows, to read and follow: the researcher's own, else the built-in one."""
+    if stage not in SKILL_STAGES:
+        raise SystemExit(_say(f"탭은 {', '.join(SKILL_STAGES)} 중 하나예요.", f"The tab is one of {', '.join(SKILL_STAGES)}."))
+    sk = _stage_skill(_read_hub(root), stage)
+    if file:
+        files = [f for f in (sk.get("files") or []) if isinstance(f, dict) and f.get("path")]
+        hit = next((f for f in files if f.get("path") == file), None)
+        if not hit:
+            raise SystemExit(_say(f"스킬에 {file} 파일이 없어요. 있는 파일: ", f"The skill has no file {file}. Its files: ") + (", ".join(str(f["path"]) for f in files) or "-"))
+        return str(hit.get("text") or "")
+    if not sk:
+        path = _builtin_skill_file(root, stage)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            raise SystemExit(_say(f"기본 스킬 파일 {os.path.relpath(path, root)}이 없어요. 연구노트를 한 번 열면(또는 rnote.py install) 생겨요.",
+                                  f"The built-in skill file {os.path.relpath(path, root)} is missing; opening the research note (or rnote.py install) writes it."))
+        return re.sub(r"^\ufeff?---[ \t]*\n[\s\S]*?\n---[ \t]*\n", "", text).strip() + "\n"
+    kind = _say("연구자가 고친 스킬", "edited by the researcher") if sk.get("edited") else _say("연구자가 올린 스킬", "uploaded by the researcher")
+    head = f"# {sk.get('title') or sk.get('name')} ({kind})" + (f"\n{sk['description']}" if sk.get("description") else "")
+    files = [f for f in (sk.get("files") or []) if isinstance(f, dict) and f.get("path") and not re.match(r"^(.*/)?tasks/", str(f["path"]))]
+    tail = (_say("\n\n함께 온 파일 (rnote.py skill " + stage + " --file <경로>로 읽어요): ",
+                 "\n\nFiles that came with it (read with rnote.py skill " + stage + " --file <path>): ") + ", ".join(str(f["path"]) for f in files)) if files else ""
+    if stage == "paper" and not sk.get("edited"):
+        tail += _say("\n\n(이 스킬로 쓰더라도 .rnote/PAPER_GUIDE.md의 2절(양식), 5절(숫자), 6절(인용)은 그대로 지켜요.)",
+                     "\n\n(Whatever this skill says, sections 2 (template), 5 (numbers) and 6 (citations) of .rnote/PAPER_GUIDE.md still hold.)")
+    return head + "\n\n" + str(sk.get("body") or "").strip() + tail + "\n"
+
+
+def skills_text(root: str) -> str:
+    hub = _read_hub(root)
+    lang = default_lang()
+    names = _STAGE_NAMES.get(lang, _STAGE_NAMES["en"])
+    kinds = {"builtin": _say("기본", "built-in"), "edited": _say("연구자가 고침", "edited by the researcher"), "uploaded": _say("연구자가 올림", "uploaded by the researcher")}
+    lines = [_say("탭마다 AI가 따르는 스킬 (python .rnote/rnote.py skill <탭> 으로 읽어요):", "The skill the AI follows in each tab (read one with python .rnote/rnote.py skill <tab>):")]
+    for stage in SKILL_STAGES:
+        t = skill_title(root, stage, hub)
+        lines.append(f"  {stage:<10} {names[stage]}: {t['title']} ({kinds[t['kind']]}" + (f", {t['at']}" if t["at"] else "") + ")")
+    return "\n".join(lines)
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -4641,6 +4719,19 @@ def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> 
         with open(os.path.join(d["base"], "PAPER_GUIDE.md"), "w", encoding="utf-8") as f:
             f.write(text)
         done.append(".rnote/PAPER_GUIDE.md")
+    repo = os.path.join(os.path.dirname(here), "..")
+    for stage in SKILL_STAGES:
+        if stage == "paper":
+            continue
+        src = (os.path.join(repo, "skills", "data-flow", "SKILL.ko.md" if lang == "ko" else "SKILL.md") if stage == "design"
+               else os.path.join(templates, "skills", stage + ".md"))
+        if os.path.exists(src):
+            os.makedirs(os.path.join(d["base"], "skills"), exist_ok=True)
+            with open(src, "r", encoding="utf-8") as f:
+                text = f.read()
+            with open(os.path.join(d["base"], "skills", stage + ".md"), "w", encoding="utf-8") as f:
+                f.write(text)
+            done.append(f".rnote/skills/{stage}.md")
     ignore = os.path.join(d["base"], ".gitignore")
     if not os.path.exists(ignore):
         with open(ignore, "w", encoding="utf-8") as f:
@@ -4803,6 +4894,15 @@ def cmd_ref(args: argparse.Namespace) -> None:
     out = edit_ref(root, fields, "paper" if args.paper else "research", args.where or "", args.what or "", args.id or "")
     print(_say(f"참고문헌을 적었어요: {out.get('id')} {out.get('title')}" if out.get("changed") else f"바뀐 것이 없어요: {out.get('id')} {out.get('title')}",
                f"Recorded the reference: {out.get('id')} {out.get('title')}" if out.get("changed") else f"Nothing changed: {out.get('id')} {out.get('title')}"))
+
+
+def cmd_skill(args: argparse.Namespace) -> None:
+    """Prints the skill a tab follows (the researcher's own, else the built-in one), or lists them."""
+    root = os.path.abspath(args.root)
+    if not args.stage:
+        print(skills_text(root))
+        return
+    print(skill_text(root, args.stage, args.file or ""), end="")
 
 
 def cmd_paper(args: argparse.Namespace) -> None:
@@ -5179,6 +5279,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--check", action="store_true", help="what the paper still lacks: [CITATION NEEDED] markers, keys missing from the .bib, arXiv-cited entries, the PDF")
     sp.add_argument("--compile", action="store_true", help="compile the paper (latexmk, else pdflatex + bibtex) and record the PDF for the research note's \"View PDF\"")
     sp.set_defaults(func=cmd_paper)
+
+    sp = sub.add_parser("skill", help="the skill the AI follows in a tab of the research note (the researcher's own, else the built-in one); no tab: list them")
+    sp.add_argument("stage", nargs="?", choices=list(SKILL_STAGES), help="design | experiment | analysis | paper | library")
+    sp.add_argument("--file", metavar="PATH", help="print one file that came with the tab's skill")
+    sp.set_defaults(func=cmd_skill)
 
     sp = sub.add_parser("cite", help="find a paper's published version (journal or conference, else arXiv) and its BibTeX; --add puts it into the paper")
     sp.add_argument("query", nargs="*", help="the title (or words from it), a DOI or an arXiv id")

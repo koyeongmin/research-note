@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { emptyHub, encodeHub, mergeHub, normalizeHub, paperPdfPathOk, type Reference } from './hub'
-import { rnotePy } from './generated/assets'
+import { paperGuideEn, rnotePy, skillAnalysisEn } from './generated/assets'
 import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles } from './paper'
 
 function rnote(root: string, args: string[], env: Record<string, string> = {}): Promise<{ out: string; code: number }> {
@@ -247,7 +247,7 @@ test('rnote.py paper --section fills the outline: bullets kept and added, refere
   assert.match(r.out, /No reference 'nobody2020'.*ref add/s)
   // the outline as the agent reads it
   r = await rnote(root, ['paper'], agent)
-  assert.match(r.out, /Writing skill: built-in/)
+  assert.match(r.out, /Writing skill: "[^"]+" \(built-in\)[^\n]*rnote\.py skill paper/)
   assert.match(r.out, /1\. Method[\s\S]*2\. Abstract  \(id abstract[\s\S]*- CNNs advanced quickly[\s\S]*\[cite\] r-he \(he2016\): Deep Residual Learning/)
   // the paper's references as the agent lists them: the planned ones, not cited yet
   r = await rnote(root, ['ref', '--paper'], agent)
@@ -263,22 +263,53 @@ test('rnote.py paper --section fills the outline: bullets kept and added, refere
   assert.ok(got.design.references.some((x) => x.id === 'r-he'))
 })
 
-test('rnote.py paper --skill prints the uploaded writing skill and its files', async () => {
+test('rnote.py skill prints the skill each tab follows: built-in, edited or uploaded', async () => {
   const root = await project()
-  let r = await rnote(root, ['paper', '--skill'])
+  // the built-in skill files are written when the note opens; before that, a clear refusal
+  let r = await rnote(root, ['skill', 'analysis'])
+  assert.notEqual(r.code, 0)
+  assert.match(r.out, /built-in skill file \.rnote\/skills\/analysis\.md is missing/)
+  await fs.mkdir(join(root, '.rnote/skills'), { recursive: true })
+  await fs.writeFile(join(root, '.rnote/skills/analysis.md'), skillAnalysisEn)
+  await fs.writeFile(join(root, '.rnote/PAPER_GUIDE.md'), paperGuideEn)
+  r = await rnote(root, ['skill', 'analysis'])
   assert.equal(r.code, 0, r.out)
-  assert.match(r.out, /No paper-writing skill was uploaded; follow the built-in \.rnote\/PAPER_GUIDE\.md/)
-  const hub = emptyHub('t0')
-  hub.skills = { paper: { name: 'ml-paper', title: 'ML paper writing', description: 'venue papers', source: 'custom', body: 'Write the abstract last.', sections: [], files: [{ path: 'references/checklist.md', text: '- page limit' }], addedAt: '' } }
-  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  assert.ok(!r.out.startsWith('---'), r.out)
+  assert.match(r.out, /^# Analysing results/)
+  r = await rnote(root, ['skill', 'paper'])
+  assert.match(r.out, /^# Paper writing guide \(Research Note\)/)
   r = await rnote(root, ['paper', '--skill'])
-  assert.match(r.out, /# ML paper writing\nvenue papers\n\nWrite the abstract last\.[\s\S]*references\/checklist\.md/)
+  assert.match(r.out, /^# Paper writing guide \(Research Note\)/)
+  r = await rnote(root, ['skill'])
+  assert.match(r.out, /analysis\s+Analysis: Analysing results \(built-in\)/)
+  assert.match(r.out, /paper\s+Paper: Paper writing guide \(Research Note\) \(built-in\)/)
+  // an uploaded paper skill, with a file; the guide's template, number and citation rules still hold
+  const hub = emptyHub('t0')
+  hub.skills = {
+    paper: { name: 'ml-paper', title: 'ML paper writing', description: 'venue papers', source: 'custom', body: 'Write the abstract last.', sections: [], files: [{ path: 'references/checklist.md', text: '- page limit' }, { path: 'tasks/paper-plan.md', text: 'x' }], addedAt: '2026-01-02T00:00:00Z' },
+    analysis: { name: 'analysis', title: 'Analysing results', description: '', source: 'custom', body: 'Always report three seeds.', sections: [], files: [], addedAt: '', edited: '2026-01-03T00:00:00Z' }
+  }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  r = await rnote(root, ['skill', 'paper'])
+  assert.match(r.out, /^# ML paper writing \(uploaded by the researcher\)\nvenue papers\n\nWrite the abstract last\.[\s\S]*references\/checklist\.md[\s\S]*sections 2 \(template\), 5 \(numbers\) and 6 \(citations\)/)
+  assert.ok(!/tasks\/paper-plan/.test(r.out), r.out)
+  r = await rnote(root, ['skill', 'paper', '--file', 'references/checklist.md'])
+  assert.equal(r.out.trim(), '- page limit')
   r = await rnote(root, ['paper', '--skill-file', 'references/checklist.md'])
   assert.equal(r.out.trim(), '- page limit')
-  r = await rnote(root, ['paper', '--skill-file', 'nope.md'])
+  r = await rnote(root, ['skill', 'paper', '--file', 'nope.md'])
   assert.notEqual(r.code, 0)
+  // an edited one says so, and has no guide note
+  r = await rnote(root, ['skill', 'analysis'])
+  assert.match(r.out, /^# Analysing results \(edited by the researcher\)\n\nAlways report three seeds\./)
+  r = await rnote(root, ['skill'])
+  assert.match(r.out, /analysis\s+Analysis: Analysing results \(edited by the researcher, 2026-01-03T00:00:00Z\)/)
+  assert.match(r.out, /paper\s+Paper: ML paper writing \(uploaded by the researcher, 2026-01-02T00:00:00Z\)/)
+  assert.match(r.out, /experiment\s+Experiments: experiment \(built-in\)/)
   r = await rnote(root, ['paper'])
-  assert.match(r.out, /Writing skill: "ML paper writing", uploaded by the researcher/)
+  assert.match(r.out, /Writing skill: "ML paper writing" \(uploaded by the researcher\)/)
+  r = await rnote(root, ['skill', 'nope'])
+  assert.notEqual(r.code, 0)
 })
 
 // ------------------------------------------------------------------ citations and the PDF

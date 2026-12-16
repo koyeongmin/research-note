@@ -4,8 +4,9 @@ Rules for writing the paper in the Research Note **Paper tab**. The paper is wri
 researcher uploaded, in the project's paper folder (`paper/` by default). This guide was written for this project from the
 public skills listed under "Sources".
 
-If the researcher uploaded another writing skill in the Paper tab (`rnote.py paper --skill`), follow that skill for how to
-write, and keep sections 2 (template), 5 (numbers) and 6 (citations) of this guide.
+This guide is the Paper tab's built-in skill. If the researcher edited it in the tab or uploaded another writing skill (read
+it with `python .rnote/rnote.py skill paper`), follow that skill for how to write; with an uploaded one, still keep sections
+2 (template), 5 (numbers) and 6 (citations) of this guide.
 
 ## 1. Read first
 

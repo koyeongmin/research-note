@@ -201,16 +201,28 @@ python .rnote/rnote.py ref                 # 목록 (--research / --paper 로 �
 - 같은 문헌(id, BibTeX 키, DOI, arXiv, URL, 제목으로 찾는다)은 새로 만들지 않고 용도만 더해진다.
 - `--where`는 어디서(연구 설계, 아이디어, v003, 결과 해석 등), `--what`은 무엇에 참고했는지 한 문장.
 
+## 탭마다 스킬이 있다
+
+연구노트의 탭(실험 설계, 실험, 결과 분석, 논문 작성, 참고문헌)마다 AI가 그 탭에서 따르는 스킬이 있다. 기본 스킬이거나,
+연구자가 탭에서 고치거나 올린 스킬이다. 어떤 탭에서 온 메시지나 AI 버튼의 요청을 처리할 때는 그 탭의 스킬을 읽고 따른다.
+대화 중 메시지마다 그 탭의 스킬 이름과 고친 시각이 함께 오니, 전에 읽은 것과 다르면 다시 읽는다.
+
+```bash
+python .rnote/rnote.py skill                 # 탭마다 어떤 스킬인지 (기본, 연구자가 고침, 연구자가 올림)
+python .rnote/rnote.py skill analysis        # 한 탭의 스킬 내용 (design, experiment, analysis, paper, library)
+python .rnote/rnote.py skill paper --file <경로>   # 스킬에 딸린 파일
+```
+
 ## 논문 작성 탭
 
 서브 탭이 둘이다. **① 초안 구성**에는 섹션 순서와, 섹션마다 꼭 넣을 내용(개조식, 한 줄에 하나)과 넣을 참고문헌이 있다.
 연구자가 직접 적기도 하고, 대화에서 정한 것을 AI가 정리하기도 한다. **② 논문 생성**은 이 초안을 따라 연구자가 올린 LaTeX
-양식에 맞춰 논문 폴더(기본 `paper/`)에 LaTeX로 쓴다. 연구자가 올린 작성 스킬이 있으면(`paper --skill`) 그 방법을, 없으면
-`.rnote/PAPER_GUIDE.md`를 따른다.
+양식에 맞춰 논문 폴더(기본 `paper/`)에 LaTeX로 쓴다. 글 쓰는 방법은 이 탭의 스킬(`skill paper`)을 따른다. 기본은
+`.rnote/PAPER_GUIDE.md`이고, 연구자가 고치거나 올린 스킬이면 그것이 나온다.
 
 ```bash
 python .rnote/rnote.py paper                 # 양식, 학회 규칙, 작성 스킬, 초안 구성(섹션, 넣을 내용, 넣을 참고문헌), 섹션 상태
-python .rnote/rnote.py paper --skill         # 연구자가 올린 작성 스킬 (--skill-file <경로> 로 딸린 파일)
+python .rnote/rnote.py skill paper           # 이 탭의 작성 스킬 (--file <경로> 로 딸린 파일)
 python .rnote/rnote.py paper --setup         # 올라온 양식을 논문 폴더에 푼다 (이미 있는 파일은 그대로, --force 로 덮어씀)
 python .rnote/rnote.py paper --plan -        # 핵심 주장과 기여 (표준 입력)
 python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["최근 CNN은 빠르게 발전", "..."], "refs": ["he2016deep"]}'

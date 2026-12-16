@@ -49,12 +49,10 @@ import {
   type RefUse
 } from '../src/hub'
 import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
-import { paperGuideEn, paperGuideKo } from '../src/generated/assets'
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
-import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
-import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
+import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMarkdown, stageSkill, type Skill } from '../src/skills'
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
-import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
+import { allTasks, defaultTaskFile, fillAgent, PLACE_STAGE, stageTaskIds, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
 import { clampZoom, flowCanvas } from './flow-canvas'
@@ -109,8 +107,6 @@ const ui = {
   libQuery: '',
   /** The Paper tab's sub-tab: the outline (sections, bullets, references) or the writing. */
   paperTab: 'outline' as PaperTab,
-  /** The paper's skill box is open (to change the writing skill). */
-  paperSkillOpen: false,
   /** Why the paper's PDF didn't open. */
   pdfMsg: '',
   /** What is typed in each section's "new reference" box. */
@@ -147,7 +143,9 @@ const ui = {
   /** A conversation turn was sent and its answer hasn't arrived; `relay`: the waiting agent takes
    *  it from the file (rather than a new agent starting). */
   thinking: null as null | { agent: AgentId; at: number; relay?: boolean; msgId?: string },
-  skillOpen: false,
+  /** The tab whose skill panel is open, and the skill text being edited per tab (unsaved). */
+  skillOpen: '' as Stage | '',
+  skillDraft: {} as Partial<Record<Stage, string>>,
   dragOver: false,
   /** Past the start screen. Decided once when the file first loads (empty file: start screen), then
    *  only by the person's choice, so typing a title or a helper write never swaps the screen away. */
@@ -438,7 +436,7 @@ async function chatTurn(fresh = false): Promise<void> {
 
 /** The skill's AI buttons in the screen's language (built-in ones as the skill changed them). */
 function tasks(): SkillTask[] {
-  return skillTasks(skill(), getLang())
+  return allTasks(hub.skills, getLang())
 }
 
 /**
@@ -839,22 +837,36 @@ function startScreen(): HTMLElement {
       button(t('h.start.manual'), () => begin(false), 'btn', { disabled: !editable() })
     ),
     h('p', { class: 'muted small' }, t('h.start.note', { agent: name, skill: skill().title })),
-    skillLine()
+    skillBar('design'),
+    skillPanel('design')
   )
 }
 
 // ------------------------------------------------------------------ skill
+//
+// Every tab has a skill the AI follows there: the built-in one, or the person's own (uploaded, or
+// the one in use edited right here). Each tab shows which one with a bar; its panel shows the
+// skill's text to read and edit, the AI buttons it gives, and lets another be uploaded.
 
-/** "Skill: Data-flow design (built-in) · Change skill". */
-function skillLine(): HTMLElement {
-  const sk = skill()
+type SkillKind = 'builtin' | 'edited' | 'custom'
+const skillKind = (sk: Skill): SkillKind => (sk.source === 'builtin' ? 'builtin' : sk.edited ? 'edited' : 'custom')
+
+function stageSkillOf(stage: Stage): Skill {
+  return stageSkill(hub.skills, stage, getLang())
+}
+
+/** "Skill: Running experiments (built-in) · View · edit". */
+function skillBar(stage: Stage): HTMLElement {
+  const sk = stageSkillOf(stage)
+  const kind = skillKind(sk)
+  const open = ui.skillOpen === stage
   return h(
     'div',
     { class: 'skillline' },
     h('span', { class: 'muted small' }, t('h.skill.label')),
-    h('strong', { class: 'small' }, sk.title),
-    h('span', { class: `badge ${sk.source === 'custom' ? 'ai' : ''}` }, t(sk.source === 'custom' ? 'h.skill.custom' : 'h.skill.builtin')),
-    button(t('h.skill.change'), () => { ui.skillOpen = !ui.skillOpen; render() }, 'btn small ghost', { 'aria-expanded': ui.skillOpen ? 'true' : 'false' })
+    h('strong', { class: 'small', title: sk.description || undefined }, sk.title),
+    h('span', { class: `badge ${kind === 'builtin' ? '' : 'ai'}` }, t(`h.skill.kind.${kind}` as MessageKey)),
+    button(t(open ? 'h.skill.close' : 'h.skill.open'), () => { ui.skillOpen = open ? '' : stage; render() }, 'btn small ghost', { 'aria-expanded': open ? 'true' : 'false' })
   )
 }
 
@@ -876,36 +888,82 @@ async function readSkillFile(file: File): Promise<Skill> {
   throw new Error(t('h.skill.badType'))
 }
 
-function applySkill(next: Skill | null): void {
+/** Puts a tab's skill in (null: back to the built-in one). */
+function applySkill(stage: Stage, next: Skill | null, notice: string): void {
   update((d) => {
-    if (next) d.skills = { ...d.skills, design: next }
-    else {
-      const { design: _gone, ...rest } = d.skills
-      d.skills = rest
-    }
-    // the agent learns a skill when it starts: a new conversation id makes the next turn start one
-    if (d.design.chatId) d.design.chatId = newId('c')
+    const rest = { ...d.skills }
+    delete rest[stage]
+    d.skills = next ? { ...rest, [stage]: next } : rest
+    // the design conversation's agent learns its skill when it starts: a new conversation id makes
+    // the next turn start one. The other tabs' skills it reads when a message comes from there.
+    if (stage === 'design' && d.design.chatId) d.design.chatId = newId('c')
   })
-  ui.notice = { tone: 'info', text: next ? t('h.skill.applied', { name: next.title }) : t('h.skill.restored') }
+  delete ui.skillDraft[stage]
+  ui.notice = { tone: 'info', text: notice }
   render()
 }
 
-async function takeSkillFiles(files: FileList | null | undefined): Promise<void> {
+async function takeSkillFiles(stage: Stage, files: FileList | null | undefined): Promise<void> {
   const file = files?.[0]
   if (!file || !editable()) return
   try {
-    applySkill(await readSkillFile(file))
-    ui.skillOpen = false
+    const sk = await readSkillFile(file)
+    applySkill(stage, sk, t(stage === 'design' ? 'h.skill.applied' : 'h.skill.appliedTab', { name: sk.title }))
   } catch (e) {
     ui.notice = { tone: 'error', text: t('h.skill.bad', { error: message(e) }) }
+    render()
   }
-  render()
 }
 
-function skillPanel(): HTMLElement | null {
-  if (!ui.skillOpen) return null
-  const sk = skill()
-  const picker = h('input', { type: 'file', accept: '.md,.markdown,.txt,.zip', class: 'hidden', onchange: (e: Event) => void takeSkillFiles((e.target as HTMLInputElement).files) })
+/** The skill's text as the panel shows it: the built-in file, or the person's skill written back out. */
+function skillSource(stage: Stage, sk: Skill): string {
+  return sk.source === 'builtin' ? builtinSkillText(stage, getLang()) : skillMarkdown(sk, stage)
+}
+
+/** Saves the text edited in the panel as the tab's skill (the same as the built-in one: back to it). */
+function saveSkillEdit(stage: Stage): void {
+  const text = ui.skillDraft[stage]
+  const sk = stageSkillOf(stage)
+  if (text === undefined || text === skillSource(stage, sk)) {
+    ui.notice = { tone: 'info', text: t('h.skill.unchanged') }
+    render()
+    return
+  }
+  if (text.trim() === builtinSkillText(stage, getLang()).trim()) {
+    applySkill(stage, null, t('h.skill.restored'))
+    return
+  }
+  const now = new Date().toISOString()
+  const next = parseSkill(text, sk.files, 'custom', sk.source === 'custom' ? sk.addedAt : now)
+  if (!next.body.trim()) {
+    ui.notice = { tone: 'error', text: t('h.skill.emptyBody') }
+    render()
+    return
+  }
+  next.edited = now
+  applySkill(stage, next, t(stage === 'design' ? 'h.skill.saved' : 'h.skill.savedTab', { name: next.title }))
+}
+
+/** The skill as a bundle to start from: SKILL.md, its files, and one file per AI button of the tab. */
+function downloadSkill(stage: Stage, sk: Skill): void {
+  const lang = getLang()
+  const dir = sk.name || stage
+  const own = sk.source === 'custom' ? sk.files : []
+  const have = new Set(own.map((f) => f.path))
+  const tasksOf = stageTaskIds(stage)
+    .map((id) => ({ path: `tasks/${id}.md`, text: defaultTaskFile(id, lang) }))
+    .filter((f) => !have.has(f.path) && !have.has(f.path.replace(/\.md$/, `.${lang}.md`)))
+  const files = [{ path: `${dir}/SKILL.md`, text: skillSource(stage, sk) }, ...[...own, ...tasksOf].map((f) => ({ path: `${dir}/${f.path}`, text: f.text }))]
+  orca.files?.saveAs({ suggestedName: `${dir}-skill.zip`, mimeType: 'application/zip', data: writeZip(files) }).catch(() => {})
+}
+
+function skillPanel(stage: Stage): HTMLElement | null {
+  if (ui.skillOpen !== stage) return null
+  const sk = stageSkillOf(stage)
+  const kind = skillKind(sk)
+  const source = skillSource(stage, sk)
+  const editing = ui.skillDraft[stage] !== undefined
+  const picker = h('input', { type: 'file', accept: '.md,.markdown,.txt,.zip', class: 'hidden', onchange: (e: Event) => void takeSkillFiles(stage, (e.target as HTMLInputElement).files) })
   const drop = h(
     'div',
     {
@@ -918,20 +976,30 @@ function skillPanel(): HTMLElement | null {
       ondrop: (e: DragEvent) => {
         e.preventDefault()
         ui.dragOver = false
-        void takeSkillFiles(e.dataTransfer?.files)
+        void takeSkillFiles(stage, e.dataTransfer?.files)
       }
     },
     h('span', null, t('h.skill.drop')),
     button(t('h.skill.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
     picker
   )
-  // the built-in skill as a bundle to start from: SKILL.md and one file per AI button
-  const download = () => {
-    const lang = getLang()
-    const files = [{ path: 'data-flow/SKILL.md', text: lang === 'ko' ? DATA_FLOW_KO : DATA_FLOW_EN }, ...BUILTIN_TASKS.map((id) => ({ path: `data-flow/tasks/${id}.md`, text: defaultTaskFile(id, lang) }))]
-    orca.files?.saveAs({ suggestedName: 'data-flow-skill.zip', mimeType: 'application/zip', data: writeZip(files) }).catch(() => {})
-  }
+  // the text itself, to read and change: a fixed-height box (a skill is long)
+  const box = h('textarea', {
+    class: 'skilledit',
+    spellcheck: false,
+    dataset: { focus: `skill:${stage}` },
+    disabled: !editable(),
+    'aria-label': t('h.skill.textLabel'),
+    oninput: (e: Event) => {
+      const v = (e.target as HTMLTextAreaElement).value
+      const first = ui.skillDraft[stage] === undefined
+      ui.skillDraft[stage] = v
+      if (first) render()
+    }
+  }) as HTMLTextAreaElement
+  box.value = ui.skillDraft[stage] ?? source
   const agent = AGENT_NAME[ui.agent]
+  const mine = tasks().filter((x) => PLACE_STAGE[x.where] === stage)
   const taskChip = (x: SkillTask) =>
     h(
       'span',
@@ -945,26 +1013,44 @@ function skillPanel(): HTMLElement | null {
     h(
       'div',
       { class: 'sechead' },
-      h('div', null, h('h2', null, sk.title), h('p', { class: 'muted' }, sk.description || t('h.skill.desc'))),
+      h(
+        'div',
+        null,
+        h('h2', null, sk.title, ' ', h('span', { class: `badge ${kind === 'builtin' ? '' : 'ai'}` }, t(`h.skill.kind.${kind}` as MessageKey))),
+        h('p', { class: 'muted small' }, sk.description || t('h.skill.descOf', { tab: TAB_NAME[getLang()][stage] })),
+        sk.edited ? h('p', { class: 'muted small' }, t('h.skill.editedAt', { at: fmtDate(sk.edited) })) : null
+      ),
       h(
         'div',
         { class: 'actions' },
-        sk.source === 'custom' ? button(t('h.skill.reset'), () => applySkill(null), 'btn small', { disabled: !editable() }) : null,
-        button(t('h.skill.close'), () => { ui.skillOpen = false; render() }, 'btn small ghost')
+        kind !== 'builtin' ? button(t('h.skill.reset'), () => applySkill(stage, null, t('h.skill.restored')), 'btn small', { disabled: !editable() }) : null,
+        button(t('h.skill.close'), () => { ui.skillOpen = ''; render() }, 'btn small ghost')
       )
     ),
-    h('p', { class: 'muted small' }, t('h.skill.desc')),
+    h('p', { class: 'muted small' }, t(stage === 'design' ? 'h.skill.whatDesign' : 'h.skill.whatTab', { tab: TAB_NAME[getLang()][stage] })),
+    stage === 'design'
+      ? h(
+          'div',
+          { class: 'skillsteps' },
+          h('span', { class: 'muted small' }, t('h.skill.sections')),
+          sk.sections.length ? sk.sections.map((x, i) => h('span', { class: 'chip static', title: x.hint }, `${i + 1}. ${x.title}`)) : h('span', { class: 'muted small' }, t('h.skill.sectionsAuto'))
+        )
+      : null,
+    mine.length ? h('div', { class: 'skillsteps' }, h('span', { class: 'muted small' }, t('h.skill.tasks')), mine.map(taskChip)) : null,
+    h('div', { class: 'skillhead' }, h('strong', { class: 'small' }, t('h.skill.text')), h('span', { class: 'muted small' }, t(kind === 'builtin' ? 'h.skill.textHelpBuiltin' : 'h.skill.textHelp'))),
+    box,
     h(
       'div',
-      { class: 'skillsteps' },
-      h('span', { class: 'muted small' }, t('h.skill.sections')),
-      sk.sections.length ? sk.sections.map((x, i) => h('span', { class: 'chip static', title: x.hint }, `${i + 1}. ${x.title}`)) : h('span', { class: 'muted small' }, t('h.skill.sectionsAuto')),
-      sk.files.length ? h('span', { class: 'muted small' }, t('h.skill.files', { n: sk.files.length })) : null
+      { class: 'skillfoot' },
+      button(t('h.skill.save'), () => saveSkillEdit(stage), 'btn small primary', { disabled: !editable() || !editing }),
+      editing ? button(t('h.skill.discard'), () => { delete ui.skillDraft[stage]; render() }, 'btn small ghost') : null,
+      editing ? h('span', { class: 'badge pending' }, t('h.skill.unsaved')) : null,
+      h('span', { class: 'grow' }),
+      sk.files.length ? h('span', { class: 'muted small', title: sk.files.map((f) => f.path).join('\n') }, t('h.skill.files', { n: sk.files.length })) : null
     ),
-    h('div', { class: 'skillsteps' }, h('span', { class: 'muted small' }, t('h.skill.tasks')), tasks().map(taskChip)),
+    h('div', { class: 'skillhead' }, h('strong', { class: 'small' }, t('h.skill.replace'))),
     drop,
-    h('div', { class: 'skillfoot' }, button(t('h.skill.download'), download, 'btn small ghost', { disabled: !orca.files }), h('span', { class: 'muted small' }, t('h.skill.downloadHint'))),
-    h('p', { class: 'muted small' }, t('h.skill.soon'))
+    h('div', { class: 'skillfoot' }, button(t('h.skill.download'), () => downloadSkill(stage, sk), 'btn small ghost', { disabled: !orca.files }), h('span', { class: 'muted small' }, t(stage === 'design' ? 'h.skill.downloadHint' : 'h.skill.downloadHintTab')))
   )
 }
 
@@ -1524,8 +1610,8 @@ function designStage(): HTMLElement {
   return h(
     'div',
     { class: 'stage designstage' },
-    h('div', { class: 'subbar' }, h('p', { class: 'muted small' }, t('h.flow.intro', { skill: skill().title })), h('span', { class: 'grow' }), skillLine()),
-    skillPanel(),
+    h('div', { class: 'subbar' }, h('p', { class: 'muted small' }, t('h.flow.intro', { skill: skill().title })), h('span', { class: 'grow' }), skillBar('design')),
+    skillPanel('design'),
     ideaStrip(),
     h(
       'div',
@@ -1569,8 +1655,11 @@ async function loadProject(): Promise<void> {
 }
 
 /** A tab's own content on the left and the shared conversation on the right, as in the design tab. */
+/** A tab other than design: its skill on top, the tab's content, and the conversation on the right. */
 function withChat(...left: Child[]): HTMLElement {
-  return h('div', { class: 'stage designstage tabstage' }, h('div', { class: 'designgrid' }, h('div', { class: 'dleft', dataset: { scroll: 'left' } }, left), chatPane()))
+  const stage = ui.stage
+  const top = h('div', { class: 'subbar tabskill' }, h('span', { class: 'grow' }), skillBar(stage))
+  return h('div', { class: 'stage designstage tabstage' }, h('div', { class: 'designgrid' }, h('div', { class: 'dleft', dataset: { scroll: 'left' } }, top, skillPanel(stage), left), chatPane()))
 }
 
 // ------------------------------------------------------------------ experiment: versions
@@ -3173,96 +3262,6 @@ function paperOutline(): HTMLElement[] {
   return [head, list]
 }
 
-// the paper's writing skill: the person's own (uploaded here), else the built-in PAPER_GUIDE
-
-function applyPaperSkill(next: Skill | null): void {
-  update((d) => {
-    if (next) d.skills = { ...d.skills, paper: next }
-    else {
-      const { paper: _gone, ...rest } = d.skills
-      d.skills = rest
-    }
-  })
-  ui.notice = { tone: 'info', text: next ? t('h.pskill.applied', { name: next.title }) : t('h.pskill.restored') }
-  ui.paperSkillOpen = false
-  render()
-}
-
-async function takePaperSkill(files: FileList | null | undefined): Promise<void> {
-  const file = files?.[0]
-  if (!file || !editable()) return
-  try {
-    applyPaperSkill(await readSkillFile(file))
-  } catch (e) {
-    ui.notice = { tone: 'error', text: t('h.skill.bad', { error: message(e) }) }
-    render()
-  }
-}
-
-function paperSkillCard(): HTMLElement {
-  const sk = hub.skills.paper
-  const lang = getLang()
-  const picker = h('input', { type: 'file', accept: '.md,.markdown,.txt,.zip', class: 'hidden', onchange: (e: Event) => void takePaperSkill((e.target as HTMLInputElement).files) })
-  const download = () => {
-    const guide = lang === 'ko' ? paperGuideKo : paperGuideEn
-    const text = `---\nname: paper-writing\ndescription: ${lang === 'ko' ? '연구노트 기본 논문 작성 스킬' : 'Research Note built-in paper-writing skill'}\n---\n\n${guide}`
-    orca.files?.saveAs({ suggestedName: 'paper-writing-skill.zip', mimeType: 'application/zip', data: writeZip([{ path: 'paper-writing/SKILL.md', text }]) }).catch(() => {})
-  }
-  const box = ui.paperSkillOpen
-    ? h(
-        'div',
-        { class: 'pskill' },
-        h('p', { class: 'muted small' }, t('h.pskill.help')),
-        h(
-          'div',
-          {
-            class: `dropzone ${ui.dragOver ? 'over' : ''}`,
-            ondragover: (e: DragEvent) => {
-              e.preventDefault()
-              if (!ui.dragOver) { ui.dragOver = true; render() }
-            },
-            ondragleave: () => { ui.dragOver = false; render() },
-            ondrop: (e: DragEvent) => {
-              e.preventDefault()
-              ui.dragOver = false
-              void takePaperSkill(e.dataTransfer?.files)
-            }
-          },
-          h('span', null, t('h.skill.drop')),
-          button(t('h.skill.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
-          picker
-        ),
-        h(
-          'div',
-          { class: 'rrow' },
-          button(t('h.pskill.download'), download, 'btn small ghost', { disabled: !orca.files }),
-          sk ? button(t('h.pskill.reset'), () => applyPaperSkill(null), 'btn small', { disabled: !editable() }) : null,
-          h('span', { class: 'grow' }),
-          button(t('h.skill.close'), () => { ui.paperSkillOpen = false; render() }, 'btn small ghost')
-        )
-      )
-    : null
-  return h(
-    'section',
-    { class: 'sec paper' },
-    h(
-      'div',
-      { class: 'sechead' },
-      h('div', null, h('h2', null, t('h.pskill.title')), h('p', { class: 'muted small' }, t('h.pskill.desc')))
-    ),
-    h(
-      'div',
-      { class: 'rrow' },
-      h('strong', null, sk ? sk.title : t('h.pskill.builtin')),
-      h('span', { class: `badge ${sk ? 'ai' : ''}` }, t(sk ? 'h.skill.custom' : 'h.skill.builtin')),
-      sk?.files.length ? h('span', { class: 'muted small' }, t('h.skill.files', { n: sk.files.length })) : null,
-      button(t('h.skill.change'), () => { ui.paperSkillOpen = !ui.paperSkillOpen; render() }, 'btn small', { 'aria-expanded': ui.paperSkillOpen ? 'true' : 'false' })
-    ),
-    sk?.description ? h('p', { class: 'muted small' }, sk.description) : null,
-    box
-  )
-}
-
 /** What the writing follows, and each section's state. */
 function paperProgress(): HTMLElement {
   const p = hub.paper
@@ -3327,14 +3326,14 @@ function paperWrite(): HTMLElement[] {
       { class: 'rrow' },
       ready(p.sections.length > 0, t('h.paper.readyOutline', { n: p.sections.length, points })),
       ready(!!p.template, p.template ? t('h.paper.readyTemplate', { name: p.template.name }) : t('h.paper.readyNoTemplate')),
-      ready(true, hub.skills.paper ? hub.skills.paper.title : t('h.pskill.builtin')),
+      ready(true, stageSkillOf('paper').title),
       h('span', { class: 'grow' }),
       h('span', { class: 'muted small' }, t('h.paper.cites', { n: cited.length })),
       noPurpose ? h('span', { class: 'badge pending' }, t('h.paper.noPurpose', { n: noPurpose })) : null,
       button(t('h.paper.toLib'), toLib, 'btn small ghost')
     )
   )
-  return [intro, paperFinal(), paperSkillCard(), templateCard(), paperProgress()]
+  return [intro, paperFinal(), templateCard(), paperProgress()]
 }
 
 /** The PDF the paper compiles to: the one rnote.py recorded, else where the template's main file would put it. */

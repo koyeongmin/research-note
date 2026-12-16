@@ -7,6 +7,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
+import { builtinSkillText, type SkillStage } from './skills'
 import { applyHparams, cleanHpPath, hpFormat, HP_CANDIDATES, HP_DIRS, HP_MAX_BYTES, type HpFile } from './hparams'
 import { DOCKER_IMAGES_FORMAT, DOCKER_PS_FORMAT, parseDockerContainers, parseDockerImages, type DockerContainer, type DockerImage } from './runner'
 import {
@@ -48,6 +49,7 @@ export const paths = (root: string) => ({
   helper: join(root, DIR, 'rnote.py'),
   guide: join(root, DIR, 'AGENT_GUIDE.md'),
   paperGuide: join(root, DIR, 'PAPER_GUIDE.md'),
+  skills: join(root, DIR, 'skills'),
   dashboard: join(root, DIR, DASHBOARD_FILE),
   hub: join(root, DIR, HUB_FILE)
 })
@@ -148,6 +150,30 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   const tmp = `${file}.${process.pid}.tmp`
   await fs.writeFile(tmp, text, 'utf8')
   await fs.rename(tmp, file)
+}
+
+/** The tabs whose built-in skill is a file in .rnote/skills/ (the paper's is .rnote/PAPER_GUIDE.md). */
+export const SKILL_FILE_STAGES: SkillStage[] = ['design', 'experiment', 'analysis', 'library']
+
+/** Writes the built-in skills into .rnote/skills/<tab>.md for `rnote.py skill <tab>`; returns the files changed. */
+async function writeSkillFiles(root: string, lang: Lang): Promise<string[]> {
+  const dir = paths(root).skills
+  await fs.mkdir(dir, { recursive: true })
+  const done: string[] = []
+  for (const stage of SKILL_FILE_STAGES) {
+    const file = join(dir, `${stage}.md`)
+    const next = builtinSkillText(stage, lang)
+    let current: string | null = null
+    try {
+      current = await fs.readFile(file, 'utf8')
+    } catch {
+      current = null
+    }
+    if (current === next) continue
+    await writeAtomic(file, next)
+    done.push(file)
+  }
+  return done
 }
 
 /**
@@ -313,6 +339,7 @@ export async function setup(root: string, opts: { agentFiles: boolean; lang?: La
   await writeAtomic(p.helper, rnotePy)
   await writeAtomic(p.guide, TEMPLATES[lang].guide)
   await writeAtomic(p.paperGuide, TEMPLATES[lang].paper)
+  await writeSkillFiles(root, lang)
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)
   if (opts.agentFiles) {
@@ -375,6 +402,8 @@ export async function refreshTools(root: string): Promise<string[]> {
       await writeAtomic(p.paperGuide, next)
       done.push(p.paperGuide)
     }
+    // the built-in skills came later still: in the agent guide's language
+    done.push(...(await writeSkillFiles(root, guideLang)))
   }
   for (const name of ['CLAUDE.md', 'AGENTS.md']) {
     await rewrite(join(root, name), (cur) => {

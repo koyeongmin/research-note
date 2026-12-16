@@ -4,8 +4,8 @@ import { assert, test } from 'orca/testing'
 import { designProgress, designSkill, emptyHub, encodeHub, flowStages, ideaPending, isPristine, legacyFields, liveListener, mergeHub, normalizeHub, type ChatMessage, type FlowStage } from './hub'
 import { buildPrompt, lastMine, waitCommand } from './prompts'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
-import { builtinSkill, parseSkill, readFrontMatter, skillFromFiles } from './skills'
-import { BUILTIN_TASKS, DEFAULT_TASKS, defaultTaskFile, skillTasks } from './skill-tasks'
+import { builtinSkill, builtinSkillText, encodeSkill, normSkill, parseSkill, readFrontMatter, skillFromFiles, skillMarkdown, stageSkill } from './skills'
+import { allTasks, BUILTIN_TASKS, DEFAULT_TASKS, defaultTaskFile, skillTasks, stageTaskIds } from './skill-tasks'
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const msg = (id: string, role: string, text: string): ChatMessage => ({ id, role, text, createdAt: '' })
@@ -25,7 +25,16 @@ test('the built-in skill walks the data flow in both languages', () => {
     assert.ok(s.sections.every((x) => x.title && x.hint))
     assert.ok(!s.body.startsWith('---'))
   }
-  assert.equal(builtinSkill('paper', 'ko'), null)
+  // every tab has a built-in skill
+  for (const [stage, name] of [['experiment', 'experiment'], ['analysis', 'analysis'], ['paper', 'paper-writing'], ['library', 'library']] as const) {
+    for (const lang of ['ko', 'en'] as const) {
+      const s = builtinSkill(stage, lang)
+      assert.equal(s.name, name)
+      assert.equal(s.source, 'builtin')
+      assert.ok(s.title && s.body.length > 200 && !s.body.startsWith('---'), stage)
+    }
+  }
+  assert.equal(builtinSkill('paper', 'en').title, 'Paper writing guide (Research Note)')
 })
 
 test('front matter: scalars, quoted values, a sections list; junk is ignored', () => {
@@ -362,4 +371,53 @@ test('a skill changes, hides and adds AI buttons with its tasks/ files', () => {
   assert.ok(stats.includes('Check the statistics.'))
   assert.ok(stats.includes('데이터 흐름 연결도'))
   assert.ok(stats.includes('먼저 확인') || !hub.createdAt)
+})
+
+test('a skill shown as text and saved again is the same skill; an edit is remembered', () => {
+  for (const lang of ['ko', 'en'] as const) {
+    for (const stage of ['design', 'experiment', 'analysis', 'paper', 'library'] as const) {
+      const sk = builtinSkill(stage, lang)
+      const back = parseSkill(skillMarkdown(sk, stage), [], 'builtin')
+      assert.equal(back.name, sk.name, stage)
+      assert.equal(back.title, sk.title, stage)
+      assert.equal(back.description, sk.description, stage)
+      assert.deepEqual(back.sections, sk.sections, stage)
+      assert.equal(back.body.trim(), sk.body.trim(), stage)
+    }
+    assert.ok(builtinSkillText('analysis', lang).startsWith('---\nname: analysis'))
+  }
+  // a title with a colon or quotes survives the trip
+  const odd = parseSkill('---\nname: x\ntitle: "A: \'b\'"\ndescription: c # d\n---\nbody')
+  assert.equal(parseSkill(skillMarkdown(odd)).title, odd.title)
+  // the time of an edit is kept with the note
+  const edited = { ...parseSkill('---\nname: e\n---\nmine'), edited: '2026-01-01T00:00:00Z' }
+  assert.equal(normSkill(encodeSkill(edited))?.edited, '2026-01-01T00:00:00Z')
+  assert.equal(normSkill(encodeSkill(parseSkill('---\nname: e\n---\nmine')))?.edited, undefined)
+  // a tab without its own skill follows the built-in one
+  assert.equal(stageSkill({}, 'library', 'en').name, 'library')
+  assert.equal(stageSkill({ library: edited }, 'library', 'en').body, 'mine')
+})
+
+test('a tab skill changes only its own tab\'s AI buttons, and can add one there', () => {
+  const lang = 'en'
+  const base = allTasks({}, lang)
+  assert.deepEqual(base.map((x) => x.id), [...BUILTIN_TASKS])
+  assert.deepEqual(stageTaskIds('analysis'), ['analyze'])
+  assert.ok(stageTaskIds('paper').includes('paper-plan') && !stageTaskIds('paper').includes('ref-check'))
+  const analysis = parseSkill('---\nname: a\n---\nbody', [
+    { path: 'tasks/analyze.md', text: '---\ntitle: Compare seeds\n---\nCompare every seed.' },
+    { path: 'tasks/train.md', text: '---\ntitle: Not here\n---\nnope' },
+    { path: 'tasks/plots.md', text: '---\ntitle: Draw plots\nwhere: summary\n---\nDraw the curves.' }
+  ])
+  const got = allTasks({ analysis }, lang)
+  const by = (id: string) => got.find((x) => x.id === id)!
+  assert.equal(by('analyze').title, 'Compare seeds')
+  assert.equal(by('analyze').origin, 'changed')
+  // another tab's button is not the analysis skill's to change
+  assert.equal(by('train').title, base.find((x) => x.id === 'train')!.title)
+  // an added button lands in the skill's own tab
+  assert.equal(by('plots').where, 'analysis')
+  // the design skill still sets the rest
+  const design = parseSkill('---\nname: d\n---\nbody', [{ path: 'tasks/train.md', text: '---\ntitle: Train it\n---\nGo.' }])
+  assert.equal(allTasks({ design, analysis }, lang).find((x) => x.id === 'train')!.title, 'Train it')
 })

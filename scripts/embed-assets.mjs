@@ -1,4 +1,4 @@
-// Copies python/rnote.py and templates/*.md into src/generated/assets.ts, so the worker can
+// Copies python/rnote.py, templates/*.md and templates/*/skills/*.md into src/generated/assets.ts, so the worker can
 // write them into a project without depending on where Orca keeps the plugin's files.
 // Run after editing either: `node scripts/embed-assets.mjs`. src/assets.test.ts fails when stale.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -16,7 +16,13 @@ export function render() {
     paperGuideKo: read('templates/ko/PAPER_GUIDE.md'),
     agentGuideEn: read('templates/en/AGENT_GUIDE.md'),
     agentRulesEn: read('templates/en/agent-rules.md'),
-    paperGuideEn: read('templates/en/PAPER_GUIDE.md')
+    paperGuideEn: read('templates/en/PAPER_GUIDE.md'),
+    skillExperimentKo: read('templates/ko/skills/experiment.md'),
+    skillAnalysisKo: read('templates/ko/skills/analysis.md'),
+    skillLibraryKo: read('templates/ko/skills/library.md'),
+    skillExperimentEn: read('templates/en/skills/experiment.md'),
+    skillAnalysisEn: read('templates/en/skills/analysis.md'),
+    skillLibraryEn: read('templates/en/skills/library.md')
   }
   const body = Object.entries(assets)
     .map(([k, v]) => `export const ${k} = ${JSON.stringify(v)}\n`)

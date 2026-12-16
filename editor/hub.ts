@@ -106,6 +106,8 @@ const ui = {
   flowScroll: null as null | [number, number],
   /** The graph's height when a person resized it (CSS length). */
   flowHeight: '',
+  /** The width the person dragged the graph to (beside the node details). */
+  flowWidth: '',
   chatDraft: '',
   /** Agents this screen started for a conversation, until they wait in the file (listener). */
   launched: new Map<string, { agent: AgentId; at: number }>(),
@@ -1264,6 +1266,7 @@ function flowSectionWith(o: { title: string; help: string; actions: Child[]; mar
     }
   })
   if (ui.flowHeight && !ui.flowFull) canvas.style.height = ui.flowHeight
+  if (ui.flowWidth && o.side) canvas.style.width = ui.flowWidth
   return h(
     'section',
     { class: `sec flowsec ${ui.flowFull ? 'full' : ''}` },
@@ -2915,6 +2918,9 @@ type View = {
   hpChangedOnly?: boolean
   showDiff?: boolean
   mediaStep?: [string, number][]
+  /** The size the person dragged the graph to. */
+  flowW?: string
+  flowH?: string
 }
 const VIEW_KEY = (note: string) => `view:${note}`
 let viewReady = false
@@ -2937,8 +2943,18 @@ function currentView(): View {
     vtab: ui.vtab,
     hpChangedOnly: vs.hpChangedOnly,
     showDiff: vs.showDiff,
-    mediaStep: [...vs.mediaStep]
+    mediaStep: [...vs.mediaStep],
+    flowW: ui.flowWidth || undefined,
+    flowH: ui.flowHeight || undefined
   }
+}
+
+/** A graph the person resized (its bottom-right corner) keeps that size. */
+function keepCanvasSize(): void {
+  const canvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
+  if (!canvas || ui.flowFull) return
+  if (canvas.style.height) ui.flowHeight = canvas.style.height
+  if (canvas.style.width && canvas.parentElement?.classList.contains('fbody')) ui.flowWidth = canvas.style.width
 }
 
 function saveView(): void {
@@ -2969,6 +2985,9 @@ async function restoreView(): Promise<void> {
     if (VTABS.some(([k]) => k === v.vtab)) ui.vtab = v.vtab as VTab
     if (typeof v.hpChangedOnly === 'boolean') vs.hpChangedOnly = v.hpChangedOnly
     if (typeof v.showDiff === 'boolean') vs.showDiff = v.showDiff
+    const px = (x: unknown) => typeof x === 'string' && /^\d{2,5}(\.\d+)?px$/.test(x)
+    if (px(v.flowW)) ui.flowWidth = v.flowW!
+    if (px(v.flowH)) ui.flowHeight = v.flowH!
     if (Array.isArray(v.mediaStep)) for (const e of v.mediaStep.slice(0, 200)) if (Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'number') vs.mediaStep.set(e[0], e[1])
     render()
     const top = typeof v.scroll === 'number' ? v.scroll : 0
@@ -3007,8 +3026,7 @@ function render(): void {
   const logTop = log?.scrollTop ?? 0
   const logAtEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 40
   // a graph the person resized keeps its height
-  const oldCanvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
-  if (oldCanvas && !ui.flowFull && oldCanvas.style.height) ui.flowHeight = oldCanvas.style.height
+  keepCanvasSize()
   // the details beside the graph keep their scroll while the same node stays picked
   const selKey = JSON.stringify(ui.sel)
   const sideKept = selKey === shownSel
@@ -3117,6 +3135,8 @@ async function boot(): Promise<void> {
     if (main) main.style.setProperty('--mainh', `${main.clientHeight}px`)
   })
   document.addEventListener('input', saveView, true)
+  // the end of a drag on the graph's corner
+  document.addEventListener('pointerup', () => { keepCanvasSize(); saveView() }, true)
   reportSeen()
   s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })
 }

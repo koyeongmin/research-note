@@ -65,8 +65,8 @@ metrics). Each tab offers a few common questions above the message box.
   - Drag the dot at a node's bottom onto another node to connect them; press a connection and its × removes it.
     Connections that would send data back in a loop are refused.
   - **+ Node** adds a node of the chosen kind; with a node selected, the new one takes its data.
-  - Drag the empty background to move the view (the middle button works anywhere). **− / + / 100%** zoom (Ctrl or ⌘ + wheel too) and **Fit** shows the whole graph. Drag the graph's bottom corner to
-    make it taller.
+  - Drag the empty background to move the view (the middle button works anywhere). **− / + / 100%** zoom (Ctrl or ⌘ + wheel too) and **Fit** shows the whole graph. Drag the graph's bottom-right corner to
+    change its width and height; the size stays when the note opens again.
   - **Full screen** shows the graph over the whole window, with the selected node, or the conversation, on the right.
     Esc comes back.
 - **Node details**: press a node and, beside the graph, edit its name, kind, status (not yet, discussing, decided),

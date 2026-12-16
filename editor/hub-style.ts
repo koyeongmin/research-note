@@ -386,9 +386,11 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 .fcanvas { position: relative; overflow: auto; height: max(420px, calc(var(--mainh, 100vh) - 330px)); min-height: 240px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--muted-fg) 22%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
 .fsizer { position: relative; }
 /* the graph in a narrow column on the left, the picked node's details beside it */
-.fbody { display: grid; grid-template-columns: fit-content(52%) minmax(300px, 1fr); gap: 12px; align-items: stretch; }
-.fbody > .fcanvas { min-width: 220px; }
-.fside { contain: size; overflow-y: auto; min-height: 0; }
+.fbody { display: flex; gap: 12px; align-items: stretch; }
+/* drag the bottom-right corner to change its width as well as its height */
+.fbody > .fcanvas { flex: 0 0 auto; width: 48%; min-width: 220px; max-width: calc(100% - 372px); resize: both; }
+.fbody .fsizer { margin: 0 auto; }
+.fside { flex: 1 1 0; min-width: 360px; contain: size; overflow-y: auto; overflow-x: hidden; }
 .fside > .sec { margin: 0; box-shadow: none; }
 .fcanvas { cursor: grab; }
 .fcanvas.panning { cursor: grabbing; user-select: none; }
@@ -445,7 +447,8 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 @media (max-width: 980px) {
   .designstage { height: auto; }
   .designgrid { grid-template-columns: 1fr; }
-  .fbody { grid-template-columns: 1fr; }
+  .fbody { flex-direction: column; }
+  .fbody > .fcanvas { width: auto !important; max-width: none; resize: vertical; }
   .fside { contain: none; overflow: visible; }
   .dleft { overflow: visible; }
   .chatpane { height: 70vh; }

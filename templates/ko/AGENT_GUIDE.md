@@ -203,19 +203,28 @@ python .rnote/rnote.py ref                 # 목록 (--research / --paper 로 �
 
 ## 논문 작성 탭
 
-논문은 연구자가 올린 LaTeX 양식에 맞춰 논문 폴더(기본 `paper/`)에 LaTeX로 쓴다. 쓰기 전에 `.rnote/PAPER_GUIDE.md`를 읽고 따른다.
+서브 탭이 둘이다. **① 초안 구성**에는 섹션 순서와, 섹션마다 꼭 넣을 내용(개조식, 한 줄에 하나)과 넣을 참고문헌이 있다.
+연구자가 직접 적기도 하고, 대화에서 정한 것을 AI가 정리하기도 한다. **② 논문 생성**은 이 초안을 따라 연구자가 올린 LaTeX
+양식에 맞춰 논문 폴더(기본 `paper/`)에 LaTeX로 쓴다. 연구자가 올린 작성 스킬이 있으면(`paper --skill`) 그 방법을, 없으면
+`.rnote/PAPER_GUIDE.md`를 따른다.
 
 ```bash
-python .rnote/rnote.py paper                 # 양식, 학회 규칙, 논문 구성, 섹션 상태
+python .rnote/rnote.py paper                 # 양식, 학회 규칙, 작성 스킬, 초안 구성(섹션, 넣을 내용, 넣을 참고문헌), 섹션 상태
+python .rnote/rnote.py paper --skill         # 연구자가 올린 작성 스킬 (--skill-file <경로> 로 딸린 파일)
 python .rnote/rnote.py paper --setup         # 올라온 양식을 논문 폴더에 푼다 (이미 있는 파일은 그대로, --force 로 덮어씀)
-python .rnote/rnote.py paper --plan -        # 논문 구성 (표준 입력)
+python .rnote/rnote.py paper --plan -        # 핵심 주장과 기여 (표준 입력)
+python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["최근 CNN은 빠르게 발전", "..."], "refs": ["he2016deep"]}'
 python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
+python .rnote/rnote.py paper --order abstract,intro,method,results   # 섹션 순서
 python .rnote/rnote.py paper --refs          # \cite와 .bib을 읽어 참고문헌 탭의 "논문 인용"에 맞춘다
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "잔차 연결을 처음 제안한 논문으로 인용" --verified
 ```
 
 - 숫자는 기록(`analysis`, `show`, `runs`)에서만 가져온다. 확인하지 않은 문헌은 인용하지 않는다.
 - 섹션 상태는 `todo | outline | draft | polished`. 연구자가 쓴 문장과 `polished` 섹션은 다시 쓰지 않는다.
+- 초안 구성에서 연구자가 적은 줄은 지우거나 고치지 않는다. 더할 때는 `add_points`를 쓴다(`points`는 목록 전체를 바꾼다).
+  `refs`는 참고문헌 id나 BibTeX 키의 목록 전체다. 없는 문헌은 먼저 확인해서 `ref add`로 더한다.
+- 논문을 쓸 때는 섹션마다 적힌 내용을 빠짐없이 문단으로 담고, 적힌 참고문헌을 그 섹션에서 인용한다.
 
 ## 하지 말 것
 

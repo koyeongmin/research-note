@@ -1397,7 +1397,19 @@ def unpack_template(root: str, force: bool = False) -> Dict[str, Any]:
     return out
 
 
-def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[Any]] = None, remove: Optional[List[str]] = None) -> bool:
+def _clean_points(v: Any) -> List[str]:
+    """A section's bullets: a list, or text with one per line; "- ", "• ", "1. " dropped."""
+    items = v if isinstance(v, list) else str(v or "").split("\n")
+    out = []
+    for x in items:
+        x = re.sub(r"^\s*(?:[-•*·]|\d+[.)])\s+", "", str(x if x is not None else "")).strip()[:1000]
+        if x:
+            out.append(x)
+    return out[:60]
+
+
+def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[Any]] = None, remove: Optional[List[str]] = None,
+               order: Optional[List[str]] = None) -> bool:
     if not os.path.exists(_hub_path(root)):
         raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요.", "There is no research note (.rnote/project.rnote)."))
     by = _agent_caller()
@@ -1407,7 +1419,24 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
             raise SystemExit(_say(f"섹션은 id가 있는 JSON 객체여야 해요: {raw!r}", f"A section is a JSON object with an id: {raw!r}"))
         if "status" in raw and raw["status"] not in PAPER_SECTION_STATUSES:
             raise SystemExit(_say(f"섹션 상태는 {', '.join(PAPER_SECTION_STATUSES)} 중 하나예요.", f"A section status is one of {', '.join(PAPER_SECTION_STATUSES)}."))
+        if "refs" in raw and not isinstance(raw["refs"], list):
+            raise SystemExit(_say("refs는 참고문헌 id나 BibTeX 키의 목록이에요.", "refs is a list of reference ids or BibTeX keys."))
         clean.append(raw)
+    hub0 = _read_hub(root) or {}
+    known = [r for r in ((hub0.get("design") or {}).get("references") or []) if isinstance(r, dict)]
+    for raw in clean:
+        if "refs" not in raw:
+            continue
+        ids = []
+        for x in raw["refs"]:
+            x = str(x or "").strip()
+            ref = _find_ref(known, rid=x) or _find_ref(known, key=x)
+            if not ref:
+                raise SystemExit(_say(f"참고문헌 '{x}'가 없어요. 먼저 python .rnote/rnote.py ref add --title \"...\" --url \"...\" 로 확인한 문헌을 더하고 그 id를 쓰세요 (목록: rnote.py ref).",
+                                      f"No reference '{x}'. Add the verified reference first with python .rnote/rnote.py ref add --title \"...\" --url \"...\" and use its id (list: rnote.py ref)."))
+            if ref["id"] not in ids:
+                ids.append(ref["id"])
+        raw["refs"] = ids[:40]
 
     def change(hub: Dict[str, Any]) -> bool:
         p = dict(_paper(hub))
@@ -1421,10 +1450,17 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
         secs = [x for x in (p.get("sections") or []) if isinstance(x, dict)]
         for raw in clean:
             at = next((i for i, x in enumerate(secs) if x.get("id") == raw["id"]), None)
-            sec = dict(secs[at]) if at is not None else {"id": raw["id"], "title": raw["id"], "status": "todo", "note": ""}
+            sec = dict(secs[at]) if at is not None else {"id": raw["id"], "title": raw["id"], "status": "todo", "note": "", "points": [], "refs": []}
             for k in ("title", "note"):
                 if k in raw:
                     sec[k] = str(raw[k]).strip()[:4000 if k == "note" else 200]
+            if "points" in raw:
+                sec["points"] = _clean_points(raw["points"])
+            if "add_points" in raw:
+                have = [str(x).strip() for x in (sec.get("points") or []) if str(x).strip()]
+                sec["points"] = (have + [x for x in _clean_points(raw["add_points"]) if x not in have])[:60]
+            if "refs" in raw:
+                sec["refs"] = raw["refs"]
             if "status" in raw:
                 sec["status"] = raw["status"]
             sec.pop("by", None)
@@ -1436,6 +1472,9 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
                 secs[at] = sec
         if remove:
             secs = [x for x in secs if x.get("id") not in remove]
+        if order:
+            rank = {sid: i for i, sid in enumerate(order)}
+            secs = sorted(secs, key=lambda x: rank.get(x.get("id"), len(rank) + secs.index(x)))
         p["sections"] = secs
         if json.dumps(p, sort_keys=True) == before:
             return False
@@ -1570,12 +1609,13 @@ def sync_paper_refs(root: str) -> Dict[str, Any]:
             if any(u.get("kind") == "paper" and not u.get("what") for u in keep):
                 out["noPurpose"].append(key)
         # references no longer cited lose their paper uses; one left with nothing (no other use, no
-        # note) came from the paper alone and goes with it
+        # note, not planned for a section in the outline) came from the paper alone and goes with it
+        planned = {r for sec in (_paper(hub).get("sections") or []) if isinstance(sec, dict) for r in (sec.get("refs") or [])}
         for ref in list(refs):
             if isinstance(ref, dict) and ref.get("key") and ref["key"] not in cites:
                 uses = [u for u in (ref.get("uses") or []) if isinstance(u, dict)]
                 ref["uses"] = [u for u in uses if u.get("kind", "research") != "paper"]
-                if not ref["uses"] and not str(ref.get("note") or "").strip():
+                if not ref["uses"] and not str(ref.get("note") or "").strip() and ref.get("id") not in planned:
                     refs.remove(ref)
                     out.setdefault("dropped", []).append(ref["key"])
         return json.dumps(refs, sort_keys=True) != before
@@ -1598,13 +1638,55 @@ def paper_text(root: str) -> str:
         lines.append(_say("양식: 없음 (연구노트의 논문 작성 탭에서 LaTeX 양식을 올려요)", "Template: none (upload a LaTeX template in the research note's Paper tab)"))
     if p.get("guide"):
         lines += ["", _say("학회 규칙:", "Venue rules:"), str(p["guide"])]
-    lines += ["", _say("논문 구성", "Plan") + (f" ({p['planBy']})" if p.get("planBy") else "") + ":", str(p.get("plan") or _say("(아직 없음)", "(none yet)")), "", _say("섹션:", "Sections:")]
+    skill = _paper_skill(hub)
+    lines.append(_say("작성 스킬: ", "Writing skill: ") + (
+        _say(f"연구자가 올린 \"{skill.get('title') or skill.get('name')}\" — rnote.py paper --skill 로 읽고 따라요 (PAPER_GUIDE.md의 숫자·인용 규칙은 그대로 지켜요)",
+             f"\"{skill.get('title') or skill.get('name')}\", uploaded by the researcher — read it with rnote.py paper --skill and follow it (the number and citation rules of PAPER_GUIDE.md still hold)")
+        if skill else _say("기본 (.rnote/PAPER_GUIDE.md)", "built-in (.rnote/PAPER_GUIDE.md)")))
+    lines += ["", _say("논문 구성", "Plan") + (f" ({p['planBy']})" if p.get("planBy") else "") + ":", str(p.get("plan") or _say("(아직 없음)", "(none yet)")), "",
+              _say("초안 구성 (섹션 순서, 섹션마다 꼭 넣을 내용과 넣을 참고문헌):", "Outline (section order, what each section must say, and what it should cite):")]
+    refs = {r.get("id"): r for r in ((hub or {}).get("design") or {}).get("references") or [] if isinstance(r, dict)}
+    n = 0
     for sec in p.get("sections") or []:
-        if isinstance(sec, dict):
-            lines.append(f"  {sec.get('id')} [{sec.get('status', 'todo')}] {sec.get('title')}" + (f" — {sec['note']}" if sec.get("note") else ""))
-    if not p.get("sections"):
+        if not isinstance(sec, dict):
+            continue
+        n += 1
+        lines.append(f"{n}. {sec.get('title')}  (id {sec.get('id')}, {sec.get('status', 'todo')}" + (f", {sec['by']}" if sec.get("by") else "") + ")")
+        for pt in sec.get("points") or []:
+            if str(pt).strip():
+                lines.append(f"   - {str(pt).strip()}")
+        for rid in sec.get("refs") or []:
+            r = refs.get(rid)
+            if r:
+                lines.append(_say("   [인용] ", "   [cite] ") + f"{rid}" + (f" ({r['key']})" if r.get("key") else "") + f": {r.get('title') or r.get('url') or ''}")
+        if sec.get("note"):
+            lines.append(_say("   메모: ", "   note: ") + str(sec["note"]))
+    if not n:
         lines.append(_say("  (아직 없음)", "  (none yet)"))
     return "\n".join(lines)
+
+
+def _paper_skill(hub: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    skills = (hub or {}).get("skills")
+    sk = skills.get("paper") if isinstance(skills, dict) else None
+    return sk if isinstance(sk, dict) and str(sk.get("body") or "").strip() else {}
+
+
+def paper_skill_text(root: str, file: str = "") -> str:
+    """The paper-writing skill the researcher uploaded in the Paper tab, or one of its files."""
+    sk = _paper_skill(_read_hub(root))
+    if not sk:
+        return _say("올린 논문 작성 스킬이 없어요. 기본 안내 .rnote/PAPER_GUIDE.md 를 따라요.",
+                    "No paper-writing skill was uploaded; follow the built-in .rnote/PAPER_GUIDE.md.")
+    files = [f for f in (sk.get("files") or []) if isinstance(f, dict) and f.get("path")]
+    if file:
+        hit = next((f for f in files if f.get("path") == file), None)
+        if not hit:
+            raise SystemExit(_say(f"스킬에 {file} 파일이 없어요. 있는 파일: ", f"The skill has no file {file}. Its files: ") + (", ".join(str(f["path"]) for f in files) or "-"))
+        return str(hit.get("text") or "")
+    head = f"# {sk.get('title') or sk.get('name')}" + (f"\n{sk['description']}" if sk.get("description") else "")
+    tail = (_say("\n\n함께 온 파일 (rnote.py paper --skill-file <경로>로 읽어요): ", "\n\nFiles that came with it (read with rnote.py paper --skill-file <path>): ") + ", ".join(str(f["path"]) for f in files)) if files else ""
+    return head + "\n\n" + str(sk.get("body") or "") + tail
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -3968,8 +4050,9 @@ def cmd_paper(args: argparse.Namespace) -> None:
         except ValueError as exc:
             raise SystemExit(_say(f"--section은 JSON이어야 해요: {exc}", f"--section must be JSON: {exc}"))
         sections += got if isinstance(got, list) else [got]
-    if plan is not None or sections or args.remove_section:
-        changed = edit_paper(root, plan, sections, args.remove_section or [])
+    order = [x.strip() for x in (args.order or "").split(",") if x.strip()]
+    if plan is not None or sections or args.remove_section or order:
+        changed = edit_paper(root, plan, sections, args.remove_section or [], order)
         print(_say("논문 구성을 적었어요." if changed else "바뀐 것이 없어요.", "Wrote the paper plan." if changed else "Nothing changed."))
         did = True
     if args.refs:
@@ -3985,6 +4068,9 @@ def cmd_paper(args: argparse.Namespace) -> None:
             print(_say("  용도가 비어 있는 인용: ", "  Citations with no purpose yet: ") + ", ".join(out["noPurpose"])
                   + _say("\n  → rnote.py ref use <키> --paper --where \"<섹션>\" --what \"<이 문헌을 왜 인용했는지>\"",
                          "\n  → rnote.py ref use <key> --paper --where \"<section>\" --what \"<why it is cited>\""))
+    if args.skill or args.skill_file:
+        print(paper_skill_text(root, args.skill_file or ""))
+        did = True
     if not did:
         print(paper_text(root))
 
@@ -4208,8 +4294,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--setup", action="store_true", help="unpack the uploaded LaTeX template into the paper folder (files already there stay)")
     sp.add_argument("--force", action="store_true", help="with --setup: overwrite files already there")
     sp.add_argument("--plan", help="the paper's story: title, main claim, contributions, which results show them ('-' reads stdin)")
-    sp.add_argument("--section", action="append", metavar="JSON", help='add or change a section: {"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}')
+    sp.add_argument("--section", action="append", metavar="JSON",
+                    help='add or change a section: {"id": "intro", "title": "Introduction", "status": "outline", "note": "...", '
+                         '"points": ["what it must say", "..."], "add_points": ["kept bullets stay, these are added"], "refs": ["<reference id or key>"]}')
     sp.add_argument("--remove-section", action="append", metavar="ID")
+    sp.add_argument("--order", metavar="ID,ID,...", help="put the sections in this order (ids not named keep their place after them)")
+    sp.add_argument("--skill", action="store_true", help="print the paper-writing skill the researcher uploaded (else: say the built-in .rnote/PAPER_GUIDE.md applies)")
+    sp.add_argument("--skill-file", metavar="PATH", help="print one file that came with the uploaded paper skill")
     sp.add_argument("--refs", action="store_true", help="read the paper's \\cite commands and .bib files into the References tab")
     sp.set_defaults(func=cmd_paper)
 

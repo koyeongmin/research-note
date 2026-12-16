@@ -144,8 +144,8 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/apply.md` | Have the AI apply my edits to code (a draft in the Experiments tab) | sent in the chat |
 | `tasks/hparams.md` | Have the AI gather the hyperparameters (Experiments tab) | sent in the chat |
 | `tasks/analyze.md` | Have the AI classify and interpret (Analysis tab) | sent in the chat |
-| `tasks/paper-plan.md` | Plan the paper with the AI (Paper tab) | sent in the chat |
-| `tasks/paper-draft.md` | Have the AI draft the paper (Paper tab) | sent in the chat |
+| `tasks/paper-plan.md` | Outline the sections with the AI (Paper tab · Outline) | sent in the chat |
+| `tasks/paper-draft.md` | Have the AI write the paper (Paper tab · Write) | sent in the chat |
 | `tasks/paper-polish.md` | Have the AI remove AI tells (Paper tab) | sent in the chat |
 | `tasks/paper-check.md` | Have the AI audit claims and citations (Paper tab) | sent in the chat |
 | `tasks/paper-refs.md` | Have the AI sort the paper's citations (References tab) | sent in the chat |
@@ -337,31 +337,50 @@ The **Analysis** tab gathers every version that finished training (drafts are le
 ## Paper tab
 
 The **Paper** tab writes the paper in the venue's **LaTeX template**, from the design, the experiment records and the
-analysis. The text is LaTeX in the project's paper folder (`paper/` by default); the note keeps the template, the plan
-and each section's status.
+analysis, in two sub-tabs. The text is LaTeX in the project's paper folder (`paper/` by default); the note keeps the
+outline, the template and each section's status.
 
+**① Outline** sets the skeleton of the paper. Write it yourself, or talk it over with the AI in the conversation on the
+right and it puts it here.
+
+- **Sections**: add them with `+ Add section`, or start from an ML conference set (Abstract, Introduction, Related Work,
+  Method, Experiments, Conclusion) or a journal set (Abstract, Introduction, Methods, Results, Discussion, Conclusion);
+  reorder with ↑↓. The venue and paper language are set here too.
+- **Points**: what each section must say, as bullet points, one per line. Enter adds the next line, Backspace on an empty
+  line removes it, and a pasted list is split into lines. For example, Abstract: "why computer vision matters", "CNNs have
+  advanced quickly", "our method solves …", "good results on … benchmarks".
+- **References to cite**: pick from the References tab, or type a title or link to add a new one. The writing cites them
+  in that section.
+- **Main claim and contributions** (optional): the one claim, the contributions and their evidence.
+- AI button **Outline the sections**: reads the records and the venue and fills in sections, points and references.
+  Lines you wrote stay; the AI adds after them.
+
+**② Write** writes the paper from the outline.
+
+- **Writing skill**: the built-in one is the Research Note paper guide (`.rnote/PAPER_GUIDE.md`). Upload another
+  paper-writing skill (a SKILL.md, or the skill folder as a .zip) and the AI follows it (it reads it with
+  `rnote.py paper --skill`), still taking numbers only from the records, citing only verified literature and keeping the
+  template. You can download the built-in skill, change it and upload it.
 - **LaTeX template**: drop the template `.zip` (or a single `.tex`, up to 4 MB). The main file (the one with
   `\documentclass`) is found and shown with the file list. The template is held in the note and unpacked into the paper
   folder by `rnote.py paper --setup` on the machine with the project when the AI starts (server projects work too).
   Files already there are never overwritten; entries pointing outside the folder and links are skipped.
-- **Venue, paper language, paper folder, venue rules** (page limit, anonymous review, required sections …): the AI
-  follows them.
-- **Plan**: the one claim, the contributions with their evidence (versions, tables, figures), figures and tables,
-  experiments still needed.
-- **Sections**: each with a status (to do · outline · draft · polished) and notes. The AI doesn't rewrite polished
-  sections or sentences you wrote.
-- AI buttons: **Plan the paper**, **Draft the paper** (LaTeX in the template, verified citations, compile), **Remove AI
-  tells** (inflated words, AI-favoured phrasing and decorative structure rewritten in an academic register; numbers,
-  citations and claim strength untouched), **Audit claims and citations** (every claim backed by the records, every
-  citation real).
+- **Paper folder, venue rules** (page limit, anonymous review, required sections …): the AI follows them.
+- **Sections**: each with its number of points and references, a status (to do · outline · draft · polished) and a
+  progress note. The AI doesn't rewrite polished sections or sentences you wrote.
+- AI buttons: **Write the paper** (the outline's sections in order, every point of a section in its text and its
+  references cited there, LaTeX in the template, verified citations, compile), **Remove AI tells** (inflated words,
+  AI-favoured phrasing and decorative structure rewritten in an academic register; numbers, citations and claim strength
+  untouched), **Audit claims and citations** (every claim backed by the records, every citation real).
 
 The AI follows the project's `.rnote/PAPER_GUIDE.md`, written for this project from public paper-writing skills
 (Orchestra-Research `ml-paper-writing`, Master-cai Research-Paper-Writing-Skills, PaperOrchestra) and AI-tell removal
 skills (academic-humanizer, humanizer, im-not-ai); all MIT or Apache-2.0, credited at the end of the guide. The core:
 numbers only from the records, only citations verified on Semantic Scholar, arXiv or the DOI, and the template as it is.
 
-Command line: `rnote.py paper` (status), `--setup [--force]`, `--plan "..."` (`-` reads stdin), `--section '<JSON>'`,
-`--remove-section <id>`, `--refs` (sync citations).
+Command line: `rnote.py paper` (status and outline), `--setup [--force]`, `--plan "..."` (`-` reads stdin),
+`--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id or key>"]}'` (`points` replaces the whole list),
+`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill`, `--skill-file <path>`.
 
 ## References tab
 

@@ -209,20 +209,28 @@ python .rnote/rnote.py ref                 # the list (--research / --paper for 
 
 ## The paper tab
 
-The paper is written in LaTeX in the paper folder (`paper/` by default), following the LaTeX template the researcher
-uploaded. Read and follow `.rnote/PAPER_GUIDE.md` before writing.
+It has two sub-tabs. **① Outline** holds the section order and, for each section, what it must say (bullet points, one per
+line) and what it should cite. The researcher writes there, and the AI puts there what the conversation settled. **② Write**
+writes the paper in LaTeX in the paper folder (`paper/` by default) from that outline, following the LaTeX template the
+researcher uploaded. Follow the writing skill the researcher uploaded if there is one (`paper --skill`), else `.rnote/PAPER_GUIDE.md`.
 
 ```bash
-python .rnote/rnote.py paper                 # template, venue rules, plan, section status
+python .rnote/rnote.py paper                 # template, venue rules, writing skill, outline (sections, points, references), section status
+python .rnote/rnote.py paper --skill         # the writing skill the researcher uploaded (--skill-file <path> for its files)
 python .rnote/rnote.py paper --setup         # unpack the uploaded template into the paper folder (existing files kept; --force overwrites)
-python .rnote/rnote.py paper --plan -        # the paper plan (stdin)
+python .rnote/rnote.py paper --plan -        # main claim and contributions (stdin)
+python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["CNNs have advanced quickly", "..."], "refs": ["he2016deep"]}'
 python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
+python .rnote/rnote.py paper --order abstract,intro,method,results   # section order
 python .rnote/rnote.py paper --refs          # read \cite and the .bib into the References tab's "Paper" list
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "cited as the paper that introduced residual connections" --verified
 ```
 
 - Take numbers only from the records (`analysis`, `show`, `runs`). Never cite literature you haven't verified.
 - Section statuses are `todo | outline | draft | polished`. Don't rewrite sentences the researcher wrote or `polished` sections.
+- Never remove or change the researcher's lines in the outline; add yours with `add_points` (`points` replaces the whole list).
+  `refs` is the whole list of reference ids or BibTeX keys; add a missing reference with `ref add` after verifying it.
+- When writing, put every point listed for a section into its text as paragraphs, and cite the section's references there.
 
 ## Don't
 

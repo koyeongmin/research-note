@@ -4,10 +4,13 @@ Rules for writing the paper in the Research Note **Paper tab**. The paper is wri
 researcher uploaded, in the project's paper folder (`paper/` by default). This guide was written for this project from the
 public skills listed under "Sources".
 
+If the researcher uploaded another writing skill in the Paper tab (`rnote.py paper --skill`), follow that skill for how to
+write, and keep sections 2 (template), 5 (numbers) and 6 (citations) of this guide.
+
 ## 1. Read first
 
 ```bash
-python .rnote/rnote.py paper            # template, language, venue, venue rules, plan, section status
+python .rnote/rnote.py paper            # template, language, venue, venue rules, writing skill, outline, section status
 python .rnote/rnote.py paper --setup    # unpack the uploaded LaTeX template into the paper folder (existing files are kept)
 python .rnote/rnote.py analysis         # each version's headline metric, verdict and reading, and the overall reading
 python .rnote/rnote.py list             # versions and their results
@@ -32,8 +35,14 @@ The research design is in `design` of `.rnote/project.rnote` (the data-flow grap
 - Decide the **one claim** the paper makes and the **2-4 contributions** that support it. Pair every contribution with its
   evidence (a table, a figure, a version comparison). Drop contributions with no evidence.
 - A reader of the first page alone (title, abstract, Figure 1, introduction) should know what was done, why, and what was shown.
-- Record the plan and section status with `rnote.py paper --plan "..."` and
-  `--section '{"id": "intro", "title": "Introduction", "status": "outline", "note": "..."}'`.
+- The Paper tab's **① Outline** is the skeleton of the story: the section order and, for each section, what it must say
+  (bullet points) and what it should cite. Read it with `rnote.py paper`; organise it with
+  `--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id or key>"]}'` and `--order`. Never remove or change the
+  researcher's lines. Keep the main claim and contributions short in `--plan`.
+- When writing, write the outline's sections in its order, put every point listed for a section into its text as paragraphs
+  (not the bullets as they are), and cite the section's references there. Add no claim the outline doesn't have; tell the
+  researcher about points you couldn't cover.
+- Record section status with `--section '{"id": "intro", "status": "draft", "note": "..."}'`.
   Statuses: `todo` · `outline` · `draft` · `polished`.
 
 Per section:

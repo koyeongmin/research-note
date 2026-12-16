@@ -35,9 +35,11 @@ import {
   type JobStart,
   type JobStatus,
   type JobUse,
-  DEFAULT_PAPER_SECTIONS,
   PAPER_SECTION_STATUSES,
   PAPER_UPLOAD_MAX,
+  PAPER_POINTS_MAX,
+  PAPER_SECTION_PRESETS,
+  cleanPoints,
   paperDirOk,
   type PaperSection,
   type PaperSectionStatus,
@@ -46,7 +48,8 @@ import {
   type Reference,
   type RefUse
 } from '../src/hub'
-import { findMainTex, isMainTex, libraryRefs, refMatches, safeMember, templateFiles, usesOf, type LibTab } from '../src/paper'
+import { findMainTex, isMainTex, libraryRefs, refMatches, safeMember, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
+import { paperGuideEn, paperGuideKo } from '../src/generated/assets'
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
@@ -71,6 +74,7 @@ import { fmtDate, statusLabel } from '../src/format'
 import { hubCss } from './hub-style'
 
 type Stage = 'design' | 'experiment' | 'analysis' | 'paper' | 'library'
+type PaperTab = 'outline' | 'write'
 type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
 const STAGES: [Stage, MessageKey][] = [
   ['design', 'h.stage.design'],
@@ -103,6 +107,12 @@ const ui = {
   /** The References tab's sub-tab, and its search. */
   libTab: 'research' as LibTab,
   libQuery: '',
+  /** The Paper tab's sub-tab: the outline (sections, bullets, references) or the writing. */
+  paperTab: 'outline' as PaperTab,
+  /** The paper's skill box is open (to change the writing skill). */
+  paperSkillOpen: false,
+  /** What is typed in each section's "new reference" box. */
+  refDraft: {} as Record<string, string>,
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
@@ -2925,8 +2935,6 @@ function templateCard(): HTMLElement {
     h(
       'div',
       { class: 'pgrid' },
-      h('label', null, h('span', { class: 'muted small' }, t('h.paper.venue')), input('paper:venue', p.venue, t('h.paper.venuePh'), (v) => update((d) => { d.paper.venue = v }))),
-      h('label', null, h('span', { class: 'muted small' }, t('h.paper.lang')), select('paper:lang', p.lang, [['en', 'English'], ['ko', '한국어']], (v) => update((d) => { d.paper.lang = v === 'ko' ? 'ko' : 'en' }, true), t('h.paper.lang'))),
       h('label', null, h('span', { class: 'muted small' }, t('h.paper.dir')), input('paper:dir', p.dir, 'paper', (v) => {
         const dir = v.trim().replace(/\/+$/, '')
         if (paperDirOk(dir)) update((d) => { d.paper.dir = dir })
@@ -2936,26 +2944,326 @@ function templateCard(): HTMLElement {
   )
 }
 
-function paperSections(): HTMLElement {
+/** The section with this id in a draft of the note. */
+function secOf(d: Hub, id: string): PaperSection | undefined {
+  return d.paper.sections.find((x) => x.id === id)
+}
+
+/** Changes a section the person edited (an agent's mark on it goes). */
+function editSec(id: string, fn: (s: PaperSection) => void, rerender = false): void {
+  update((d) => {
+    const s = secOf(d, id)
+    if (!s) return
+    fn(s)
+    delete s.by
+  }, rerender)
+}
+
+function focusLater(key: string): void {
+  requestAnimationFrame(() => {
+    const el = app.querySelector<HTMLInputElement>(`[data-focus="${CSS.escape(key)}"]`)
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
+}
+
+function newSectionId(d: Hub, base: string): string {
+  const stem = (base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 's').slice(0, 30)
+  let id = stem
+  for (let n = 2; d.paper.sections.some((x) => x.id === id); n++) id = `${stem}-${n}`
+  return id
+}
+
+/** One bullet of a section: Enter adds the next, Backspace on an empty one removes it, a pasted
+ *  list becomes one bullet per line. */
+function pointRow(sec: PaperSection, i: number): HTMLElement {
+  const key = `po:${sec.id}:${i}`
+  const el = input(key, sec.points[i], t('h.paper.pointPh'), (v) => editSec(sec.id, (x) => { x.points[i] = v }), {
+    class: 'opoint',
+    onkeydown: (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      const value = (e.target as HTMLInputElement).value
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        editSec(sec.id, (x) => { x.points.splice(i + 1, 0, '') }, true)
+        focusLater(`po:${sec.id}:${i + 1}`)
+      } else if (e.key === 'Backspace' && !value) {
+        e.preventDefault()
+        editSec(sec.id, (x) => { x.points.splice(i, 1) }, true)
+        if (i > 0) focusLater(`po:${sec.id}:${i - 1}`)
+      }
+    },
+    onpaste: (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      if (!text.includes('\n')) return
+      e.preventDefault()
+      const lines = cleanPoints(text)
+      if (!lines.length) return
+      editSec(sec.id, (x) => {
+        // after a bullet with text, else in place of the empty one
+        if ((x.points[i] ?? '').trim()) x.points.splice(i + 1, 0, ...lines)
+        else x.points.splice(i, 1, ...lines)
+        x.points = x.points.slice(0, PAPER_POINTS_MAX)
+      }, true)
+    }
+  })
+  return h(
+    'div',
+    { class: 'orow' },
+    h('span', { class: 'odot', 'aria-hidden': 'true' }, '•'),
+    el,
+    button('×', () => editSec(sec.id, (x) => { x.points.splice(i, 1) }, true), 'icon', { title: t('h.paper.pointRemove'), 'aria-label': t('h.paper.pointRemove'), disabled: !editable() })
+  )
+}
+
+function refShort(r: Reference): string {
+  const title = r.title.trim() || r.url.trim() || r.key || r.id
+  const short = title.length > 60 ? `${title.slice(0, 59)}…` : title
+  const who = shortAuthors(r.authors)
+  return [short, [who, r.year].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
+}
+
+/** The references a section should cite: chips, a picker of the note's references, and a box
+ *  that adds a new one (a title, or a link). */
+function sectionRefs(sec: PaperSection): HTMLElement {
+  const all = hub.design.references
+  const byId = new Map(all.map((r) => [r.id, r]))
+  const mine = sec.refs.map((id) => byId.get(id)).filter((r): r is Reference => !!r)
+  const rest = all.filter((r) => !sec.refs.includes(r.id))
+  const draft = ui.refDraft[sec.id] ?? ''
+  const addNew = () => {
+    const text = (ui.refDraft[sec.id] ?? '').trim()
+    if (!text) return
+    const isUrl = /^https?:\/\//i.test(text)
+    const id = newId('r')
+    update((d) => {
+      d.design.references.push({ id, title: isUrl ? '' : text, url: isUrl ? text : '', note: '', author: 'me', uses: [] })
+      const s = secOf(d, sec.id)
+      if (s && !s.refs.includes(id)) s.refs.push(id)
+    })
+    ui.refDraft[sec.id] = ''
+    render()
+    focusLater(`pr:${sec.id}:new`)
+  }
+  return h(
+    'div',
+    { class: 'orefs' },
+    h('span', { class: 'muted small' }, t('h.paper.refsLabel')),
+    mine.map((r) =>
+      h(
+        'span',
+        { class: 'chip static oref', title: [r.title, r.authors, r.year, r.venue, r.url].filter(Boolean).join('\n') },
+        r.verified ? h('span', { class: 'ok', 'aria-hidden': 'true' }, '✓ ') : null,
+        refShort(r),
+        button('×', () => editSec(sec.id, (x) => { x.refs = x.refs.filter((y) => y !== r.id) }, true), 'icon', { title: t('h.paper.refUnlink'), 'aria-label': t('h.paper.refUnlink'), disabled: !editable() })
+      )
+    ),
+    rest.length
+      ? select(`pr:${sec.id}:pick`, '', [['', t('h.paper.refPick', { n: rest.length })], ...rest.map((r): [string, string] => [r.id, refShort(r)])], (v) => {
+          if (v) editSec(sec.id, (x) => { if (!x.refs.includes(v)) x.refs.push(v) }, true)
+        }, t('h.paper.refPickLabel'))
+      : null,
+    input(`pr:${sec.id}:new`, draft, t('h.paper.refNewPh'), (v) => { ui.refDraft[sec.id] = v }, {
+      class: 'orefnew',
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault()
+          addNew()
+        }
+      }
+    }),
+    draft.trim() ? button(t('h.paper.refAdd'), addNew, 'btn small', { disabled: !editable() }) : null
+  )
+}
+
+function outlineCard(sec: PaperSection, i: number, count: number): HTMLElement {
+  const move = (by: number) =>
+    update((d) => {
+      const at = d.paper.sections.findIndex((x) => x.id === sec.id)
+      const to = at + by
+      if (at < 0 || to < 0 || to >= d.paper.sections.length) return
+      const [x] = d.paper.sections.splice(at, 1)
+      d.paper.sections.splice(to, 0, x)
+    }, true)
+  const remove = () => update((d) => { d.paper.sections = d.paper.sections.filter((x) => x.id !== sec.id) }, true)
+  const addPoint = () => {
+    editSec(sec.id, (x) => { x.points.push('') }, true)
+    focusLater(`po:${sec.id}:${sec.points.length}`)
+  }
+  return h(
+    'div',
+    { class: 'osec' },
+    h(
+      'div',
+      { class: 'rrow ohead' },
+      h('span', { class: 'onum' }, String(i + 1)),
+      input(`ps:${sec.id}:title`, sec.title, t('h.paper.secTitle'), (v) => { if (v.trim()) editSec(sec.id, (x) => { x.title = v }) }, { class: 'rtitle' }),
+      sec.by ? h('span', { class: 'badge ai', title: t('h.paper.byTip') }, agentLabel(sec.by)) : null,
+      button('↑', () => move(-1), 'icon', { title: t('h.paper.up'), 'aria-label': t('h.paper.up'), disabled: !editable() || i === 0 }),
+      button('↓', () => move(1), 'icon', { title: t('h.paper.down'), 'aria-label': t('h.paper.down'), disabled: !editable() || i === count - 1 }),
+      button('×', remove, 'icon', { title: t('h.paper.secRemove'), 'aria-label': t('h.paper.secRemove'), disabled: !editable() })
+    ),
+    h('div', { class: 'opoints' }, sec.points.map((_, j) => pointRow(sec, j))),
+    button(`+ ${t('h.paper.addPoint')}`, addPoint, 'btn small ghost', { disabled: !editable() }),
+    sectionRefs(sec)
+  )
+}
+
+/** The outline sub-tab: which sections, what each must say, what each should cite. */
+function paperOutline(): HTMLElement[] {
   const p = hub.paper
   const lang = getLang()
-  const edit = (id: string, fn: (s: PaperSection) => void, rerender = false) =>
+  const preset = (kind: 'conference' | 'journal') =>
     update((d) => {
-      const s = d.paper.sections.find((x) => x.id === id)
-      if (!s) return
-      fn(s)
-      delete s.by
-    }, rerender)
-  const defaults = () =>
-    update((d) => {
-      for (const [id, en, ko] of DEFAULT_PAPER_SECTIONS) if (!d.paper.sections.some((s) => s.id === id)) d.paper.sections.push({ id, title: lang === 'ko' ? ko : en, status: 'todo', note: '' })
+      for (const [id, en, ko] of PAPER_SECTION_PRESETS[kind]) if (!d.paper.sections.some((s) => s.id === id)) d.paper.sections.push({ id, title: lang === 'ko' ? ko : en, status: 'todo', note: '', points: [], refs: [] })
     }, true)
-  const add = () =>
+  const add = () => {
+    let id = ''
     update((d) => {
-      let n = d.paper.sections.length + 1
-      while (d.paper.sections.some((s) => s.id === `s${n}`)) n++
-      d.paper.sections.push({ id: `s${n}`, title: t('h.paper.newSection'), status: 'todo', note: '' })
+      id = newSectionId(d, 'section')
+      d.paper.sections.push({ id, title: t('h.paper.newSection'), status: 'todo', note: '', points: [], refs: [] })
     }, true)
+    focusLater(`ps:${id}:title`)
+  }
+  const points = p.sections.reduce((n, s) => n + s.points.filter((x) => x.trim()).length, 0)
+  const head = h(
+    'section',
+    { class: 'sec paper' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.paper.outline')), h('p', { class: 'muted small' }, t('h.paper.outlineHelp'))),
+      h('div', { class: 'actions' }, taskButton('paper-plan', 'small'))
+    ),
+    h(
+      'div',
+      { class: 'pgrid' },
+      h('label', null, h('span', { class: 'muted small' }, t('h.paper.venue')), input('paper:venue', p.venue, t('h.paper.venuePh'), (v) => update((d) => { d.paper.venue = v }))),
+      h('label', null, h('span', { class: 'muted small' }, t('h.paper.lang')), select('paper:lang', p.lang, [['en', 'English'], ['ko', '한국어']], (v) => update((d) => { d.paper.lang = v === 'ko' ? 'ko' : 'en' }, true), t('h.paper.lang')))
+    ),
+    h(
+      'details',
+      { class: 'pplan', ...(p.plan.trim() ? { open: true } : {}) },
+      h('summary', { class: 'muted small' }, t('h.paper.plan'), ' ', p.planBy ? h('span', { class: 'badge ai' }, agentLabel(p.planBy)) : null),
+      h('p', { class: 'muted small' }, t('h.paper.planHelp')),
+      textarea('paper:plan', p.plan, t('h.paper.planPh', { agent: AGENT_NAME[ui.agent] }), (v) => update((d) => { d.paper.plan = v; d.paper.planBy = '' }), 3)
+    )
+  )
+  const list = h(
+    'section',
+    { class: 'sec paper' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.paper.sections'), p.sections.length ? h('span', { class: 'muted small' }, ` · ${t('h.paper.outlineCount', { n: p.sections.length, points })}`) : null), h('p', { class: 'muted small' }, t('h.paper.sectionsHelp')))
+    ),
+    p.sections.length
+      ? h('div', { class: 'osecs' }, p.sections.map((sec, i) => outlineCard(sec, i, p.sections.length)))
+      : h(
+          'div',
+          { class: 'ostart' },
+          h('p', { class: 'muted' }, t('h.paper.noSections', { agent: AGENT_NAME[ui.agent] })),
+          h('div', { class: 'row' }, button(t('h.paper.presetConf'), () => preset('conference'), 'btn small', { disabled: !editable() }), button(t('h.paper.presetJournal'), () => preset('journal'), 'btn small', { disabled: !editable() }))
+        ),
+    button(`+ ${t('h.paper.addSection')}`, add, 'btn ghost', { disabled: !editable() })
+  )
+  return [head, list]
+}
+
+// the paper's writing skill: the person's own (uploaded here), else the built-in PAPER_GUIDE
+
+function applyPaperSkill(next: Skill | null): void {
+  update((d) => {
+    if (next) d.skills = { ...d.skills, paper: next }
+    else {
+      const { paper: _gone, ...rest } = d.skills
+      d.skills = rest
+    }
+  })
+  ui.notice = { tone: 'info', text: next ? t('h.pskill.applied', { name: next.title }) : t('h.pskill.restored') }
+  ui.paperSkillOpen = false
+  render()
+}
+
+async function takePaperSkill(files: FileList | null | undefined): Promise<void> {
+  const file = files?.[0]
+  if (!file || !editable()) return
+  try {
+    applyPaperSkill(await readSkillFile(file))
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.skill.bad', { error: message(e) }) }
+    render()
+  }
+}
+
+function paperSkillCard(): HTMLElement {
+  const sk = hub.skills.paper
+  const lang = getLang()
+  const picker = h('input', { type: 'file', accept: '.md,.markdown,.txt,.zip', class: 'hidden', onchange: (e: Event) => void takePaperSkill((e.target as HTMLInputElement).files) })
+  const download = () => {
+    const guide = lang === 'ko' ? paperGuideKo : paperGuideEn
+    const text = `---\nname: paper-writing\ndescription: ${lang === 'ko' ? '연구노트 기본 논문 작성 스킬' : 'Research Note built-in paper-writing skill'}\n---\n\n${guide}`
+    orca.files?.saveAs({ suggestedName: 'paper-writing-skill.zip', mimeType: 'application/zip', data: writeZip([{ path: 'paper-writing/SKILL.md', text }]) }).catch(() => {})
+  }
+  const box = ui.paperSkillOpen
+    ? h(
+        'div',
+        { class: 'pskill' },
+        h('p', { class: 'muted small' }, t('h.pskill.help')),
+        h(
+          'div',
+          {
+            class: `dropzone ${ui.dragOver ? 'over' : ''}`,
+            ondragover: (e: DragEvent) => {
+              e.preventDefault()
+              if (!ui.dragOver) { ui.dragOver = true; render() }
+            },
+            ondragleave: () => { ui.dragOver = false; render() },
+            ondrop: (e: DragEvent) => {
+              e.preventDefault()
+              ui.dragOver = false
+              void takePaperSkill(e.dataTransfer?.files)
+            }
+          },
+          h('span', null, t('h.skill.drop')),
+          button(t('h.skill.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
+          picker
+        ),
+        h(
+          'div',
+          { class: 'rrow' },
+          button(t('h.pskill.download'), download, 'btn small ghost', { disabled: !orca.files }),
+          sk ? button(t('h.pskill.reset'), () => applyPaperSkill(null), 'btn small', { disabled: !editable() }) : null,
+          h('span', { class: 'grow' }),
+          button(t('h.skill.close'), () => { ui.paperSkillOpen = false; render() }, 'btn small ghost')
+        )
+      )
+    : null
+  return h(
+    'section',
+    { class: 'sec paper' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.pskill.title')), h('p', { class: 'muted small' }, t('h.pskill.desc')))
+    ),
+    h(
+      'div',
+      { class: 'rrow' },
+      h('strong', null, sk ? sk.title : t('h.pskill.builtin')),
+      h('span', { class: `badge ${sk ? 'ai' : ''}` }, t(sk ? 'h.skill.custom' : 'h.skill.builtin')),
+      sk?.files.length ? h('span', { class: 'muted small' }, t('h.skill.files', { n: sk.files.length })) : null,
+      button(t('h.skill.change'), () => { ui.paperSkillOpen = !ui.paperSkillOpen; render() }, 'btn small', { 'aria-expanded': ui.paperSkillOpen ? 'true' : 'false' })
+    ),
+    sk?.description ? h('p', { class: 'muted small' }, sk.description) : null,
+    box
+  )
+}
+
+/** What the writing follows, and each section's state. */
+function paperProgress(): HTMLElement {
+  const p = hub.paper
   const done = p.sections.filter((s) => s.status === 'draft' || s.status === 'polished').length
   return h(
     'section',
@@ -2963,67 +3271,80 @@ function paperSections(): HTMLElement {
     h(
       'div',
       { class: 'sechead' },
-      h('div', null, h('h2', null, t('h.paper.sections'), p.sections.length ? h('span', { class: 'muted small' }, ` · ${t('h.paper.progress', { done, n: p.sections.length })}`) : null), h('p', { class: 'muted small' }, t('h.paper.sectionsHelp'))),
-      h('div', { class: 'actions' }, p.sections.length ? null : button(t('h.paper.defaults'), defaults, 'btn small', { disabled: !editable() }))
+      h('div', null, h('h2', null, t('h.paper.progressTitle'), p.sections.length ? h('span', { class: 'muted small' }, ` · ${t('h.paper.progress', { done, n: p.sections.length })}`) : null), h('p', { class: 'muted small' }, t('h.paper.progressHelp')))
     ),
     p.sections.length
       ? h(
           'div',
           { class: 'psecs' },
-          p.sections.map((s) =>
+          p.sections.map((s, i) =>
             h(
               'div',
               { class: `psec ${s.status}` },
               h(
                 'div',
                 { class: 'rrow' },
-                input(`ps:${s.id}:title`, s.title, t('h.paper.secTitle'), (v) => { if (v.trim()) edit(s.id, (x) => { x.title = v }) }, { class: 'rtitle' }),
-                select(`ps:${s.id}:status`, s.status, PAPER_SECTION_STATUSES.map((k): [string, string] => [k, t(PAPER_STATUS_KEY[k])]), (v) => edit(s.id, (x) => { x.status = v as PaperSectionStatus }, true), t('h.paper.status')),
-                s.by ? h('span', { class: 'badge ai' }, agentLabel(s.by)) : null,
-                button('×', () => update((d) => { d.paper.sections = d.paper.sections.filter((x) => x.id !== s.id) }, true), 'icon', { title: t('h.paper.secRemove'), 'aria-label': t('h.paper.secRemove'), disabled: !editable() })
+                h('span', { class: 'onum' }, String(i + 1)),
+                h('strong', { class: 'grow' }, s.title),
+                h('span', { class: 'muted small' }, t('h.paper.secCounts', { points: s.points.filter((x) => x.trim()).length, refs: s.refs.length })),
+                select(`ps:${s.id}:status`, s.status, PAPER_SECTION_STATUSES.map((k): [string, string] => [k, t(PAPER_STATUS_KEY[k])]), (v) => editSec(s.id, (x) => { x.status = v as PaperSectionStatus }, true), t('h.paper.status')),
+                s.by ? h('span', { class: 'badge ai' }, agentLabel(s.by)) : null
               ),
-              textarea(`ps:${s.id}:note`, s.note, t('h.paper.secNotePh'), (v) => edit(s.id, (x) => { x.note = v }))
+              input(`ps:${s.id}:note`, s.note, t('h.paper.secNotePh'), (v) => editSec(s.id, (x) => { x.note = v }), { class: 'pnote' })
             )
           )
         )
-      : h('p', { class: 'muted empty' }, t('h.paper.noSections')),
-    button(`+ ${t('h.paper.addSection')}`, add, 'btn ghost', { disabled: !editable() })
+      : h('p', { class: 'muted empty' }, t('h.paper.writeNoOutline')),
+    p.sections.length ? null : button(t('h.paper.toOutline'), () => { ui.paperTab = 'outline'; render() }, 'btn small')
   )
 }
 
-function paperStage(): HTMLElement {
+/** The writing sub-tab: the skill and template the paper follows, the buttons that write it. */
+function paperWrite(): HTMLElement[] {
   const p = hub.paper
   const cited = libraryRefs(hub.design.references, 'paper')
   const noPurpose = cited.filter((r) => usesOf(r, 'paper').some((u) => !u.what.trim())).length
+  const points = p.sections.reduce((n, s) => n + s.points.filter((x) => x.trim()).length, 0)
   const toLib = () => {
     ui.stage = 'library'
     ui.libTab = 'paper'
     render()
   }
+  const ready = (ok: boolean, text: string) => h('span', { class: `badge ${ok ? 'ok' : 'pending'}` }, `${ok ? '✓' : '·'} ${text}`)
   const intro = h(
     'section',
     { class: 'sec paper' },
     h(
       'div',
       { class: 'sechead' },
-      h('div', null, h('h2', null, t('h.paper.title')), h('p', { class: 'muted small' }, t('h.paper.desc'))),
-      h('div', { class: 'actions' }, taskButton('paper-plan', 'small'), taskButton('paper-draft', 'small'), taskButton('paper-polish', 'small'), taskButton('paper-check', 'small'), ...addedButtons('paper', 'small'))
+      h('div', null, h('h2', null, t('h.paper.write')), h('p', { class: 'muted small' }, t('h.paper.writeHelp'))),
+      h('div', { class: 'actions' }, taskButton('paper-draft', 'small'), taskButton('paper-polish', 'small'), taskButton('paper-check', 'small'), ...addedButtons('paper', 'small'))
     ),
     h(
       'div',
       { class: 'rrow' },
+      ready(p.sections.length > 0, t('h.paper.readyOutline', { n: p.sections.length, points })),
+      ready(!!p.template, p.template ? t('h.paper.readyTemplate', { name: p.template.name }) : t('h.paper.readyNoTemplate')),
+      ready(true, hub.skills.paper ? hub.skills.paper.title : t('h.pskill.builtin')),
+      h('span', { class: 'grow' }),
       h('span', { class: 'muted small' }, t('h.paper.cites', { n: cited.length })),
       noPurpose ? h('span', { class: 'badge pending' }, t('h.paper.noPurpose', { n: noPurpose })) : null,
       button(t('h.paper.toLib'), toLib, 'btn small ghost')
     )
   )
-  const plan = h(
-    'section',
-    { class: 'sec paper' },
-    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.paper.plan'), ' ', p.planBy ? h('span', { class: 'badge ai' }, agentLabel(p.planBy)) : null), h('p', { class: 'muted small' }, t('h.paper.planHelp')))),
-    textarea('paper:plan', p.plan, t('h.paper.planPh', { agent: AGENT_NAME[ui.agent] }), (v) => update((d) => { d.paper.plan = v; d.paper.planBy = '' }), 6)
+  return [intro, paperSkillCard(), templateCard(), paperProgress()]
+}
+
+function paperStage(): HTMLElement {
+  const tab = ui.paperTab
+  const tabs = h(
+    'nav',
+    { class: 'vtabs ptabs', role: 'tablist' },
+    (['outline', 'write'] as PaperTab[]).map((k) =>
+      button(t(k === 'outline' ? 'h.paper.tabOutline' : 'h.paper.tabWrite'), () => { ui.paperTab = k; render() }, tab === k ? 'on' : '', { role: 'tab', 'aria-selected': tab === k ? 'true' : 'false' })
+    )
   )
-  return withChat(intro, templateCard(), plan, paperSections())
+  return withChat(tabs, ...(tab === 'outline' ? paperOutline() : paperWrite()))
 }
 
 // ------------------------------------------------------------------ references
@@ -3413,6 +3734,7 @@ type View = {
   mediaStep?: [string, number][]
   anaFilter?: string
   libTab?: LibTab
+  paperTab?: PaperTab
   /** The size the person dragged the graph to. */
   flowW?: string
   flowH?: string
@@ -3441,6 +3763,7 @@ function currentView(): View {
     mediaStep: [...vs.mediaStep],
     anaFilter: ui.anaFilter || undefined,
     libTab: ui.libTab,
+    paperTab: ui.paperTab,
     flowW: ui.flowWidth || undefined,
     flowH: ui.flowHeight || undefined
   }
@@ -3484,6 +3807,7 @@ async function restoreView(): Promise<void> {
     if (typeof v.showDiff === 'boolean') vs.showDiff = v.showDiff
     if (JUDGED.includes(v.anaFilter as Judged)) ui.anaFilter = v.anaFilter as Judged
     if (v.libTab === 'research' || v.libTab === 'paper') ui.libTab = v.libTab
+    if (v.paperTab === 'outline' || v.paperTab === 'write') ui.paperTab = v.paperTab
     const px = (x: unknown) => typeof x === 'string' && /^\d{2,5}(\.\d+)?px$/.test(x)
     if (px(v.flowW)) ui.flowWidth = v.flowW!
     if (px(v.flowH)) ui.flowHeight = v.flowH!

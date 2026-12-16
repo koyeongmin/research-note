@@ -102,7 +102,16 @@ export type PaperUpload = { name: string; kind: 'zip' | 'tex'; data: string; at:
 
 export const PAPER_SECTION_STATUSES = ['todo', 'outline', 'draft', 'polished'] as const
 export type PaperSectionStatus = (typeof PAPER_SECTION_STATUSES)[number]
-export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; by?: string }
+/**
+ * A section of the paper. The outline sub-tab sets which sections there are, what each must say
+ * (`points`, one bullet each) and what it should cite (`refs`, ids in design.references); the
+ * writing sub-tab follows them. `note`: where the writing stands (what is missing, what to fix).
+ */
+export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; points: string[]; refs: string[]; by?: string }
+export const PAPER_POINTS_MAX = 60
+export const PAPER_POINT_MAX = 1000
+export const PAPER_SECTION_REFS_MAX = 40
+const REF_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/
 
 export type Paper = {
   /** The paper's language. */
@@ -129,6 +138,29 @@ export const DEFAULT_PAPER_SECTIONS: [string, string, string][] = [
   ['experiments', 'Experiments', '실험'],
   ['conclusion', 'Conclusion', '결론']
 ]
+
+/** Section sets to start from: an ML conference paper, or a journal article (IMRaD). */
+export const PAPER_SECTION_PRESETS: Record<'conference' | 'journal', [string, string, string][]> = {
+  conference: DEFAULT_PAPER_SECTIONS,
+  journal: [
+    ['abstract', 'Abstract', '초록'],
+    ['intro', 'Introduction', '서론'],
+    ['method', 'Methods', '방법'],
+    ['results', 'Results', '결과'],
+    ['discussion', 'Discussion', '논의'],
+    ['conclusion', 'Conclusion', '결론']
+  ]
+}
+
+/** Pasted or typed lines as bullets: trimmed, a leading "-", "•", "*" or "1." dropped, empty ones left out.
+ *  (The note keeps a section's points as they are, empty ones too: one may be being typed.) */
+export function cleanPoints(v: unknown): string[] {
+  const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split('\n') : []
+  return list
+    .map((x) => (typeof x === 'string' ? x : '').replace(/^\s*(?:[-•*·]|\d+[.)])\s+/, '').trim().slice(0, PAPER_POINT_MAX))
+    .filter(Boolean)
+    .slice(0, PAPER_POINTS_MAX)
+}
 
 /** A paper template kept in the note at most this big (the zip, before base64). */
 export const PAPER_UPLOAD_MAX = 4 * 1024 * 1024
@@ -170,7 +202,8 @@ function normPaper(v: unknown): Paper {
     const title = str(x.title).trim().slice(0, 200)
     if (!id || seen.has(id) || !title) continue
     seen.add(id)
-    const sec: PaperSection = { id, title, status: PAPER_SECTION_STATUSES.includes(x.status as PaperSectionStatus) ? (x.status as PaperSectionStatus) : 'todo', note: str(x.note).slice(0, 4000) }
+    const refs = [...new Set((Array.isArray(x.refs) ? x.refs : []).map(str).filter((r) => REF_ID_RE.test(r)))].slice(0, PAPER_SECTION_REFS_MAX)
+    const sec: PaperSection = { id, title, status: PAPER_SECTION_STATUSES.includes(x.status as PaperSectionStatus) ? (x.status as PaperSectionStatus) : 'todo', note: str(x.note).slice(0, 4000), points: (Array.isArray(x.points) ? x.points : []).map((pt) => str(pt).slice(0, PAPER_POINT_MAX)).slice(0, PAPER_POINTS_MAX), refs }
     if (AGENT_BY_RE.test(str(x.by))) sec.by = str(x.by)
     p.sections.push(sec)
     if (p.sections.length >= 40) break

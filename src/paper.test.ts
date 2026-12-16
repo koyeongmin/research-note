@@ -65,7 +65,7 @@ test('the References tab: research and paper sub-tabs, search, short author list
 test('the paper and references in the note: read, written back and merged field by field', () => {
   const hub = normalizeHub({
     design: { references: [{ id: 'r1', title: 'A', key: 'bad key!', authors: 'X', uses: [{ kind: 'paper', where: 'Intro', what: 'why', by: 'claude' }, { kind: 'other', where: 'design' }, { where: '', what: '' }] }, 'Just a title'] },
-    paper: { lang: 'ko', venue: 'V', dir: '../out', template: { name: 't.zip', main: 'main.tex', files: ['main.tex'], size: 3 }, sections: [{ id: 'intro', title: 'Intro', status: 'weird' }, { id: 'intro', title: 'dup' }, { id: 'x' }] }
+    paper: { lang: 'ko', venue: 'V', dir: '../out', template: { name: 't.zip', main: 'main.tex', files: ['main.tex'], size: 3 }, sections: [{ id: 'intro', title: 'Intro', status: 'weird', points: ['problem', 42, ''], refs: ['r1', 'bad id!', 'r1'] }, { id: 'intro', title: 'dup' }, { id: 'x' }] }
   })
   const [r1, r2] = hub.design.references
   assert.equal(r1.key, undefined, 'a key that is not a BibTeX key is dropped')
@@ -74,12 +74,13 @@ test('the paper and references in the note: read, written back and merged field 
   assert.deepEqual(r2.uses, [])
   assert.equal(hub.paper.dir, 'paper', 'a folder outside the project falls back to paper/')
   assert.equal(hub.paper.lang, 'ko')
-  assert.deepEqual(hub.paper.sections, [{ id: 'intro', title: 'Intro', status: 'todo', note: '' }])
+  // an empty point stays (it may be being typed); a bad or repeated reference id goes
+  assert.deepEqual(hub.paper.sections, [{ id: 'intro', title: 'Intro', status: 'todo', note: '', points: ['problem', '42', ''], refs: ['r1'] }])
   assert.deepEqual(normalizeHub(JSON.parse(encodeHub(hub))).paper, hub.paper)
   assert.ok(!('paper' in JSON.parse(encodeHub(emptyHub('t')))))
   // an agent writing the plan and the person changing a section's status both stay
   const base = emptyHub('t')
-  base.paper.sections = [{ id: 'intro', title: 'Introduction', status: 'outline', note: '' }]
+  base.paper.sections = [{ id: 'intro', title: 'Introduction', status: 'outline', note: '', points: ['problem'], refs: [] }]
   const agent = structuredClone(base)
   agent.paper.plan = 'claim'
   agent.paper.planBy = 'codex'
@@ -87,7 +88,11 @@ test('the paper and references in the note: read, written back and merged field 
   const mine = structuredClone(base)
   mine.paper.venue = 'NeurIPS'
   mine.paper.sections[0].status = 'polished'
+  mine.paper.sections[0].points.push('our idea')
+  agent.paper.sections[0].refs = ['r1']
   const merged = mergeHub(base, agent, mine)
+  assert.deepEqual(merged.paper.sections[0].points, ['problem', 'our idea'])
+  assert.deepEqual(merged.paper.sections[0].refs, ['r1'])
   assert.equal(merged.paper.plan, 'claim')
   assert.equal(merged.paper.venue, 'NeurIPS')
   assert.equal(merged.paper.sections[0].status, 'polished')
@@ -201,4 +206,63 @@ test('rnote.py ref records consulted literature once, with where and what for', 
   assert.notEqual((await rnote(root, ['ref', 'use', 'nope', '--where', 'x', '--what', 'y'])).code, 0)
   assert.notEqual((await rnote(root, ['ref', 'add', '--where', 'x'])).code, 0, 'a new reference needs a title or link')
   assert.notEqual((await rnote(root, ['ref', 'add', '--title', 'X', '--key', 'bad key'])).code, 0)
+})
+
+test('rnote.py paper --section fills the outline: bullets kept and added, references by id or key, the order', async () => {
+  const hub = emptyHub('t0')
+  hub.design.references = [
+    { id: 'r-he', title: 'Deep Residual Learning', url: '', note: '', author: 'me', key: 'he2016', uses: [] },
+    { id: 'r-mix', title: 'mixup', url: 'https://arxiv.org/abs/1710.09412', note: '', author: 'me', uses: [] }
+  ]
+  hub.paper.sections = [
+    { id: 'abstract', title: 'Abstract', status: 'todo', note: '', points: ['why vision matters', ''], refs: [] },
+    { id: 'intro', title: 'Introduction', status: 'todo', note: '', points: [], refs: [] }
+  ]
+  const root = await project(hub)
+  const agent = { CLAUDECODE: '1' }
+  // the person's line stays first; repeated and empty lines are dropped, "- " and "2." too
+  let r = await rnote(root, ['paper', '--section', JSON.stringify({ id: 'abstract', add_points: ['- CNNs advanced quickly', 'why vision matters', '2. best on MNIST 5k'], refs: ['he2016', 'r-mix', 'r-he'] })], agent)
+  assert.equal(r.code, 0, r.out)
+  r = await rnote(root, ['paper', '--section', JSON.stringify({ id: 'method', title: 'Method', status: 'outline', points: 'data flow\n\n- loss' }), '--order', 'method,abstract'], agent)
+  assert.equal(r.code, 0, r.out)
+  let got = await readHub(root)
+  assert.deepEqual(got.paper.sections.map((s) => s.id), ['method', 'abstract', 'intro'])
+  const abs = got.paper.sections.find((s) => s.id === 'abstract')!
+  assert.deepEqual(abs.points, ['why vision matters', 'CNNs advanced quickly', 'best on MNIST 5k'])
+  assert.deepEqual(abs.refs, ['r-he', 'r-mix'])
+  assert.equal(abs.by, 'claude')
+  assert.deepEqual(got.paper.sections[0].points, ['data flow', 'loss'])
+  // a reference the note doesn't have is refused, and nothing changes
+  r = await rnote(root, ['paper', '--section', JSON.stringify({ id: 'intro', refs: ['nobody2020'] })], agent)
+  assert.notEqual(r.code, 0)
+  assert.match(r.out, /No reference 'nobody2020'.*ref add/s)
+  // the outline as the agent reads it
+  r = await rnote(root, ['paper'], agent)
+  assert.match(r.out, /Writing skill: built-in/)
+  assert.match(r.out, /1\. Method[\s\S]*2\. Abstract  \(id abstract[\s\S]*- CNNs advanced quickly[\s\S]*\[cite\] r-he \(he2016\): Deep Residual Learning/)
+  // a section planned to cite a reference keeps it when no LaTeX cites it yet
+  await fs.mkdir(join(root, 'paper'), { recursive: true })
+  await fs.writeFile(join(root, 'paper/main.tex'), '\\documentclass{article}\n\\begin{document}\n\\section{Intro} x\n\\end{document}\n')
+  r = await rnote(root, ['paper', '--refs'], agent)
+  assert.equal(r.code, 0, r.out)
+  got = await readHub(root)
+  assert.ok(got.design.references.some((x) => x.id === 'r-he'))
+})
+
+test('rnote.py paper --skill prints the uploaded writing skill and its files', async () => {
+  const root = await project()
+  let r = await rnote(root, ['paper', '--skill'])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /No paper-writing skill was uploaded; follow the built-in \.rnote\/PAPER_GUIDE\.md/)
+  const hub = emptyHub('t0')
+  hub.skills = { paper: { name: 'ml-paper', title: 'ML paper writing', description: 'venue papers', source: 'custom', body: 'Write the abstract last.', sections: [], files: [{ path: 'references/checklist.md', text: '- page limit' }], addedAt: '' } }
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  r = await rnote(root, ['paper', '--skill'])
+  assert.match(r.out, /# ML paper writing\nvenue papers\n\nWrite the abstract last\.[\s\S]*references\/checklist\.md/)
+  r = await rnote(root, ['paper', '--skill-file', 'references/checklist.md'])
+  assert.equal(r.out.trim(), '- page limit')
+  r = await rnote(root, ['paper', '--skill-file', 'nope.md'])
+  assert.notEqual(r.code, 0)
+  r = await rnote(root, ['paper'])
+  assert.match(r.out, /Writing skill: "ML paper writing", uploaded by the researcher/)
 })

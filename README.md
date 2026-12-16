@@ -60,20 +60,20 @@ metrics). Each tab offers a few common questions above the message box.
   loss, a merge…); a connection only says which way the data goes. Several datasets combined, or several models whose
   predictions a **merge** node combines at the end, are drawn as they are. Until something is drawn, the graph starts
   as the skill's steps in a chain.
-  - Nodes are laid out left to right by their connections. Drag one and it stays where you put it; **Arrange** lays
-    everything out again.
-  - Drag the dot on a node's right onto another node to connect them; press a connection and its × removes it.
+  - Nodes are laid out top to bottom by their connections, in a narrow column with the selected node's details beside
+    it. Drag one and it stays where you put it; **Arrange** lays everything out again.
+  - Drag the dot at a node's bottom onto another node to connect them; press a connection and its × removes it.
     Connections that would send data back in a loop are refused.
   - **+ Node** adds a node of the chosen kind; with a node selected, the new one takes its data.
   - Drag the empty background to move the view (the middle button works anywhere). **− / + / 100%** zoom (Ctrl or ⌘ + wheel too) and **Fit** shows the whole graph. Drag the graph's bottom corner to
     make it taller.
   - **Full screen** shows the graph over the whole window, with the selected node, or the conversation, on the right.
     Esc comes back.
-- **Node details**: press a node and, under the graph, edit its name, kind, status (not yet, discussing, decided),
+- **Node details**: press a node and, beside the graph, edit its name, kind, status (not yet, discussing, decided),
   where it takes data from and sends it to, summary, decisions and settings, open questions, the data it hands on and
   its adopted ideas. **Continue in chat** picks the conversation up at that node's open question.
 - **Idea cards** keep a short title plus **detail** (what and why), **how to build it** and the **node** it touches.
-  Press a card on the idea board to see it under the graph and adopt, hold or drop it. Neither you nor the AI has to dig
+  Press a card on the idea board to see it beside the graph and adopt, hold or drop it. Neither you nor the AI has to dig
   ideas out of a long conversation; the AI keeps cards up to date as an idea gets more concrete. Once a decision is
   saved, the agent in the conversation carries it into the design: adopted goes into its node, dropped comes out, hold
   is kept in mind. Cards set one after another are handed over together, and a card shows "Not in the design yet" until

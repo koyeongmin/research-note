@@ -1,7 +1,7 @@
 // The data-flow graph of the design stage: nodes are boxes placed by src/flow.ts (or where a person
-// dragged them), edges are curves from a node's right side to the left side of the node it feeds.
+// dragged them), edges are curves from a node's bottom to the top of the node it feeds.
 //
-// Press a node to select it; drag it to move it; drag from the dot on its right edge onto another
+// Press a node to select it; drag it to move it; drag from the dot on its bottom edge onto another
 // node to connect them; press an edge to select it and its × to remove it; drag the empty
 // background to move the view. While a drag is going
 // on the hub must not re-render (it would drop the element under the pointer): `onDrag` says when.
@@ -45,14 +45,16 @@ export const clampZoom = (z: number) => Math.round(Math.min(ZOOM_MAX, Math.max(Z
 const MOVE_THRESHOLD = 4
 /** Room to drag a node past the current edge of the drawing. */
 const SLACK = 160
+/** Less room sideways: the graph sits in a narrow column. */
+const SLACK_X = 40
 
 function curve(a: Point, b: Point): string {
-  const x1 = a.x + NODE_W
-  const y1 = a.y + NODE_H / 2
-  const x2 = b.x
-  const y2 = b.y + NODE_H / 2
-  const dx = Math.max(40, Math.abs(x2 - x1) / 2)
-  return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`
+  const x1 = a.x + NODE_W / 2
+  const y1 = a.y + NODE_H
+  const x2 = b.x + NODE_W / 2
+  const y2 = b.y
+  const dy = Math.max(24, Math.abs(y2 - y1) / 2)
+  return `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`
 }
 
 /** Keeps the pointer's moves coming to `el` while it is held (not possible for every pointer). */
@@ -69,7 +71,7 @@ const sameEdge = (a: Edge | null, b: Edge) => !!a && a.from === b.from && a.to =
 export function flowCanvas(p: CanvasProps): HTMLElement {
   const pos = new Map([...p.pos].map(([id, q]) => [id, { ...q }]))
   const edges = edgesOf(p.nodes)
-  const w = p.size.w + SLACK
+  const w = p.size.w + SLACK_X
   const hgt = p.size.h + SLACK / 2
   const paths = new Map<string, SVGElement[]>()
   const key = (e: Edge) => `${e.from}\u0000${e.to}`
@@ -107,8 +109,8 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
   if (se && p.editable) {
     const a = pos.get(se.from)!
     const b = pos.get(se.to)!
-    const mx = (a.x + NODE_W + b.x) / 2
-    const my = (a.y + b.y + NODE_H) / 2
+    const mx = (a.x + b.x + NODE_W) / 2
+    const my = (a.y + NODE_H + b.y) / 2
     layer.appendChild(h('button', { type: 'button', class: 'fedgex', style: `left:${mx - 11}px;top:${my - 11}px`, title: p.labels.removeEdge, 'aria-label': p.labels.removeEdge, onclick: () => p.onRemoveEdge(se) }, '×'))
   }
 
@@ -198,7 +200,7 @@ export function flowCanvas(p: CanvasProps): HTMLElement {
       const from = pos.get(n.id)!
       const move = (e: PointerEvent) => {
         const q = local(e)
-        temp.setAttribute('d', curve(from, { x: q.x, y: q.y - NODE_H / 2 }))
+        temp.setAttribute('d', curve(from, { x: q.x - NODE_W / 2, y: q.y }))
         for (const [id, b] of boxes) b.classList.toggle('target', id !== n.id && b === (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest('[data-node]'))
       }
       const up = (e: PointerEvent) => {

@@ -3,15 +3,15 @@
 // say which way data goes. Several datasets, parallel models and a node that merges their
 // predictions are all just nodes and inputs.
 //
-// The layout is automatic (left to right, by how far a node is from the data it starts from); a
+// The layout is automatic (top to bottom, by how far a node is from the data it starts from); a
 // node a person dragged keeps its `pos`, and "Arrange" clears those. Pure functions, tested in Node.
 
 import type { FlowStage } from './hub'
 
 export const NODE_W = 160
 export const NODE_H = 66
-const GAP_X = 48
-const GAP_Y = 22
+const GAP_X = 20
+const GAP_Y = 28
 const PAD = 16
 
 export type Point = { x: number; y: number }
@@ -66,8 +66,9 @@ export function removeNode(nodes: FlowStage[], id: string): FlowStage[] {
 }
 
 /**
- * Columns by the longest path from a node with no inputs (edges that would close a loop are
- * ignored), rows ordered by where the inputs sit, so lines cross as little as is easy.
+ * Rows by the longest path from a node with no inputs (edges that would close a loop are ignored),
+ * each node as near under the middle of its inputs as the row leaves room for, so lines run
+ * straight down where they can. Nodes with no lines at all (the problem statement) stack on top.
  */
 export function autoLayout(nodes: FlowStage[]): Map<string, Point> {
   const ids = nodes.map((n) => n.id)
@@ -76,7 +77,8 @@ export function autoLayout(nodes: FlowStage[]): Map<string, Point> {
   // keep only edges that go forward in a depth-first order, so a loop cannot hang the layering
   const state = new Map<string, 0 | 1 | 2>()
   const outs = new Map<string, string[]>(ids.map((id) => [id, []]))
-  for (const e of edgesOf(nodes)) outs.get(e.from)!.push(e.to)
+  const edges = edgesOf(nodes)
+  for (const e of edges) outs.get(e.from)!.push(e.to)
   const visit = (id: string) => {
     state.set(id, 1)
     for (const to of outs.get(id)!) {
@@ -88,30 +90,38 @@ export function autoLayout(nodes: FlowStage[]): Map<string, Point> {
     state.set(id, 2)
   }
   for (const id of ids) if (!state.get(id)) visit(id)
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]))
+  const alone = ids.filter((id) => !linked.has(id))
   const layer = new Map<string, number>()
+  alone.forEach((id, i) => layer.set(id, i))
   const depth = (id: string, guard = 0): number => {
     const known = layer.get(id)
     if (known !== undefined) return known
-    const d = guard > ids.length ? 0 : Math.max(-1, ...ins.get(id)!.map((x) => depth(x, guard + 1))) + 1
+    const d = guard > ids.length ? alone.length : Math.max(alone.length - 1, ...ins.get(id)!.map((x) => depth(x, guard + 1))) + 1
     layer.set(id, d)
     return d
   }
   ids.forEach((id) => depth(id))
-  const columns: string[][] = []
-  for (const id of ids) (columns[layer.get(id)!] ??= []).push(id)
-  const row = new Map<string, number>()
-  columns.forEach((col, c) => {
-    if (c > 0) {
-      const key = (id: string) => {
-        const from = ins.get(id)!
-        return from.length ? from.reduce((s, x) => s + (row.get(x) ?? 0), 0) / from.length : Number.MAX_SAFE_INTEGER
-      }
-      col.sort((a, b) => key(a) - key(b) || index.get(a)! - index.get(b)!)
+  const rows: string[][] = []
+  for (const id of ids) (rows[layer.get(id)!] ??= []).push(id)
+  const slot = new Map<string, number>()
+  for (const row of rows) {
+    if (!row) continue
+    const want = (id: string) => {
+      const from = ins.get(id)!.filter((x) => slot.has(x))
+      return from.length ? from.reduce((s, x) => s + slot.get(x)!, 0) / from.length : Number.MAX_SAFE_INTEGER
     }
-    col.forEach((id, r) => row.set(id, r))
-  })
+    const order = [...row].sort((a, b) => want(a) - want(b) || index.get(a)! - index.get(b)!)
+    let next = 0
+    for (const id of order) {
+      const w = want(id)
+      const at = w === Number.MAX_SAFE_INTEGER ? next : Math.max(next, w)
+      slot.set(id, at)
+      next = at + 1
+    }
+  }
   const pos = new Map<string, Point>()
-  for (const id of ids) pos.set(id, { x: PAD + layer.get(id)! * (NODE_W + GAP_X), y: PAD + row.get(id)! * (NODE_H + GAP_Y) })
+  for (const id of ids) pos.set(id, { x: PAD + slot.get(id)! * (NODE_W + GAP_X), y: PAD + layer.get(id)! * (NODE_H + GAP_Y) })
   return pos
 }
 
@@ -119,7 +129,7 @@ const overlaps = (a: Point, b: Point) => Math.abs(a.x - b.x) < NODE_W + 8 && Mat
 
 /**
  * Where each node is drawn: its own `pos` when a person placed it, else the automatic place,
- * moved down past any placed node it would sit on.
+ * moved right past any placed node it would sit on.
  */
 export function placeNodes(nodes: FlowStage[]): Map<string, Point> {
   const auto = autoLayout(nodes)
@@ -128,11 +138,11 @@ export function placeNodes(nodes: FlowStage[]): Map<string, Point> {
   const out = new Map<string, Point>()
   for (const n of nodes) {
     if (n.pos) {
-      out.set(n.id, n.pos)
+      out.set(n.id, { x: n.pos.x, y: n.pos.y })
       continue
     }
     const p = { ...auto.get(n.id)! }
-    for (let guard = 0; guard < 200 && taken.some((q) => overlaps(p, q)); guard++) p.y += NODE_H + GAP_Y
+    for (let guard = 0; guard < 200 && taken.some((q) => overlaps(p, q)); guard++) p.x += NODE_W + GAP_X
     taken.push(p)
     out.set(n.id, p)
   }

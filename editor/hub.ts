@@ -1220,8 +1220,10 @@ function setFull(on: boolean): void {
   render()
 }
 
-function flowSection(): HTMLElement {
+/** The design's graph; `side` (the picked node's details) goes beside it. */
+function flowSection(side?: HTMLElement): HTMLElement {
   return flowSectionWith({
+    side,
     title: t('h.flow.title'),
     help: t('h.flow.help'),
     actions: [resetControl('design'), taskButton('fill', 'small'), taskButton('organize', 'small'), taskButton('tidy', 'small'), ...addedButtons('summary', 'small')]
@@ -1229,7 +1231,7 @@ function flowSection(): HTMLElement {
 }
 
 /** The graph with its tools; a version's shows what changed from its parent (`mark`). */
-function flowSectionWith(o: { title: string; help: string; actions: Child[]; mark?: (id: string) => string; notes?: Child[]; full?: boolean }): HTMLElement {
+function flowSectionWith(o: { title: string; help: string; actions: Child[]; mark?: (id: string) => string; notes?: Child[]; full?: boolean; side?: HTMLElement }): HTMLElement {
   const nodes = graphNodes()
   const pos = placeNodes(nodes)
   const kinds = kindOptions()
@@ -1249,7 +1251,7 @@ function flowSectionWith(o: { title: string; help: string; actions: Child[]; mar
     labels: { connect: t('h.flow.connect'), removeEdge: t('h.flow.removeEdge'), openCount: (n) => t('h.flow.openCount', { n }) },
     onSelect: selectNode,
     onSelectEdge: (e) => { ui.selEdge = e; render() },
-    onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y } }, true, false),
+    onMove: (id, p) => editStage(id, (x) => { x.pos = { x: p.x, y: p.y, down: true } }, true, false),
     onConnect: connect,
     onRemoveEdge: removeEdge,
     mark: o.mark,
@@ -1289,11 +1291,13 @@ function flowSectionWith(o: { title: string; help: string; actions: Child[]; mar
       ),
       o.full === false ? null : button(ui.flowFull ? t('h.flow.fullExit') : t('h.flow.full'), () => setFull(!ui.flowFull), 'btn small', { title: ui.flowFull ? t('h.flow.fullExitTip') : t('h.flow.fullTip') })
     ),
-    nodes.length ? canvas : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto'))
+    nodes.length
+      ? o.side ? h('div', { class: 'fbody' }, canvas, h('div', { class: 'fside', dataset: { scroll: 'fside' } }, o.side)) : canvas
+      : h('p', { class: 'muted empty' }, t('h.skill.sectionsAuto'))
   )
 }
 
-/** The selected node's (or idea's) details, under the graph. */
+/** The selected node's (or idea's) details, beside the graph. */
 function detailPanel(): HTMLElement {
   const sel = ui.sel
   if (sel?.type === 'idea') {
@@ -1301,7 +1305,7 @@ function detailPanel(): HTMLElement {
     if (idea) return h('section', { class: 'sec detail ideadetail' }, ideaCard(idea, true))
   }
   const node = sel?.type === 'node' ? graphNodes().find((x) => x.id === sel.id) : undefined
-  if (!node) return h('section', { class: 'sec detail empty' }, h('p', { class: 'muted' }, t('h.flow.pickNode')))
+  if (!node) return h('section', { class: 'sec detail empty' }, h('p', { class: 'muted' }, t(flowTarget ? 'h.flow.pickNodeVer' : 'h.flow.pickNode')))
   return nodeDetail(node)
 }
 
@@ -1490,7 +1494,7 @@ function designStage(): HTMLElement {
       { class: 'designgrid' },
       ui.flowFull
         ? h('div', { class: 'dleft', dataset: { scroll: 'left' } }, h('p', { class: 'muted empty' }, t('h.flow.fullOn')), legacySection(), refsSection())
-        : h('div', { class: 'dleft', dataset: { scroll: 'left' } }, flowSection(), detailPanel(), legacySection(), refsSection()),
+        : h('div', { class: 'dleft', dataset: { scroll: 'left' } }, flowSection(detailPanel()), legacySection(), refsSection()),
       ui.flowFull && ui.fullSide === 'chat' ? h('aside', { class: 'sec chat chatpane' }, h('p', { class: 'muted' }, t('h.flow.fullOn'))) : chatPane()
     ),
     // the graph over the whole window, with the selected node beside it
@@ -1541,6 +1545,8 @@ function withChat(...left: Child[]): HTMLElement {
 
 /** The pick the board last scrolled to. */
 let boardShown = ''
+/** The node (or idea) whose details the last render showed. */
+let shownSel = ''
 
 type Records = { bundle: Bundle; summaries: VersionSummary[]; table: ReturnType<typeof hparamTableOf> }
 let recCache: { text: string; rec: Records | null } = { text: '\0', rec: null }
@@ -1813,9 +1819,9 @@ function versionFlowTab(v: VersionRecord, ctx: VCtx): Child[] {
       actions: open ? [taskButton('apply', 'small')] : [],
       mark: (n) => `${diff?.mark(n) ?? ''} ${pending.has(n) ? 'vpend' : ''}`,
       notes,
-      full: false
-    }),
-    detailPanel()
+      full: false,
+      side: detailPanel()
+    })
   ]
 }
 
@@ -3003,7 +3009,11 @@ function render(): void {
   // a graph the person resized keeps its height
   const oldCanvas = app.querySelector<HTMLElement>('[data-scroll="flow"]')
   if (oldCanvas && !ui.flowFull && oldCanvas.style.height) ui.flowHeight = oldCanvas.style.height
-  const kept = ['flow', 'ideas', 'left', 'vcards'].map((k) => {
+  // the details beside the graph keep their scroll while the same node stays picked
+  const selKey = JSON.stringify(ui.sel)
+  const sideKept = selKey === shownSel
+  shownSel = selKey
+  const kept = ['flow', 'ideas', 'left', 'vcards', ...(sideKept ? ['fside'] : [])].map((k) => {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
   })

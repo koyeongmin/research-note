@@ -36,19 +36,32 @@ test('new node ids follow the kind and never clash', () => {
   assert.equal(newNodeId(nodes, '데이터'), 'node')
 })
 
-test('layout: columns by distance from the data, parallel branches side by side, no overlap', () => {
+test('layout: rows by distance from the data, parallel branches side by side, no overlap', () => {
   const pos = autoLayout(fusion())
   const x = (id: string) => pos.get(id)!.x
-  assert.equal(x('img'), x('txt'))
-  assert.ok(x('cnn') > x('img'))
-  assert.equal(x('cnn'), x('bert'))
-  assert.ok(x('fuse') > x('cnn'))
-  assert.ok(x('eval') > x('fuse'))
-  assert.notEqual(pos.get('cnn')!.y, pos.get('bert')!.y)
+  const y = (id: string) => pos.get(id)!.y
+  assert.equal(y('img'), y('txt'))
+  assert.ok(y('cnn') > y('img'))
+  assert.equal(y('cnn'), y('bert'))
+  assert.ok(y('fuse') > y('cnn'))
+  assert.ok(y('eval') > y('fuse'))
+  assert.notEqual(x('cnn'), x('bert'))
+  // a branch runs straight down from its data
+  assert.equal(x('cnn'), x('img'))
+  assert.equal(x('bert'), x('txt'))
   const all = [...pos.values()]
   for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) assert.ok(Math.abs(a.x - b.x) >= NODE_W || Math.abs(a.y - b.y) >= NODE_H)
   const size = canvasSize(pos)
-  assert.ok(size.w > x('eval') + NODE_W - 1)
+  assert.ok(size.h > y('eval') + NODE_H - 1)
+})
+
+test('layout: a node with no lines sits on top, and a chain under it runs in one column', () => {
+  const pos = autoLayout([node('problem'), node('data'), node('model', ['data']), node('eval', ['model'])])
+  assert.ok(pos.get('problem')!.y < pos.get('data')!.y)
+  assert.equal(new Set([...pos.values()].map((p) => p.x)).size, 1)
+  // nothing linked: one column
+  const none = autoLayout([node('a'), node('b'), node('c')])
+  assert.equal(new Set([...none.values()].map((p) => p.x)).size, 1)
 })
 
 test('layout survives a loop written into the file', () => {
@@ -60,10 +73,10 @@ test('a dragged node keeps its place; an automatic one moves off it', () => {
   const nodes = [node('a'), node('b', ['a'])]
   const auto = autoLayout(nodes)
   // a is dragged onto where b would go
-  nodes[0].pos = { ...auto.get('b')! }
+  nodes[0].pos = { ...auto.get('b')!, down: true }
   const pos = placeNodes(nodes)
   assert.deepEqual(pos.get('a'), auto.get('b'))
-  assert.ok(Math.abs(pos.get('b')!.y - pos.get('a')!.y) >= NODE_H)
+  assert.ok(Math.abs(pos.get('b')!.x - pos.get('a')!.x) >= NODE_W)
 })
 
 test('a flow written before the graph becomes a chain; the problem statement stays apart', () => {
@@ -71,9 +84,11 @@ test('a flow written before the graph becomes a chain; the problem statement sta
   assert.deepEqual(hub.design.flow.map((n) => n.inputs), [[], [], ['data']])
   assert.deepEqual(hub.design.flow.map((n) => n.kind), ['problem', 'data', 'model'])
   // a graph is read as it is
-  const graph = normalizeHub({ design: { flow: [{ id: 'a', title: 'A', inputs: [] }, { id: 'b', title: 'B', kind: 'model', inputs: 'a', pos: { x: -5, y: 99999.4 } }, { id: 'c', title: 'C' }] } })
-  assert.deepEqual(graph.design.flow.map((n) => n.inputs), [[], ['a'], []])
-  assert.deepEqual(graph.design.flow[1].pos, { x: 0, y: 20000 })
+  const graph = normalizeHub({ design: { flow: [{ id: 'a', title: 'A', inputs: [] }, { id: 'b', title: 'B', kind: 'model', inputs: 'a', pos: { x: -5, y: 99999.4, down: true } }, { id: 'old', title: 'Old', pos: { x: 40, y: 10 } }, { id: 'c', title: 'C' }] } })
+  assert.deepEqual(graph.design.flow.map((n) => n.inputs), [[], ['a'], [], []])
+  assert.deepEqual(graph.design.flow[1].pos, { x: 0, y: 20000, down: true })
+  // a place from the older left-to-right drawing is dropped
+  assert.equal(graph.design.flow[3].pos, undefined)
   assert.equal(graph.design.flow[1].kind, 'model')
   // and written back as it was read
   assert.deepEqual(normalizeHub(JSON.parse(encodeHub(graph))).design.flow, graph.design.flow)
@@ -83,11 +98,11 @@ test('a person moving a node and an agent connecting it both survive the merge',
   const base = emptyHub('t0')
   base.design.flow = [node('a'), node('b')]
   const mine = structuredClone(base)
-  mine.design.flow[1].pos = { x: 300, y: 40 }
+  mine.design.flow[1].pos = { x: 300, y: 40, down: true }
   const agent = structuredClone(base)
   agent.design.flow[1].inputs = ['a']
   const merged = mergeHub(base, agent, mine)
-  assert.deepEqual(merged.design.flow[1].pos, { x: 300, y: 40 })
+  assert.deepEqual(merged.design.flow[1].pos, { x: 300, y: 40, down: true })
   assert.deepEqual(merged.design.flow[1].inputs, ['a'])
 })
 

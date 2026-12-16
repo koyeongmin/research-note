@@ -385,6 +385,11 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 .ftools select { width: auto; }
 .fcanvas { position: relative; overflow: auto; height: max(420px, calc(var(--mainh, 100vh) - 330px)); min-height: 240px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--muted-fg) 22%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
 .fsizer { position: relative; }
+/* the graph in a narrow column on the left, the picked node's details beside it */
+.fbody { display: grid; grid-template-columns: fit-content(52%) minmax(300px, 1fr); gap: 12px; align-items: stretch; }
+.fbody > .fcanvas { min-width: 220px; }
+.fside { contain: size; overflow-y: auto; min-height: 0; }
+.fside > .sec { margin: 0; box-shadow: none; }
 .fcanvas { cursor: grab; }
 .fcanvas.panning { cursor: grabbing; user-select: none; }
 .fcanvas.panning .fnode2 { cursor: grabbing; }
@@ -421,7 +426,7 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 .fdot.discussing { border-color: var(--hold); background: var(--hold-bg); }
 .fdot.decided { border-color: var(--ok); background: var(--ok); }
 .fopen { margin-left: auto; color: var(--hold); }
-.fport { position: absolute; right: -7px; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; border: 2px solid var(--card); background: var(--kind); cursor: crosshair; box-shadow: 0 0 0 1px var(--border); }
+.fport { position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; border: 2px solid var(--card); background: var(--kind); cursor: crosshair; box-shadow: 0 0 0 1px var(--border); }
 .fport:hover { transform: scale(1.3); }
 .connecting .fnode2 { cursor: crosshair; }
 .detail.empty { padding: 18px 16px; }
@@ -440,6 +445,8 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 @media (max-width: 980px) {
   .designstage { height: auto; }
   .designgrid { grid-template-columns: 1fr; }
+  .fbody { grid-template-columns: 1fr; }
+  .fside { contain: none; overflow: visible; }
   .dleft { overflow: visible; }
   .chatpane { height: 70vh; }
 }

@@ -106,8 +106,9 @@ export type FlowStage = {
   /** Questions not settled yet. */
   open: string[]
   status: FlowStatus
-  /** Where a person placed it in the drawing; without it the layout places it. */
-  pos?: { x: number; y: number }
+  /** Where a person placed it in the drawing; without it the layout places it. `down` marks a
+   *  place in the top-to-bottom drawing: places from the older left-to-right one are dropped. */
+  pos?: { x: number; y: number; down: true }
 }
 
 export type Design = Record<DesignField, string> & {
@@ -462,7 +463,7 @@ function normFlow(v: unknown, i: number): FlowStage | null {
     status
   }
   const pos = obj(o.pos)
-  if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) node.pos = { x: clampPos(pos.x as number), y: clampPos(pos.y as number) }
+  if (pos.down === true && Number.isFinite(pos.x) && Number.isFinite(pos.y)) node.pos = { x: clampPos(pos.x as number), y: clampPos(pos.y as number), down: true }
   return node
 }
 

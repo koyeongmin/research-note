@@ -131,6 +131,7 @@ AI 버튼이 보내는 요청도 스킬로 바꿔요. 스킬 zip에 `tasks/` 폴
 | `tasks/paper-draft.md` | AI에게 논문 생성 (논문 작성 탭 · 논문 생성) | 대화로 보냄 |
 | `tasks/paper-polish.md` | AI에게 AI 티 없애기 (논문 작성 탭) | 대화로 보냄 |
 | `tasks/paper-check.md` | AI에게 주장·인용 점검 (논문 작성 탭) | 대화로 보냄 |
+| `tasks/paper-cite.md` | AI에게 인용 채우기 (논문 작성 탭 · 논문 생성) | 대화로 보냄 |
 | `tasks/paper-refs.md` | AI에게 논문 인용 정리 (참고문헌 탭) | 대화로 보냄 |
 | `tasks/ref-check.md` | AI에게 참고문헌 확인·정리 (참고문헌 탭) | 대화로 보냄 |
 
@@ -329,15 +330,25 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
 - AI 버튼: **논문 생성**(초안 구성의 섹션을 순서대로, 섹션마다 적힌 내용을 빠짐없이 담고 적힌 참고문헌을 인용해 양식대로 LaTeX 작성,
   인용 확인, 컴파일), **AI 티 없애기**(부풀린 말, AI가 즐겨 쓰는 표현, 꾸민 구조를 학술 문체로 고치되 숫자·인용·주장의 세기는 그대로),
   **주장·인용 점검**(주장마다 기록에 근거가 있는지, 인용이 실제로 있는 문헌인지).
+- **최종본**: **최종본 보기 (PDF)**가 컴파일된 논문을 Orca 탭에서 열어요(서버 프로젝트도 돼요). 그 아래에 논문에 아직 남은 것을 보여줘요:
+  본문에 남은 `[CITATION NEEDED]`(파일과 줄), 출판본이 있는데 arXiv로 인용한 문헌, `.bib`에 없는 인용 키. AI 버튼 **인용 채우기**는
+  표시마다 문헌을 찾아 인용하고, 출판된 논문의 arXiv 항목을 학회·저널 형식으로 바꾸고, PDF를 다시 만들어요.
+
+**인용은 출판된 형태로.** AI는 문헌을 `rnote.py cite`로 찾아요. doi.org(Crossref), OpenAlex, OpenReview, arXiv에 물어보고(키 없이,
+연구자에 대한 정보는 보내지 않아요) **출판본**의 BibTeX를 만들어요. 학회 논문은 `@inproceedings`에 공식 학회명·연도·쪽수를, 저널
+논문은 `@article`에 저널명·권·호·쪽수·DOI를 쓰고, arXiv 프리프린트는 출판본이 없을 때만 써요. 인용이 필요한 문장은 쓰기 전에 먼저
+찾아보고, 확인할 수 있는 문헌이 없을 때만 `[CITATION NEEDED]`를 남겨요.
 
 AI는 프로젝트의 `.rnote/PAPER_GUIDE.md`를 따라요. 공개된 논문 작성 스킬(Orchestra-Research `ml-paper-writing`, Master-cai
 Research-Paper-Writing-Skills, PaperOrchestra)과 AI 티 없애기 스킬(academic-humanizer, humanizer, im-not-ai)을 참고해 이 프로젝트에
-맞게 새로 정리한 안내예요(모두 MIT 또는 Apache-2.0, 출처는 안내 끝에). 핵심은 숫자는 기록에서만, 인용은 Semantic Scholar·arXiv·DOI로
-확인한 것만, 양식은 그대로예요.
+맞게 새로 정리한 안내예요(모두 MIT 또는 Apache-2.0, 출처는 안내 끝에). 핵심은 숫자는 기록에서만, 인용은 확인한 것만
+출판된 형태로, 양식은 그대로예요.
 
 명령줄: `rnote.py paper`(상태와 초안 구성), `--setup [--force]`, `--plan "..."`(`-`는 표준 입력),
 `--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id 또는 키>"]}'`(`points`는 목록 전체를 바꿈), `--order id,id,...`,
-`--remove-section <id>`, `--refs`(인용 맞추기), `--skill`, `--skill-file <경로>`.
+`--remove-section <id>`, `--refs`(인용 맞추기), `--skill`, `--skill-file <경로>`, `--check`(논문에 남은 것),
+`--compile`(PDF를 만들고 최종본 보기에 기록); `rnote.py cite "<제목, 단어, DOI, arXiv id>"`(`--add`로 `.bib`과 참고문헌 탭에, `--key`),
+`cite --check` / `--fix`(출판본이 있는 arXiv 항목, 키는 그대로 두고 바꿈).
 
 ## 참고문헌 탭
 

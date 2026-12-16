@@ -15,6 +15,7 @@ python .rnote/rnote.py analysis         # 버전별 주요 지표, 판정, 해�
 python .rnote/rnote.py list             # 버전 목록과 결과
 python .rnote/rnote.py show <버전>       # 버전의 아이디어, 바꾼 것, 하이퍼파라미터, 결과
 python .rnote/rnote.py ref              # 연구하며 참고한 문헌과 용도
+python .rnote/rnote.py paper --check    # 논문에 남은 것: [CITATION NEEDED] 표시, arXiv로 인용한 문헌, PDF
 ```
 
 연구 설계는 `.rnote/project.rnote`의 `design`(데이터 흐름 연결도 `design.flow`, 아이디어 `design.ideas`)에 있다.
@@ -27,7 +28,8 @@ python .rnote/rnote.py ref              # 연구하며 참고한 문헌과 용�
 - 예제 본문은 우리 내용으로 바꾸되, 양식이 요구하는 부분(체크리스트, 윤리 선언, 재현성 항목 등)은 지우지 않는다.
 - 섹션은 양식이 허락하면 `sections/<id>.tex`로 나눠 `\input`으로 넣는다. 그림은 `figures/`, 참고문헌은 양식의 .bib에 둔다.
 - 쪽수 제한, 익명성(저자 이름·소속·감사의 글·자기 인용 표현), 필수 섹션은 `rnote.py paper`의 학회 규칙을 따른다.
-- 쓸 수 있으면 `latexmk -pdf -interaction=nonstopmode <메인 파일>`(또는 pdflatex + bibtex)로 컴파일해 오류와 쪽수를 확인한다.
+- `python .rnote/rnote.py paper --compile`(latexmk, 또는 pdflatex + bibtex)로 컴파일해 오류와 쪽수를 확인한다. 만든 PDF는
+  연구노트에 기록되어 "최종본 보기" 버튼으로 열린다.
 
 ## 3. 이야기부터 잡는다
 
@@ -67,13 +69,29 @@ python .rnote/rnote.py ref              # 연구하며 참고한 문헌과 용�
 - 동사는 근거보다 세지 않게: 한 데이터셋의 결과로 "일반화된다", "입증한다"고 쓰지 않는다.
 - 기록에 없는 실험이 필요하면 쓰지 말고 연구자에게 어떤 실험이 더 필요한지 말한다.
 
-## 6. 인용은 실제로 있는 것만
+## 6. 인용은 실제로 있는 것만, 출판된 형태로
 
 - AI가 만든 참고문헌은 틀리는 일이 많다. **확인하지 않은 문헌은 절대 인용하지 않는다.**
-- 인용하기 전에 Semantic Scholar(`https://api.semanticscholar.org/graph/v1/paper/search?query=...`), arXiv
-  (`http://export.arxiv.org/api/query?search_query=...`), DOI(`https://doi.org/<doi>`, `Accept: application/x-bibtex`)로
-  제목·저자·연도·학회를 확인하고, 확인한 정보로 BibTeX를 만든다.
-- 확인하지 못하면 본문에 `\textbf{[CITATION NEEDED: 무엇]}`를 남기고 연구자에게 알린다.
+- 문헌은 `rnote.py cite`로 찾고 확인한다. doi.org, OpenAlex, OpenReview, arXiv에서 논문을 찾아 출판된 곳의 형식에 맞춘
+  BibTeX를 보여 준다.
+
+  ```bash
+  python .rnote/rnote.py cite "Batch Normalization: Accelerating Deep Network Training"   # 제목, 제목의 단어, DOI, arXiv id
+  python .rnote/rnote.py cite "<정확한 제목 또는 DOI>" --add   # 논문의 .bib과 참고문헌 탭에 넣는다. 알려 준 키로 \cite 한다
+  python .rnote/rnote.py cite --check                         # 출판본이 있는데 arXiv로 인용한 문헌, 남은 표시
+  python .rnote/rnote.py cite --fix                           # 그 문헌을 출판본으로 바꾼다 (키는 그대로)
+  ```
+
+- **출판본으로 인용한다.** 학회나 저널에 실린 논문은 arXiv 프리프린트가 아니라 그 출판본으로 인용한다. 학회 논문은
+  `@inproceedings`에 공식 학회명(`booktitle`), 연도, 쪽수를, 저널 논문은 `@article`에 저널명, 권, 호, 쪽수, DOI를 쓴다.
+  arXiv(`journal = {arXiv preprint arXiv:XXXX.XXXXX}`)는 출판본이 없을 때만 쓴다. 학회 정보가 저자가 arXiv에 적은 것에서
+  왔으면 `cite`가 알려 준다. 그때는 연도와 쪽수를 학회 페이지에서 확인한다.
+- .bib 전체를 한 가지 형식(같은 학회명 표기, 같은 필드, 같은 저자 표기)으로 맞추고, 모양은 양식의 .bst에 맡긴다.
+  본문에서 참고문헌 모양을 손으로 만들지 않는다.
+- **찾아보기 전에 포기하지 않는다.** 인용이 필요한 주장마다 문장을 쓰기 전에 `rnote.py cite "<뒷받침할 내용>"`으로 찾는다
+  (필요하면 여러 표현으로). `\textbf{[CITATION NEEDED: 무엇]}`은 확인할 수 있는 문헌이 그 주장을 뒷받침하지 않을 때만 남기는
+  마지막 수단이고, 남긴 것은 모두 연구자에게 알린다. 문헌이 말하지 않은 내용을 그 문헌으로 뒷받침하지 않는다.
+  뒷받침할 문헌이 없으면 주장을 낮추거나 뺀다.
 - 참고문헌 탭에 이미 있는 문헌(연구하며 참고한 것)을 먼저 쓴다.
 - 인용 뒤에는 그 문헌이 무엇을 했는지 쓴다. `[3-9]`처럼 몰아서 붙이지 않는다.
 - 쓰고 나면 `python .rnote/rnote.py paper --refs`로 인용을 참고문헌 탭에 맞추고, 인용마다 용도를 적는다:
@@ -120,7 +138,8 @@ python .rnote/rnote.py ref              # 연구하며 참고한 문헌과 용�
 ## 9. 마치며
 
 - 섹션 상태를 `rnote.py paper --section`으로 갱신하고, `rnote.py paper --refs`로 인용을 맞추고, 용도가 빈 인용을 채운다.
-- 대화창에는 쓴 섹션, 컴파일 결과(오류, 쪽수), 확인하지 못한 인용, 더 필요한 실험을 짧게 알린다.
+- 출판본이 있는 arXiv 문헌을 바꾸고(`rnote.py cite --fix`), PDF를 만든다(`rnote.py paper --compile`).
+- 대화창에는 쓴 섹션, 컴파일 결과(오류, 쪽수), 남은 [CITATION NEEDED], 더 필요한 실험을 짧게 알린다.
 
 ## 출처
 

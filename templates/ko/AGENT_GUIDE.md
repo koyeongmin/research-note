@@ -217,10 +217,16 @@ python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["최�
 python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
 python .rnote/rnote.py paper --order abstract,intro,method,results   # 섹션 순서
 python .rnote/rnote.py paper --refs          # \cite와 .bib을 읽어 참고문헌 탭의 "논문 인용"에 맞춘다
+python .rnote/rnote.py cite "<제목 또는 찾을 내용>" [--add]   # 문헌의 출판본(학회·저널, 없으면 arXiv)과 BibTeX. --add: .bib과 참고문헌 탭에
+python .rnote/rnote.py cite --fix            # arXiv로 적은 문헌 중 출판본이 있는 것을 출판본으로 바꾼다 (키는 그대로)
+python .rnote/rnote.py paper --check         # 남은 [CITATION NEEDED], .bib에 없는 키, arXiv 인용, PDF
+python .rnote/rnote.py paper --compile       # PDF를 만든다 (연구노트의 "최종본 보기"가 연다)
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "잔차 연결을 처음 제안한 논문으로 인용" --verified
 ```
 
 - 숫자는 기록(`analysis`, `show`, `runs`)에서만 가져온다. 확인하지 않은 문헌은 인용하지 않는다.
+- 인용이 필요하면 먼저 `cite`로 찾는다. 학회·저널에 출판된 논문은 arXiv가 아니라 출판본으로 인용한다.
+  `[CITATION NEEDED]`는 찾아도 뒷받침할 문헌이 없을 때만 남긴다.
 - 섹션 상태는 `todo | outline | draft | polished`. 연구자가 쓴 문장과 `polished` 섹션은 다시 쓰지 않는다.
 - 초안 구성에서 연구자가 적은 줄은 지우거나 고치지 않는다. 더할 때는 `add_points`를 쓴다(`points`는 목록 전체를 바꾼다).
   `refs`는 참고문헌 id나 BibTeX 키의 목록 전체다. 없는 문헌은 먼저 확인해서 `ref add`로 더한다.

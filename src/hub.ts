@@ -113,6 +113,23 @@ export const PAPER_POINT_MAX = 1000
 export const PAPER_SECTION_REFS_MAX = 40
 const REF_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/
 
+/** The compiled paper (rnote.py paper --compile, or found by paper --check): where it is, relative to
+ *  the project; `ok`/`error`: how the last compile went. */
+export type PaperPdf = { path: string; at: string; pages: number; size: number; ok?: boolean; error?: string; compiled?: string }
+/** A [CITATION NEEDED] marker left in the LaTeX. */
+export type PaperNeeded = { file: string; line: number; what: string }
+/** A cited entry that is an arXiv preprint; `published`: the venue a lookup found it published in. */
+export type PaperPreprint = { key: string; title: string; published?: string; error?: string }
+/** What the paper still lacks (rnote.py paper --check / --refs / --compile, cite --check). `looked`: a
+ *  lookup for published versions ran. */
+export type PaperChecks = { at: string; needed: PaperNeeded[]; missing: string[]; preprints: PaperPreprint[]; looked: boolean }
+const PDF_PATH_RE = /^[A-Za-z0-9_./-]{1,300}\.pdf$/
+
+/** A path the note may open as the paper's PDF: inside the project, not in .rnote, ending in .pdf. */
+export function paperPdfPathOk(path: unknown): path is string {
+  return typeof path === 'string' && PDF_PATH_RE.test(path) && !path.split('/').some((x) => x === '' || x === '.' || x === '..') && !path.startsWith('.rnote')
+}
+
 export type Paper = {
   /** The paper's language. */
   lang: 'en' | 'ko'
@@ -127,6 +144,8 @@ export type Paper = {
   template: PaperTemplate | null
   upload: PaperUpload | null
   sections: PaperSection[]
+  pdf: PaperPdf | null
+  checks: PaperChecks | null
 }
 
 /** The sections an ML paper starts with until the plan says otherwise. */
@@ -166,7 +185,7 @@ export function cleanPoints(v: unknown): string[] {
 export const PAPER_UPLOAD_MAX = 4 * 1024 * 1024
 const PAPER_DIR_RE = /^[A-Za-z0-9_.-][A-Za-z0-9_./-]{0,99}$/
 
-export const emptyPaper = (): Paper => ({ lang: 'en', venue: '', guide: '', plan: '', planBy: '', dir: 'paper', template: null, upload: null, sections: [] })
+export const emptyPaper = (): Paper => ({ lang: 'en', venue: '', guide: '', plan: '', planBy: '', dir: 'paper', template: null, upload: null, sections: [], pdf: null, checks: null })
 
 export function paperDirOk(dir: string): boolean {
   return PAPER_DIR_RE.test(dir) && !dir.split('/').some((p) => p === '..' || p === '.' || p === '') && !dir.startsWith('.rnote')
@@ -207,6 +226,34 @@ function normPaper(v: unknown): Paper {
     if (AGENT_BY_RE.test(str(x.by))) sec.by = str(x.by)
     p.sections.push(sec)
     if (p.sections.length >= 40) break
+  }
+  const pdf = obj(o.pdf)
+  if (paperPdfPathOk(pdf.path)) {
+    p.pdf = { path: pdf.path, at: str(pdf.at).slice(0, 40), pages: Number.isFinite(pdf.pages) ? Math.max(0, Math.floor(Number(pdf.pages))) : 0, size: Number.isFinite(pdf.size) ? Number(pdf.size) : 0 }
+    if (typeof pdf.ok === 'boolean') p.pdf.ok = pdf.ok
+    if (str(pdf.error)) p.pdf.error = str(pdf.error).slice(0, 1500)
+    if (str(pdf.compiled)) p.pdf.compiled = str(pdf.compiled).slice(0, 40)
+  } else if (pdf.ok === false && str(pdf.error)) {
+    // a compile that made no PDF: only its error
+    p.pdf = { path: '', at: '', pages: 0, size: 0, ok: false, error: str(pdf.error).slice(0, 1500), compiled: str(pdf.compiled).slice(0, 40) }
+  }
+  const c = obj(o.checks)
+  if (str(c.at)) {
+    const list = (v: unknown) => (Array.isArray(v) ? v : []).slice(0, 50).map(obj)
+    p.checks = {
+      at: str(c.at).slice(0, 40),
+      needed: list(c.needed).map((x) => ({ file: str(x.file).slice(0, 300), line: Number.isFinite(x.line) ? Number(x.line) : 0, what: str(x.what).slice(0, 300) })).filter((x) => x.file),
+      missing: (Array.isArray(c.missing) ? c.missing : []).map(str).filter(Boolean).slice(0, 50).map((k) => k.slice(0, 100)),
+      preprints: list(c.preprints)
+        .map((x) => {
+          const pp: PaperPreprint = { key: str(x.key).slice(0, 100), title: str(x.title).slice(0, 300) }
+          if (str(x.published)) pp.published = str(x.published).slice(0, 200)
+          if (str(x.error)) pp.error = str(x.error).slice(0, 200)
+          return pp
+        })
+        .filter((x) => x.key),
+      looked: c.looked === true
+    }
   }
   return p
 }
@@ -904,9 +951,9 @@ export function encodeHub(hub: Hub): string {
     tail.analysis = summaryBy ? hub.analysis : rest
   }
   if (!paperEmpty(hub.paper)) {
-    const { template, upload, planBy, ...rest } = hub.paper
+    const { template, upload, planBy, pdf, checks, ...rest } = hub.paper
     // the uploaded template last: one long line
-    tail.paper = { ...rest, ...(planBy ? { planBy } : {}), ...(template ? { template } : {}), ...(upload ? { upload } : {}) }
+    tail.paper = { ...rest, ...(planBy ? { planBy } : {}), ...(pdf ? { pdf } : {}), ...(checks ? { checks } : {}), ...(template ? { template } : {}), ...(upload ? { upload } : {}) }
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates

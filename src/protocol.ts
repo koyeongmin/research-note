@@ -74,6 +74,8 @@ declare module 'orca' {
     'dashboard.open': { input: { id?: string | null }; output: { opened: boolean; reason?: string } }
     /** Opens a run's image or video (a path under .rnote/media/) in an Orca tab. */
     'media.open': { input: { path: string }; output: { opened: boolean; reason?: string } }
+    /** Opens the paper's compiled PDF (a .pdf inside the project, outside .rnote/) in an Orca tab. */
+    'paper.pdf': { input: { path: string }; output: { opened: boolean; reason?: string } }
     /** The version the research note should show first. */
     'dashboard.selected': { output: { id: string | null } }
     /** The research note tells the worker the versions it carries and its overview, so the panel

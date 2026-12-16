@@ -1,6 +1,14 @@
 // Styles of the Paper and References tabs.
 
 export const paperCss = `
+.paper.final .rrow { margin-bottom: 6px; }
+.badge.warn { background: var(--err-bg); color: var(--err); }
+.warnline { color: var(--err); margin: 4px 0; }
+.paper .ferr { margin: 6px 0; padding: 8px 10px; border-radius: 6px; background: var(--err-bg); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
+.paper .fchecks { display: grid; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.paper .fgroup { display: grid; gap: 4px; justify-items: start; }
+.paper .fchk { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.6; max-height: 150px; overflow-y: auto; }
+.paper .fchk li { font-family: var(--mono); font-size: 11.5px; word-break: break-word; }
 .paper .ptpl { display: grid; gap: 6px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .paper .ptpl code, .paper .pfiles code { font-family: var(--mono); font-size: 12px; }
 .paper .pfiles summary { cursor: pointer; }

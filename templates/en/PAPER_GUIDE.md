@@ -16,6 +16,7 @@ python .rnote/rnote.py analysis         # each version's headline metric, verdic
 python .rnote/rnote.py list             # versions and their results
 python .rnote/rnote.py show <version>   # a version's idea, changes, hyperparameters and result
 python .rnote/rnote.py ref              # literature consulted during the research, and what for
+python .rnote/rnote.py paper --check    # what the paper still lacks: [CITATION NEEDED] markers, arXiv-cited entries, the PDF
 ```
 
 The research design is in `design` of `.rnote/project.rnote` (the data-flow graph `design.flow`, the ideas `design.ideas`).
@@ -28,7 +29,8 @@ The research design is in `design` of `.rnote/project.rnote` (the data-flow grap
 - Replace the example text with ours, but keep what the template requires (checklists, ethics statements, reproducibility items).
 - If the template allows it, split sections into `sections/<id>.tex` and `\input` them. Figures go in `figures/`, references in the template's .bib.
 - Page limits, anonymity (author names, affiliations, acknowledgements, self-citation wording) and required sections follow the venue rules in `rnote.py paper`.
-- When available, compile with `latexmk -pdf -interaction=nonstopmode <main file>` (or pdflatex + bibtex) and check errors and page count.
+- Compile with `python .rnote/rnote.py paper --compile` (latexmk, or pdflatex + bibtex) and check errors and page count. It records
+  the PDF for the research note, whose "View PDF" button opens it.
 
 ## 3. Settle the story first
 
@@ -71,13 +73,30 @@ Per section:
 - Keep verbs no stronger than the evidence: one dataset does not "demonstrate" or "generalize".
 - If the story needs an experiment that is not in the records, do not write it; tell the researcher which experiment is missing.
 
-## 6. Cite only what exists
+## 6. Cite only what exists, in its published form
 
 - AI-generated references are often wrong. **Never cite anything you have not verified.**
-- Before citing, check title, authors, year and venue on Semantic Scholar
-  (`https://api.semanticscholar.org/graph/v1/paper/search?query=...`), arXiv (`http://export.arxiv.org/api/query?search_query=...`)
-  or the DOI (`https://doi.org/<doi>` with `Accept: application/x-bibtex`), and build the BibTeX from what you found.
-- If you cannot verify it, leave `\textbf{[CITATION NEEDED: what]}` in the text and tell the researcher.
+- Find and check every reference with `rnote.py cite`. It looks a paper up on doi.org, OpenAlex, OpenReview and arXiv
+  and prints its BibTeX, formatted for where it was published:
+
+  ```bash
+  python .rnote/rnote.py cite "Batch Normalization: Accelerating Deep Network Training"   # a title, words from it, a DOI or an arXiv id
+  python .rnote/rnote.py cite "<exact title or DOI>" --add   # into the paper's .bib and the References tab; \cite the key it prints
+  python .rnote/rnote.py cite --check                         # entries cited as arXiv that have a published version, markers left
+  python .rnote/rnote.py cite --fix                           # replace those with the published version (keys stay)
+  ```
+
+- **Cite the published version.** A paper that appeared at a conference or in a journal is cited as that version, not as its
+  arXiv preprint: `@inproceedings` with the official proceedings name (`booktitle`), year and pages for a conference;
+  `@article` with the journal, volume, number, pages and DOI for a journal. Cite arXiv (`journal = {arXiv preprint arXiv:XXXX.XXXXX}`)
+  only when no published version exists. When the venue comes from the authors' arXiv comment, `cite` says so: check the
+  year and pages on the venue's site.
+- Keep one style across the .bib (the same venue names, fields and author format) and let the template's .bst format it.
+  Don't hand-format references in the text.
+- **Search before you give up.** For every claim that needs a citation, search with `rnote.py cite "<what it must support>"`
+  (several wordings if needed) before writing the sentence. `\textbf{[CITATION NEEDED: what]}` is the last resort, for when
+  no source you can verify supports the claim; list each one you leave for the researcher. Never cite a work for something
+  it doesn't say; if nothing supports a claim, weaken or drop the claim instead.
 - Prefer references already in the References tab (those consulted during the research).
 - After a citation, say what the cited work did. Do not pile up citations like `[3-9]`.
 - When done, run `python .rnote/rnote.py paper --refs` to sync the citations into the References tab, and give every citation its purpose:
@@ -125,7 +144,8 @@ When the language in `rnote.py paper` is Korean:
 ## 9. Finishing
 
 - Update the section statuses with `rnote.py paper --section`, sync citations with `rnote.py paper --refs`, and fill any empty purposes.
-- In the chat, report briefly: sections written, the compile result (errors, pages), citations you could not verify, and experiments still needed.
+- Replace arXiv entries that have a published version (`rnote.py cite --fix`) and build the PDF (`rnote.py paper --compile`).
+- In the chat, report briefly: sections written, the compile result (errors, pages), the [CITATION NEEDED] markers left, and experiments still needed.
 
 ## Sources
 

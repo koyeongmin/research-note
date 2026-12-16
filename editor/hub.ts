@@ -111,6 +111,8 @@ const ui = {
   paperTab: 'outline' as PaperTab,
   /** The paper's skill box is open (to change the writing skill). */
   paperSkillOpen: false,
+  /** Why the paper's PDF didn't open. */
+  pdfMsg: '',
   /** What is typed in each section's "new reference" box. */
   refDraft: {} as Record<string, string>,
   badError: '',
@@ -3332,7 +3334,69 @@ function paperWrite(): HTMLElement[] {
       button(t('h.paper.toLib'), toLib, 'btn small ghost')
     )
   )
-  return [intro, paperSkillCard(), templateCard(), paperProgress()]
+  return [intro, paperFinal(), paperSkillCard(), templateCard(), paperProgress()]
+}
+
+/** The PDF the paper compiles to: the one rnote.py recorded, else where the template's main file would put it. */
+function paperPdfPath(): string {
+  const p = hub.paper
+  if (p.pdf?.path) return p.pdf.path
+  const main = p.template?.unpacked ? p.template.main : ''
+  return main && /\.tex$/i.test(main) ? `${p.dir}/${main.replace(/\.tex$/i, '.pdf')}` : ''
+}
+
+async function openPaperPdf(path: string): Promise<void> {
+  ui.pdfMsg = ''
+  try {
+    const r = await orca.plugin.request('paper.pdf', { path })
+    if (!r.opened) ui.pdfMsg = r.reason || t('h.final.notOpened')
+  } catch (e) {
+    ui.pdfMsg = e instanceof Error ? e.message : String(e)
+  }
+  render()
+}
+
+/** ② Write's result: the compiled PDF (opened in an Orca tab) and what the paper still lacks —
+ *  [CITATION NEEDED] markers, arXiv citations of published papers, keys missing from the .bib. */
+function paperFinal(): HTMLElement {
+  const p = hub.paper
+  const pdf = p.pdf
+  const c = p.checks
+  const path = paperPdfPath()
+  const fixable = c ? c.preprints.filter((x) => x.published) : []
+  const arxivOnly = c ? c.preprints.filter((x) => !x.published) : []
+  const meta = pdf?.path
+    ? h('span', { class: 'muted small' }, [pdf.path, pdf.pages ? t('h.final.pages', { n: pdf.pages }) : '', when(pdf.at)].filter(Boolean).join(' · '))
+    : h('span', { class: 'muted small' }, pdf?.ok === false ? t('h.final.noPdfMade', { at: when(pdf.compiled) }) : t(path ? 'h.final.notRecorded' : 'h.final.none'))
+  const items = (list: string[]) => h('ul', { class: 'fchk' }, list.map((x) => h('li', null, x)))
+  const checks: Child[] = []
+  if (c) {
+    if (c.needed.length) checks.push(h('div', { class: 'fgroup' }, h('span', { class: 'badge pending' }, t('h.final.needed', { n: c.needed.length })), items(c.needed.map((x) => `${x.file}:${x.line}${x.what ? ` — ${x.what}` : ''}`))))
+    if (fixable.length) checks.push(h('div', { class: 'fgroup' }, h('span', { class: 'badge pending' }, t('h.final.fixable', { n: fixable.length })), items(fixable.map((x) => `${x.key} → ${x.published}`))))
+    if (c.missing.length) checks.push(h('div', { class: 'fgroup' }, h('span', { class: 'badge pending' }, t('h.final.missing', { n: c.missing.length })), items([c.missing.join(', ')])))
+    if (arxivOnly.length) checks.push(h('div', { class: 'fgroup' }, h('span', { class: 'badge' }, t(c.looked ? 'h.final.arxivOnly' : 'h.final.arxivUnchecked', { n: arxivOnly.length })), items(arxivOnly.map((x) => `${x.key}${x.title ? ` — ${x.title}` : ''}`))))
+    if (!c.needed.length && !fixable.length && !c.missing.length) checks.unshift(h('span', { class: 'badge ok' }, t('h.final.clean')))
+  }
+  return h(
+    'section',
+    { class: 'sec paper final' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.final.title')), h('p', { class: 'muted small' }, t('h.final.help'))),
+      h('div', { class: 'actions' }, taskButton('paper-cite', 'small'))
+    ),
+    h(
+      'div',
+      { class: 'rrow' },
+      button(t('h.final.open'), () => void openPaperPdf(path), 'btn primary', { disabled: !path, title: path ? t('h.final.openTip', { path }) : t('h.final.none') }),
+      meta,
+      pdf?.ok === false ? h('span', { class: 'badge warn' }, t('h.final.compileFailed')) : null
+    ),
+    ui.pdfMsg ? h('p', { class: 'small warnline' }, ui.pdfMsg) : null,
+    pdf?.ok === false && pdf.error ? h('pre', { class: 'ferr' }, pdf.error) : null,
+    c ? h('div', { class: 'fchecks' }, h('div', { class: 'muted small' }, t('h.final.checked', { at: when(c.at) })), ...checks) : h('p', { class: 'muted small' }, t('h.final.noChecks'))
+  )
 }
 
 function paperStage(): HTMLElement {

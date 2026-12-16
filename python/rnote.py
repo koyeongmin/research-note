@@ -27,6 +27,8 @@ Agents / terminal:
     python .rnote/rnote.py ref add --title "..." --url ... --where "설계 · 손실 함수" --what "..."   # a source you read
     python .rnote/rnote.py paper --setup                         # unpack the paper's LaTeX template into paper/
     python .rnote/rnote.py paper --refs                          # the paper's citations into the References tab
+    python .rnote/rnote.py cite "Batch Normalization" --add      # a paper's published version into the .bib
+    python .rnote/rnote.py paper --compile                       # build the PDF ("View PDF" in the note)
     python .rnote/rnote.py analysis --version v005 --verdict baseline --note "..."   # the analysis tab's verdict and reading
 
 Long training (hours or days) runs detached from the agent and the terminal:
@@ -1700,6 +1702,773 @@ def paper_skill_text(root: str, file: str = "") -> str:
     head = f"# {sk.get('title') or sk.get('name')}" + (f"\n{sk['description']}" if sk.get("description") else "")
     tail = (_say("\n\n함께 온 파일 (rnote.py paper --skill-file <경로>로 읽어요): ", "\n\nFiles that came with it (read with rnote.py paper --skill-file <path>): ") + ", ".join(str(f["path"]) for f in files)) if files else ""
     return head + "\n\n" + str(sk.get("body") or "") + tail
+
+
+# ---------------------------------------------------------------------------- citations
+#
+# `cite` finds a paper's published version (journal or conference, not the arXiv preprint when one
+# exists) and writes a BibTeX entry formatted for it. Sources, all free and keyless: doi.org
+# (Crossref's BibTeX for a DOI), OpenAlex (which venue a paper appeared in), OpenReview (ICLR,
+# NeurIPS, TMLR...) and arXiv (the preprint, and the venue its authors name in its comment).
+# Nothing about the researcher is sent: a generic User-Agent and the query only.
+
+_HTTP_UA = "research-note (rnote.py)"
+
+
+class _HttpError(Exception):
+    pass
+
+
+def _http_get(url: str, accept: str = "", timeout: float = 15.0) -> str:
+    """GETs a URL. RNOTE_HTTP_FIXTURES (a JSON file: URL prefix -> body, or {"status": 429}) stands
+    in for the network in tests."""
+    fixtures = os.environ.get("RNOTE_HTTP_FIXTURES")
+    if fixtures:
+        with open(fixtures, "r", encoding="utf-8") as f:
+            table = json.load(f)
+        hit = max((p for p in table if url.startswith(p)), key=len, default=None)
+        if hit is None:
+            raise _HttpError("no fixture for " + url)
+        v = table[hit]
+        if isinstance(v, dict) and "status" in v:
+            raise _HttpError(f"HTTP {v['status']}")
+        return v if isinstance(v, str) else json.dumps(v)
+    import urllib.error
+    import urllib.request
+
+    headers = {"User-Agent": _HTTP_UA}
+    if accept:
+        headers["Accept"] = accept
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+            return r.read(4_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raise _HttpError(f"HTTP {exc.code}")
+    except Exception as exc:  # noqa: BLE001 - offline, DNS, timeout
+        raise _HttpError(str(getattr(exc, "reason", "") or exc) or type(exc).__name__)
+
+
+def _qs(params: Dict[str, str]) -> str:
+    import urllib.parse
+
+    return urllib.parse.urlencode(params)
+
+
+def _title_ratio(a: str, b: str) -> float:
+    import difflib
+
+    a, b = _norm_title(_tex_plain(a)), _norm_title(_tex_plain(b))
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def _tex_plain(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\\[a-zA-Z]+\s*|[{}\\]", "", s or "")).strip()
+
+
+# well-known venues: what OpenAlex/OpenReview/arXiv call them -> the name a bibliography uses
+_VENUES = [
+    (r"neural information processing systems|^neurips|^nips", "Advances in Neural Information Processing Systems", "NeurIPS", "inproceedings"),
+    (r"international conference on machine learning|^icml", "International Conference on Machine Learning", "ICML", "inproceedings"),
+    (r"international conference (on|for) learning representations|^iclr", "International Conference on Learning Representations", "ICLR", "inproceedings"),
+    (r"computer vision and pattern recognition|^cvpr", "IEEE/CVF Conference on Computer Vision and Pattern Recognition", "CVPR", "inproceedings"),
+    (r"international conference on computer vision|^iccv", "IEEE/CVF International Conference on Computer Vision", "ICCV", "inproceedings"),
+    (r"european conference on computer vision|^eccv", "European Conference on Computer Vision", "ECCV", "inproceedings"),
+    (r"aaai conference on artificial intelligence|^aaai", "AAAI Conference on Artificial Intelligence", "AAAI", "inproceedings"),
+    (r"international joint conference on artificial intelligence|^ijcai", "International Joint Conference on Artificial Intelligence", "IJCAI", "inproceedings"),
+    (r"artificial intelligence and statistics|^aistats", "International Conference on Artificial Intelligence and Statistics", "AISTATS", "inproceedings"),
+    (r"conference on robot learning|^corl", "Conference on Robot Learning", "CoRL", "inproceedings"),
+    (r"uncertainty in artificial intelligence|^uai", "Conference on Uncertainty in Artificial Intelligence", "UAI", "inproceedings"),
+    (r"transactions on machine learning research|^tmlr", "Transactions on Machine Learning Research", "TMLR", "article"),
+    (r"journal of machine learning research|^jmlr", "Journal of Machine Learning Research", "JMLR", "article"),
+]
+
+
+def _venue(name: str) -> Optional[tuple]:
+    low = (name or "").strip().lower()
+    for pat, full, short, kind in _VENUES:
+        if re.search(pat, low):
+            return full, short, kind
+    return None
+
+
+def _bib_escape(s: str) -> str:
+    return re.sub(r"(?<!\\)([&%#])", r"\\\1", s or "")
+
+
+def _protect_title(t: str) -> str:
+    """Braces around words whose capitals must stay (CNN, ResNet, ImageNet) when the title has none."""
+    if "{" in t:
+        return t
+    return re.sub(r"(?<![\w$\\])([A-Za-z]+[A-Z][\w-]*|[A-Z]{2,}[\w-]*)", r"{\1}", t)
+
+
+def _authors_bib(names: List[str]) -> str:
+    return " and ".join(n.strip() for n in names if n and n.strip())
+
+
+def _bib_entries(text: str) -> List[Dict[str, Any]]:
+    """The entries of a .bib file: type, key, fields (raw values, braces kept), and where each sits."""
+    out: List[Dict[str, Any]] = []
+    pos = 0
+    for m in re.finditer(r"@(\w+)\s*\{", text):
+        if m.start() < pos:
+            continue
+        typ = m.group(1).lower()
+        depth, j = 0, m.end() - 1
+        while j < len(text):
+            if text[j] == "{" and text[j - 1] != "\\":
+                depth += 1
+            elif text[j] == "}" and text[j - 1] != "\\":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        end = min(j + 1, len(text))
+        pos = end
+        if typ in ("comment", "string", "preamble"):
+            continue
+        body = text[m.end():end - 1]
+        key, _, rest = body.partition(",")
+        out.append({"type": typ, "key": key.strip(), "fields": _bib_fields(rest), "start": m.start(), "end": end})
+    return out
+
+
+def _bib_fields(body: str) -> Dict[str, str]:
+    fields: Dict[str, str] = {}
+    i, n = 0, len(body)
+    head = re.compile(r"[\s,]*([A-Za-z][\w:.-]*)\s*=\s*")
+    while i < n:
+        m = head.match(body, i)
+        if not m:
+            break
+        name, i = m.group(1).lower(), m.end()
+        if i < n and body[i] == "{":
+            depth, j = 0, i
+            while j < n:
+                if body[j] == "{" and body[j - 1] != "\\":
+                    depth += 1
+                elif body[j] == "}" and body[j - 1] != "\\":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            val, i = body[i + 1:j], j + 1
+        elif i < n and body[i] == '"':
+            j = body.find('"', i + 1)
+            j = n if j < 0 else j
+            val, i = body[i + 1:j], j + 1
+        else:
+            v = re.compile(r"[^,}\n]*").match(body, i)
+            val, i = v.group(0), v.end()
+        fields[name] = re.sub(r"\s+", " ", val).strip()
+    return fields
+
+
+_BIB_ORDER = ["title", "author", "booktitle", "journal", "series", "volume", "number", "pages", "year", "publisher", "doi", "url", "eprint", "archiveprefix", "note"]
+_BIB_CASE = {"archiveprefix": "archivePrefix"}
+
+
+def _bib_format(typ: str, key: str, fields: Dict[str, str]) -> str:
+    names = [k for k in _BIB_ORDER if fields.get(k)]
+    width = max((len(_BIB_CASE.get(k, k)) for k in names), default=4)
+    lines = [f"@{typ}{{{key},"]
+    for k in names:
+        lines.append(f"  {_BIB_CASE.get(k, k).ljust(width)} = {{{fields[k]}}},")
+    return "\n".join(lines) + "\n}"
+
+
+def _cand_fields(c: Dict[str, Any]) -> Dict[str, str]:
+    """A found paper as BibTeX fields, in the form its kind of venue is cited."""
+    f: Dict[str, str] = {}
+    if c.get("bib"):  # BibTeX from the publisher (doi.org) or OpenReview: keep its fields, cleaned
+        for k, v in c["bib"].items():
+            if k in _BIB_ORDER and v:
+                f[k] = v
+        f["pages"] = f.get("pages", "").replace("–", "--").replace("—", "--")
+        for k in ("title", "booktitle", "journal", "publisher"):
+            if f.get(k):
+                f[k] = _bib_escape(f[k])
+        if re.match(r"^https?://(dx\.)?doi\.org/", f.get("url", "")) and f.get("doi"):
+            f.pop("url")
+    else:
+        f["title"] = _protect_title(_bib_escape(c.get("title", "")))
+        f["author"] = _bib_escape(_authors_bib(c.get("authors") or []))
+        for k in ("booktitle", "journal", "series", "volume", "number", "pages", "publisher", "doi", "url", "note"):
+            if c.get(k):
+                f[k] = _bib_escape(str(c[k])) if k not in ("url", "doi") else str(c[k])
+        f["year"] = str(c.get("year") or "")
+    if f.get("title") and "{" not in f["title"]:
+        f["title"] = _protect_title(f["title"])
+    if f.get("pages"):
+        f["pages"] = re.sub(r"\s*-+\s*", "--", f["pages"])
+    return {k: v for k, v in f.items() if v}
+
+
+def _doi_bibtex(doi: str) -> Optional[Dict[str, Any]]:
+    text = _http_get("https://doi.org/" + doi, accept="application/x-bibtex")
+    entries = _bib_entries(text)
+    if not entries:
+        return None
+    e = entries[0]
+    f = e["fields"]
+    if not f.get("title") or not f.get("author"):
+        return None
+    if "doi" not in f:
+        f["doi"] = doi
+    f["doi"] = f["doi"].lower()
+    venue = f.get("booktitle") or f.get("journal") or ""
+    return {"type": e["type"] if e["type"] in ("inproceedings", "article", "incollection", "book") else "article",
+            "title": _tex_plain(f.get("title", "")), "authors": [a.strip() for a in f.get("author", "").split(" and ")],
+            "year": f.get("year", ""), "venue": venue, "doi": f["doi"], "bib": f, "source": "doi.org",
+            "published": not doi.startswith("10.48550/")}
+
+
+def _arxiv_entries(query: Dict[str, str]) -> List[Dict[str, Any]]:
+    import xml.etree.ElementTree as ET
+
+    xml = _http_get("https://export.arxiv.org/api/query?" + _qs(query))
+    ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
+    try:
+        tree = ET.fromstring(xml)
+    except ET.ParseError:
+        return []
+    out = []
+    for e in tree.findall("a:entry", ns):
+        aid = (e.findtext("a:id", "", ns) or "").rsplit("/abs/", 1)[-1]
+        aid = re.sub(r"v\d+$", "", aid)
+        title = re.sub(r"\s+", " ", e.findtext("a:title", "", ns) or "").strip()
+        if not aid or not title or title == "Error":
+            continue
+        out.append({"arxiv": aid, "title": title, "year": (e.findtext("a:published", "", ns) or "")[:4],
+                    "authors": [re.sub(r"\s+", " ", a.findtext("a:name", "", ns) or "").strip() for a in e.findall("a:author", ns)],
+                    "comment": re.sub(r"\s+", " ", e.findtext("x:comment", "", ns) or "").strip(),
+                    "journal_ref": re.sub(r"\s+", " ", e.findtext("x:journal_ref", "", ns) or "").strip(),
+                    "doi": (e.findtext("x:doi", "", ns) or "").strip().lower()})
+    return out
+
+
+def _preprint(a: Dict[str, Any]) -> Dict[str, Any]:
+    return {"type": "article", "title": a["title"], "authors": a.get("authors") or [], "year": a.get("year", ""),
+            "journal": f"arXiv preprint arXiv:{a['arxiv']}", "url": f"https://arxiv.org/abs/{a['arxiv']}",
+            "arxiv": a["arxiv"], "venue": "arXiv", "source": "arXiv", "published": False}
+
+
+def _venue_in(text: str) -> Optional[tuple]:
+    v = _venue(text)
+    if v:
+        return v
+    for _, full, short, kind in _VENUES:
+        if re.search(r"\b" + re.escape(short) + r"\b", text):
+            return full, short, kind
+    return None
+
+
+def _from_arxiv_comment(a: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The venue the authors name in the preprint's journal reference or comment ("Published as a
+    conference paper at ICLR 2015"). Only a plain statement that it was published or accepted."""
+    for i, chunk in enumerate((a.get("journal_ref", ""), a.get("comment", ""))):
+        if not chunk or not (i == 0 or re.search(r"publish|accepted|to appear|appear(s|ed)? (in|at)|camera.ready", chunk, re.I)):
+            continue
+        if re.search(r"under review|submitted|workshop|extended version|version of", chunk, re.I):
+            continue
+        v = _venue_in(chunk)
+        if not v:
+            continue
+        year = re.search(r"\b(?:19|20)\d{2}\b", chunk)
+        y = year.group(0) if year else a.get("year", "")
+        c = {"type": v[2], "title": a["title"], "authors": a.get("authors") or [], "year": y,
+             "venue": f"{v[1]} {y}".strip(), "arxiv": a["arxiv"], "url": f"https://arxiv.org/abs/{a['arxiv']}",
+             "source": "arXiv comment", "published": True,
+             "warn": _say("학회 이름은 저자가 arXiv에 적은 것이에요. 연도·쪽수·권호는 학회 페이지에서 확인하세요.",
+                          "The venue is what the authors wrote on arXiv; check the year, pages and volume on the venue's site.")}
+        c["booktitle" if v[2] == "inproceedings" else "journal"] = v[0]
+        return c
+    return None
+
+
+def _openalex(title: str) -> List[Dict[str, Any]]:
+    data = json.loads(_http_get("https://api.openalex.org/works?" + _qs({
+        "search": title[:300], "per-page": "8",
+        "select": "display_name,publication_year,type,doi,locations,authorships,biblio"})))
+    return [w for w in (data.get("results") or []) if isinstance(w, dict) and w.get("display_name")]
+
+
+def _oa_arxiv(w: Dict[str, Any]) -> str:
+    for loc in w.get("locations") or []:
+        ax = _arxiv_of(str((loc or {}).get("landing_page_url") or ""))
+        if ax:
+            return ax
+    d = str(w.get("doi") or "").lower()
+    return d.rsplit("arxiv.", 1)[1] if "10.48550/arxiv." in d else ""
+
+
+def _oa_published(w: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The published version of an OpenAlex work: a journal or conference location that isn't arXiv."""
+    doi = str(w.get("doi") or "").lower().replace("https://doi.org/", "")
+    for loc in w.get("locations") or []:
+        src = (loc or {}).get("source") or {}
+        name = str(src.get("display_name") or "")
+        if src.get("type") not in ("journal", "conference") or re.search(r"arxiv|biorxiv|medrxiv|ssrn|research square|preprint", name, re.I):
+            continue
+        b = w.get("biblio") or {}
+        fp, lp = b.get("first_page"), b.get("last_page")
+        url = str(loc.get("landing_page_url") or "")
+        v = _venue(name)
+        kind = v[2] if v else ("inproceedings" if src.get("type") == "conference" else "article")
+        c: Dict[str, Any] = {"type": kind, "title": w["display_name"], "year": str(w.get("publication_year") or ""),
+                             "authors": [str(((a or {}).get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])],
+                             "pages": f"{fp}--{lp}" if fp and lp and fp != lp else (fp or ""), "source": "OpenAlex", "published": True,
+                             "doi": doi if doi and not doi.startswith("10.48550/") else ""}
+        c["venue"] = f"{v[1] if v else name} {c['year']}".strip()
+        c["booktitle" if kind == "inproceedings" else "journal"] = v[0] if v else name
+        if kind == "article":
+            c["volume"], c["number"] = b.get("volume") or "", b.get("issue") or ""
+        m = re.search(r"proceedings\.mlr\.press/v(\d+)/", url)
+        if m:
+            c["volume"], c["series"] = m.group(1), "Proceedings of Machine Learning Research"
+        elif v and v[1] == "NeurIPS" and b.get("volume"):
+            c["volume"] = b["volume"]
+        if not c["doi"]:
+            c["url"] = url
+        return c
+    return None
+
+
+def _openreview(title: str) -> Optional[Dict[str, Any]]:
+    """An accepted paper on OpenReview (ICLR, NeurIPS, TMLR...), never a rejected or withdrawn submission."""
+    for api in ("https://api2.openreview.net", "https://api.openreview.net"):
+        try:
+            data = json.loads(_http_get(f"{api}/notes/search?" + _qs({"term": title[:300], "content": "title", "source": "forum", "limit": "5"})))
+        except (_HttpError, ValueError):
+            continue
+        for n in data.get("notes") or []:
+            c = n.get("content") or {}
+            val = lambda k: (c.get(k) or {}).get("value") if isinstance(c.get(k), dict) else c.get(k)  # noqa: E731
+            if _title_ratio(str(val("title") or ""), title) < 0.9:
+                continue
+            vid, venue, bib = str(val("venueid") or ""), str(val("venue") or ""), str(val("_bibtex") or "")
+            url = f"https://openreview.net/forum?id={n.get('forum') or n.get('id')}"
+            short, year = "", ""
+            m = re.match(r"^([A-Za-z]+)\.cc/(\d{4})/Conference$", vid) or re.match(r"^dblp\.org/conf/([A-Za-z]+)/(\d{4})$", vid)
+            if m:
+                short, year = m.group(1), m.group(2)
+            elif vid == "TMLR":
+                y = re.search(r"\d{4}", venue)
+                short, year = "TMLR", y.group(0) if y else ""
+            elif bib.lstrip().startswith("@inproceedings"):
+                e = (_bib_entries(bib) or [{}])[0].get("fields") or {}
+                short, year = e.get("booktitle", ""), e.get("year", "")
+            v = _venue(short) if short else None
+            if not v or not year:
+                continue
+            bib_url = ((_bib_entries(bib) or [{}])[0].get("fields") or {}).get("url", "") if bib else ""
+            if bib_url.startswith("https://openreview.net/forum?id="):
+                url = bib_url
+            out = {"type": v[2], "title": str(val("title")), "authors": [str(a) for a in (val("authors") or [])], "year": year,
+                   "venue": f"{v[1]} {year}", "url": url, "source": "OpenReview", "published": True}
+            out["booktitle" if v[2] == "inproceedings" else "journal"] = v[0]
+            return out
+    return None
+
+
+def cite_lookup(query: str) -> Dict[str, Any]:
+    """Finds a paper by title (or words from it), DOI or arXiv id. `best` is its published version
+    when there is one, else the preprint; `match` how closely its title matches the query."""
+    q = (query or "").strip()
+    doi, ax = _doi_of(q), _arxiv_of(q)
+    if doi.startswith("10.48550/arxiv."):
+        ax, doi = doi.split("arxiv.", 1)[1], ""
+    out: Dict[str, Any] = {"best": None, "others": [], "errors": [], "match": 0.0}
+
+    def tried(what: str, fn: Callable[[], Any]) -> Any:
+        try:
+            return fn()
+        except (_HttpError, ValueError) as exc:
+            out["errors"].append(f"{what}: {exc}")
+            return None
+
+    if doi:
+        c = tried("doi.org", lambda: _doi_bibtex(doi))
+        if c:
+            out.update(best=c, match=1.0)
+            if c["published"]:
+                return out
+        q = c["title"] if c else q
+    title, pre = q, None
+    if ax:
+        got = tried("arXiv", lambda: _arxiv_entries({"id_list": ax})) or []
+        if got:
+            pre, title = got[0], got[0]["title"]
+    cands: List[Dict[str, Any]] = []
+    for rank, w in enumerate(tried("OpenAlex", lambda: _openalex(title)) or []):
+        # every result stays a candidate (words from a title match none closely); `r`: how closely its title matches
+        r = 1.0 if ax and _oa_arxiv(w) == ax else _title_ratio(w["display_name"], title)
+        c = _oa_published(w)
+        if c and c.get("doi"):
+            c = tried("doi.org", lambda d=c["doi"]: _doi_bibtex(d)) or c
+        if not c:
+            wax = _oa_arxiv(w)
+            if not wax:
+                continue
+            c = _preprint({"arxiv": wax, "title": w["display_name"], "year": str(w.get("publication_year") or ""),
+                           "authors": [str(((a or {}).get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])]})
+        c["match"], c["rank"] = r, rank
+        cands.append(c)
+    if pre and not any(c.get("arxiv") == pre["arxiv"] for c in cands):
+        cands.append(dict(_preprint(pre), match=1.0, rank=-1))
+    # the title's own match first, its published version before the preprint; words from a title:
+    # in the search's own order (relevance)
+    cands.sort(key=lambda c: (False, not c["published"], -c["match"]) if c["match"] >= 0.9 else (True, False, c["rank"]))
+    top = cands[0] if cands else None
+    if top and top["match"] >= 0.9 and not top["published"]:
+        # not found published by OpenAlex: OpenReview, then what the authors wrote on arXiv
+        c = tried("OpenReview", lambda: _openreview(top["title"]))
+        if not c and top.get("arxiv"):
+            if not pre or pre["arxiv"] != top["arxiv"]:
+                got = tried("arXiv", lambda: _arxiv_entries({"id_list": top["arxiv"]})) or []
+                pre = got[0] if got else None
+            c = _from_arxiv_comment(pre) if pre else None
+            if not c and pre and pre.get("doi") and not pre["doi"].startswith("10.48550/"):
+                c = tried("doi.org", lambda: _doi_bibtex(pre["doi"]))
+        if c:
+            c["match"] = top["match"]
+            c.setdefault("arxiv", top.get("arxiv", ""))
+            cands.insert(0, c)
+    if not cands and not out["best"]:
+        # OpenAlex unreachable: arXiv's own title search
+        for a in tried("arXiv", lambda: _arxiv_entries({"search_query": f'ti:"{title[:200]}"', "max_results": "3"})) or []:
+            c = _from_arxiv_comment(a) or _preprint(a)
+            c["match"] = _title_ratio(a["title"], title)
+            cands.append(c)
+        cands.sort(key=lambda c: -c["match"])
+    if cands:
+        if not out["best"] or (cands[0]["published"] and not out["best"]["published"]):
+            out["best"], out["match"] = cands[0], cands[0]["match"]
+        seen = {_norm_title(out["best"]["title"]) + out["best"].get("venue", "")}
+        for c in cands[1:]:
+            k = _norm_title(c["title"]) + c.get("venue", "")
+            if k not in seen:
+                seen.add(k)
+                out["others"].append(c)
+    return out
+
+
+_STOP = {"a", "an", "the", "on", "of", "for", "in", "to", "and", "with", "towards", "toward", "via", "using", "is", "are", "do", "does", "what", "how", "why", "from", "by", "at"}
+
+
+def _cite_key(c: Dict[str, Any]) -> str:
+    import unicodedata
+
+    first = ((c.get("authors") or [""])[0] or "").strip()
+    last = first.split(",")[0] if "," in first else (first.split() or [""])[-1]
+    ascii_ = lambda s: re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower())  # noqa: E731
+    word = next((ascii_(w) for w in re.findall(r"[A-Za-z][\w-]*", _tex_plain(c.get("title", ""))) if w.lower() not in _STOP and ascii_(w)), "")
+    return (ascii_(last) or "ref") + str(c.get("year") or "") + word[:20]
+
+
+def _main_tex(root: str, folder: str, paper: Dict[str, Any]) -> str:
+    t = paper.get("template") if isinstance(paper.get("template"), dict) else {}
+    main = str(t.get("main") or "")
+    if main and _safe_member(main) and os.path.isfile(os.path.join(folder, *main.split("/"))):
+        return os.path.join(folder, *main.split("/"))
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".tex"):
+            try:
+                with open(os.path.join(folder, name), "r", encoding="utf-8", errors="replace") as f:
+                    if "\\documentclass" in f.read(20000):
+                        return os.path.join(folder, name)
+            except OSError:
+                pass
+    return ""
+
+
+def _paper_bib_file(root: str, folder: str, paper: Dict[str, Any]) -> str:
+    """The .bib the paper reads: named by \\bibliography or \\addbibresource, else the only one there."""
+    main = _main_tex(root, folder, paper)
+    if main:
+        with open(main, "r", encoding="utf-8", errors="replace") as f:
+            m = re.search(r"\\(?:bibliography|addbibresource)\s*\{([^}]+)\}", _strip_comments(f.read()))
+        if m:
+            name = m.group(1).split(",")[0].strip()
+            name = name if name.endswith(".bib") else name + ".bib"
+            if _safe_member(name):
+                return os.path.join(os.path.dirname(main), *name.split("/"))
+    bibs = sorted(os.path.join(d, n) for d, ds, fs in os.walk(folder) for n in fs if n.endswith(".bib"))
+    return bibs[0] if bibs else os.path.join(folder, "references.bib")
+
+
+def _is_preprint(e: Dict[str, Any]) -> bool:
+    f = e["fields"]
+    venue = f"{f.get('journal', '')} {f.get('booktitle', '')} {f.get('howpublished', '')} {f.get('publisher', '')}".lower()
+    if "arxiv" in venue or re.search(r"\bcorr\b", venue):
+        return True
+    if not f.get("journal") and not f.get("booktitle") and (f.get("eprint") or "arxiv" in f.get("archiveprefix", "").lower() or "arxiv.org" in f.get("url", "")):
+        return True
+    return f.get("doi", "").lower().startswith("10.48550/")
+
+
+def write_bib_entry(path: str, typ: str, key: str, fields: Dict[str, str], replace_title: str = "") -> Dict[str, Any]:
+    """Writes an entry into a .bib: over the entry with this key, or (keeping its key) over one with
+    the same title; else at the end."""
+    text = ""
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    entries = _bib_entries(text)
+    hit = next((e for e in entries if e["key"] == key), None)
+    if not hit:
+        nt = _norm_title(_tex_plain(replace_title or fields.get("title", "")))
+        hit = next((e for e in entries if nt and _norm_title(_tex_plain(e["fields"].get("title", ""))) == nt), None)
+        if hit:
+            key = hit["key"]
+    body = _bib_format(typ, key, fields)
+    if hit:
+        text = text[:hit["start"]] + body + text[hit["end"]:]
+    else:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + body + "\n"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"key": key, "replaced": bool(hit)}
+
+
+def cite_add(root: str, found: Dict[str, Any], key: str = "") -> Dict[str, Any]:
+    """Puts a found paper into the paper's .bib and the References tab (verified, with its venue)."""
+    root = os.path.abspath(root)
+    paper = _paper(_read_hub(root))
+    folder = _paper_dir(root, paper)
+    if not os.path.isdir(folder):
+        raise SystemExit(_say("논문 폴더가 아직 없어요. 먼저 rnote.py paper --setup 으로 양식을 풀어요.",
+                              "There is no paper folder yet; unpack the template first with rnote.py paper --setup."))
+    if key and not _REF_KEY_RE.match(key):
+        raise SystemExit(_say(f"BibTeX 키가 올바르지 않아요: {key!r}", f"Not a valid BibTeX key: {key!r}"))
+    path = _paper_bib_file(root, folder, paper)
+    have: Dict[str, Dict[str, Any]] = {}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            have = {e["key"]: e for e in _bib_entries(f.read())}
+    same = lambda e: _norm_title(_tex_plain(e["fields"].get("title", ""))) == _norm_title(found["title"])  # noqa: E731
+    if key and key in have and not same(have[key]):
+        raise SystemExit(_say(f"키 {key}는 다른 문헌({_tex_plain(have[key]['fields'].get('title', ''))})이 쓰고 있어요.",
+                              f"The key {key} is taken by another entry ({_tex_plain(have[key]['fields'].get('title', ''))})."))
+    if not key:
+        key = next((k for k, e in have.items() if same(e)), "") or _cite_key(found)
+        base, n = key, 0
+        while key in have and not same(have[key]):
+            n += 1
+            key = base + "abcdefghij"[min(n, 10) - 1]
+    fields = _cand_fields(found)
+    out = write_bib_entry(path, found["type"], key, fields)
+    out["bib"] = os.path.relpath(path, root)
+    if os.path.exists(_hub_path(root)):
+        edit_ref(root, {"title": found["title"], "key": out["key"], "authors": ", ".join(found.get("authors") or [])[:1000],
+                        "year": str(found.get("year") or ""), "venue": found.get("venue") or fields.get("booktitle") or fields.get("journal", ""),
+                        "doi": found.get("doi") or fields.get("doi", ""), "arxiv": found.get("arxiv", ""),
+                        "url": fields.get("url") or (f"https://doi.org/{fields['doi']}" if fields.get("doi") else ""), "verified": "1"})
+    return out
+
+
+def _cand_line(c: Dict[str, Any]) -> str:
+    who = (c.get("authors") or [""])[0]
+    more = _say(" 외", " et al.") if len(c.get("authors") or []) > 1 else ""
+    kind = c.get("venue") or c.get("booktitle") or c.get("journal") or ""
+    tag = _say("출판본", "published") if c.get("published") else _say("프리프린트", "preprint")
+    return f"[{tag}] {c.get('title')} — {who}{more}, {kind} ({c.get('year') or '?'}) · {c.get('source')}"
+
+
+_MARKER_RE = re.compile(r"\[\s*CITATION\s+NEEDED\s*:?\s*([^\]]*)\]", re.I)
+
+
+def paper_check(root: str, lookup: bool = False, fix: bool = False) -> Dict[str, Any]:
+    """What the paper still lacks: [CITATION NEEDED] markers left in the text, cited keys missing from
+    the .bib, and entries cited as arXiv preprints (with `lookup`, whether a published version exists;
+    with `fix`, replaced by it, keeping the key). Also the compiled PDF. Kept in the note's paper.checks."""
+    root = os.path.abspath(root)
+    paper = _paper(_read_hub(root))
+    folder = _paper_dir(root, paper)
+    out: Dict[str, Any] = {"at": _now(), "needed": [], "missing": [], "preprints": [], "fixed": [], "errors": []}
+    if not os.path.isdir(folder):
+        return out
+    for dirpath, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in sorted(files):
+            if not name.endswith(".tex"):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            for i, line in enumerate(lines, 1):
+                for m in _MARKER_RE.finditer(_strip_comments(line)):
+                    if len(out["needed"]) < 50:
+                        out["needed"].append({"file": os.path.relpath(path, root).replace(os.sep, "/"), "line": i, "what": m.group(1).strip()[:300]})
+    cites = paper_cites(folder)
+    bib_path = _paper_bib_file(root, folder, paper)
+    entries: List[Dict[str, Any]] = []
+    for dirpath, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if name.endswith(".bib"):
+                p = os.path.join(dirpath, name)
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    entries += [dict(e, path=p) for e in _bib_entries(f.read())]
+    keys = {e["key"] for e in entries}
+    out["missing"] = sorted(k for k in cites if k not in keys)[:50]
+    for e in entries:
+        if (cites and e["key"] not in cites) or not _is_preprint(e):
+            continue
+        item: Dict[str, Any] = {"key": e["key"], "title": _tex_plain(e["fields"].get("title", ""))[:300]}
+        if lookup and item["title"]:
+            found = cite_lookup(item["title"])
+            out["errors"] += found["errors"]
+            best = found["best"]
+            if best and best["published"] and found["match"] >= 0.9:
+                item["published"] = best.get("venue") or best.get("booktitle") or best.get("journal") or ""
+                if fix:
+                    fields = _cand_fields(best)
+                    if e["fields"].get("author"):  # the same people: keep the names as the entry wrote them
+                        fields["author"] = e["fields"]["author"]
+                    write_bib_entry(e["path"], best["type"], e["key"], fields)
+                    if os.path.exists(_hub_path(root)) and _find_ref(_refs(_read_hub(root) or {}), key=e["key"]):
+                        edit_ref(root, {"title": best["title"], "venue": item["published"], "year": str(best.get("year") or ""),
+                                        "doi": best.get("doi", ""), "verified": "1",
+                                        "url": fields.get("url") or (f"https://doi.org/{fields['doi']}" if fields.get("doi") else "")}, target=e["key"])
+                    out["fixed"].append(dict(item))
+                    continue
+            elif best is None and found["errors"]:
+                item["error"] = found["errors"][-1][:200]
+        out["preprints"].append(item)
+    out["errors"] = list(dict.fromkeys(out["errors"]))[:10]
+    out["pdf"] = _pdf_state(root, folder, paper)
+    record = {k: out[k] for k in ("at", "needed", "missing", "preprints")}
+    record["looked"] = bool(lookup)
+
+    def change(h: Dict[str, Any]) -> bool:
+        p = _paper(h)
+        before = json.dumps([p.get("checks"), p.get("pdf")], sort_keys=True)
+        prev = p.get("checks") if isinstance(p.get("checks"), dict) else {}
+        if not lookup and prev.get("looked"):
+            # keep what an earlier lookup found for entries still there
+            known = {x.get("key"): x for x in prev.get("preprints") or [] if isinstance(x, dict)}
+            record["preprints"] = [dict(known.get(x["key"], {}), **x) for x in record["preprints"]]
+            record["looked"] = True
+        p["checks"] = record
+        pdf = out["pdf"]
+        old = p.get("pdf") if isinstance(p.get("pdf"), dict) else {}
+        if pdf:
+            p["pdf"] = dict({k: old[k] for k in ("ok", "error", "compiled") if k in old and old.get("at") == pdf["at"]}, **pdf)
+        elif old.get("path"):
+            p.pop("pdf", None)
+        h["paper"] = p
+        return json.dumps([p.get("checks"), p.get("pdf")], sort_keys=True) != before
+
+    _update_hub(root, change)
+    out["looked"], out["preprints"] = record["looked"], record["preprints"]
+    return out
+
+
+def _pdf_pages(path: str) -> int:
+    log = os.path.splitext(path)[0] + ".log"
+    try:
+        if os.path.getmtime(log) >= os.path.getmtime(path) - 5:
+            with open(log, "r", encoding="utf-8", errors="replace") as f:
+                m = re.search(r"Output written on .*?\((\d+) pages?", f.read().replace("\n", ""))
+            if m:
+                return int(m.group(1))
+    except OSError:
+        pass
+    try:
+        with open(path, "rb") as f:
+            data = f.read(30_000_000)
+    except OSError:
+        return 0
+    m = re.findall(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", data)
+    return max((int(x) for x in m), default=0) or len(re.findall(rb"/Type\s*/Page\b", data))
+
+
+def _pdf_state(root: str, folder: str, paper: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    main = _main_tex(root, folder, paper)
+    if not main:
+        return None
+    pdf = os.path.splitext(main)[0] + ".pdf"
+    if not os.path.isfile(pdf):
+        return None
+    st = os.stat(pdf)
+    return {"path": os.path.relpath(pdf, root).replace(os.sep, "/"), "at": _dt.datetime.fromtimestamp(st.st_mtime, _dt.timezone.utc).isoformat(timespec="seconds"),
+            "pages": _pdf_pages(pdf), "size": st.st_size}
+
+
+def compile_paper(root: str, timeout: float = 600.0) -> Dict[str, Any]:
+    """Compiles the paper (latexmk, else pdflatex/xelatex + bibtex) and records the PDF in the note."""
+    root = os.path.abspath(root)
+    paper = _paper(_read_hub(root))
+    folder = _paper_dir(root, paper)
+    main = _main_tex(root, folder, paper)
+    if not main:
+        raise SystemExit(_say("컴파일할 메인 .tex(\\documentclass가 있는 파일)를 찾지 못했어요. rnote.py paper --setup 을 먼저 해요.",
+                              "No main .tex (the file with \\documentclass) to compile; run rnote.py paper --setup first."))
+    with open(main, "r", encoding="utf-8", errors="replace") as f:
+        src = _strip_comments(f.read())
+    xe = bool(re.search(r"\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\b(fontspec|kotex|xeCJK|unicode-math)\b", src))
+    cwd, name = os.path.dirname(main), os.path.basename(main)
+    stem = os.path.splitext(name)[0]
+    engine = "xelatex" if xe else "pdflatex"
+    if shutil.which("latexmk"):
+        steps = [["latexmk", "-xelatex" if xe else "-pdf", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", name]]
+    elif shutil.which(engine):
+        run = [engine, "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", name]
+        steps = [run] + ([["bibtex", stem]] if shutil.which("bibtex") and re.search(r"\\bibliography\s*\{", src) else []) + [run, run]
+    else:
+        steps = []
+    result: Dict[str, Any] = {"ok": False, "error": "", "engine": steps[0][0] if steps else ""}
+    if not steps:
+        result["error"] = _say("이 컴퓨터에 LaTeX(latexmk 또는 pdflatex)가 없어요.", "LaTeX (latexmk or pdflatex) isn't installed on this machine.")
+    else:
+        start = time.time()
+        for cmd in steps:
+            try:
+                p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   timeout=max(30.0, timeout - (time.time() - start)))
+            except subprocess.TimeoutExpired:
+                result["error"] = _say("컴파일이 너무 오래 걸려 멈췄어요.", "Compiling took too long and was stopped.")
+                break
+            if p.returncode != 0 and cmd[0] != "bibtex":
+                result["error"] = _latex_errors(os.path.join(cwd, stem + ".log")) or p.stdout.decode("utf-8", "replace")[-600:]
+                break
+        else:
+            result["ok"] = True
+    result["compiled"] = _now()
+    state = _pdf_state(root, folder, paper)
+    result["pdf"] = state
+
+    def change(h: Dict[str, Any]) -> bool:
+        p = _paper(h)
+        rec = dict(state or {}, ok=result["ok"], compiled=result["compiled"])
+        if result["error"]:
+            rec["error"] = result["error"][:1500]
+        p["pdf"] = rec
+        h["paper"] = p
+        return True
+
+    _update_hub(root, change)
+    return result
+
+
+def _latex_errors(log: str) -> str:
+    try:
+        with open(log, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    out = []
+    for i, line in enumerate(lines):
+        if line.startswith("!") or re.match(r"^[^:\s]+\.(tex|sty|cls):\d+: ", line):
+            out.append(" ".join(x.strip() for x in lines[i:i + 2] if x.strip()))
+        if len(out) >= 4:
+            break
+    return "\n".join(out)
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -4081,11 +4850,103 @@ def cmd_paper(args: argparse.Namespace) -> None:
             print(_say("  용도가 비어 있는 인용: ", "  Citations with no purpose yet: ") + ", ".join(out["noPurpose"])
                   + _say("\n  → rnote.py ref use <키> --paper --where \"<섹션>\" --what \"<이 문헌을 왜 인용했는지>\"",
                          "\n  → rnote.py ref use <key> --paper --where \"<section>\" --what \"<why it is cited>\""))
+    if args.compile:
+        r = compile_paper(root)
+        did = True
+        pdf = r.get("pdf") or {}
+        if r["ok"]:
+            print(_say(f"컴파일했어요: {pdf.get('path')} ({pdf.get('pages') or '?'}쪽). 연구노트의 논문 탭에서 \"최종본 보기\"로 열 수 있어요.",
+                       f"Compiled: {pdf.get('path')} ({pdf.get('pages') or '?'} pages). The research note's Paper tab opens it with \"View PDF\"."))
+        else:
+            print(_say("컴파일하지 못했어요:", "Compiling failed:") + "\n" + r["error"])
+    if args.compile or args.check or args.refs:
+        out = paper_check(root)
+        text = _check_text(out)
+        if args.check:
+            print(text)
+        elif out["needed"] or out["missing"] or out["preprints"]:
+            print("\n".join(x for x in text.splitlines() if not x.startswith("PDF")))
+        did = True
     if args.skill or args.skill_file:
         print(paper_skill_text(root, args.skill_file or ""))
         did = True
     if not did:
         print(paper_text(root))
+
+
+def _check_text(out: Dict[str, Any]) -> str:
+    lines: List[str] = []
+    if out.get("needed"):
+        lines.append(_say(f"본문에 남은 [CITATION NEEDED] {len(out['needed'])}곳 (rnote.py cite \"<찾을 내용>\" 으로 찾아 인용해요):",
+                          f"[CITATION NEEDED] left in the text, {len(out['needed'])} (find each with rnote.py cite \"<what>\"):"))
+        lines += [f"  {x['file']}:{x['line']}  {x['what'] or '-'}" for x in out["needed"]]
+    if out.get("missing"):
+        lines.append(_say(".bib에 없는 인용 키: ", "Cited keys missing from the .bib: ") + ", ".join(out["missing"]))
+    for x in out.get("fixed") or []:
+        lines.append(_say("출판본으로 바꿨어요: ", "Replaced with the published version: ") + f"{x['key']} → {x.get('published')}")
+    pre = out.get("preprints") or []
+    if pre:
+        lines.append(_say(f"arXiv(프리프린트)로 인용한 문헌 {len(pre)}개:", f"Cited as arXiv preprints, {len(pre)}:"))
+        for x in pre:
+            state = (_say(f"출판본 있음: {x['published']} → rnote.py cite --fix", f"published: {x['published']} → rnote.py cite --fix") if x.get("published")
+                     else _say("확인하지 못했어요: ", "couldn't check: ") + x["error"] if x.get("error")
+                     else _say("출판본을 찾지 못함 (프리프린트로 둬요)", "no published version found (keep the preprint)") if out.get("looked", True) and "published" not in x
+                     else "")
+            lines.append(f"  {x['key']}: {x.get('title', '')[:90]}" + (f"  — {state}" if state else ""))
+    pdf = out.get("pdf")
+    lines.append((_say("PDF: ", "PDF: ") + f"{pdf['path']} ({pdf.get('pages') or '?'}" + _say("쪽", " pages") + f", {pdf['at']})") if pdf
+                 else _say("PDF가 아직 없어요: rnote.py paper --compile", "No PDF yet: rnote.py paper --compile"))
+    if out.get("errors"):
+        lines.append(_say("  (조회하지 못한 곳: ", "  (couldn't reach: ") + "; ".join(out["errors"][:4]) + ")")
+    return "\n".join(lines)
+
+
+def cmd_cite(args: argparse.Namespace) -> None:
+    """Finds a paper's published version and its BibTeX; with --add puts it into the paper's .bib and
+    the References tab. --check/--fix: the paper's arXiv-cited entries that have a published version."""
+    root = os.path.abspath(args.root)
+    if args.check or args.fix:
+        out = paper_check(root, lookup=True, fix=args.fix)
+        out["looked"] = True
+        print(_check_text(out))
+        return
+    query = " ".join(args.query or []).strip()
+    if not query:
+        raise SystemExit(_say("찾을 논문의 제목(또는 제목의 단어), DOI, arXiv id를 적어 주세요.", "Give the paper's title (or words from it), DOI or arXiv id."))
+    found = cite_lookup(query)
+    best = found["best"]
+    if args.json:
+        print(json.dumps({k: found[k] for k in ("best", "others", "match", "errors")}, ensure_ascii=False, default=str))
+        return
+    if not best:
+        print(_say("찾지 못했어요.", "Nothing found.") + ((_say(" 조회하지 못한 곳: ", " Couldn't reach: ") + "; ".join(found["errors"])) if found["errors"] else ""))
+        raise SystemExit(1)
+    sure = found["match"] >= 0.9
+    print(_cand_line(best) + ("" if sure else _say("  (제목이 정확히 맞지는 않아요)", "  (the title isn't an exact match)")))
+    if best.get("warn"):
+        print("  ! " + best["warn"])
+    if not best["published"]:
+        print(_say("  출판된 판(학회·저널)을 찾지 못했어요. 출판되지 않은 논문이면 arXiv 프리프린트로 인용해요.",
+                   "  No published (conference or journal) version found; if it isn't published, cite the arXiv preprint."))
+    print("")
+    print(_bib_format(best["type"], args.key or _cite_key(best), _cand_fields(best)))
+    if found["others"]:
+        print("")
+        print(_say("다른 후보:", "Other candidates:"))
+        for c in found["others"][:5]:
+            print("  - " + _cand_line(c))
+    if found["errors"]:
+        print(_say("(조회하지 못한 곳: ", "(couldn't reach: ") + "; ".join(found["errors"][:4]) + ")")
+    if args.add:
+        if not sure:
+            raise SystemExit(_say("제목이 정확히 맞는 문헌을 찾지 못해 넣지 않았어요. 정확한 제목, DOI, arXiv id로 다시 찾아요.",
+                                  "Not added: no entry matches the title exactly. Search again with the exact title, DOI or arXiv id."))
+        out = cite_add(root, best, args.key or "")
+        print("")
+        print(_say(f"{out['bib']}에 {'바꿔' if out['replaced'] else '더해'} 넣고 참고문헌 탭에 적었어요. 본문에서는 \\cite{{{out['key']}}}로 인용해요.",
+                   f"{'Replaced in' if out['replaced'] else 'Added to'} {out['bib']} and the References tab. Cite it as \\cite{{{out['key']}}}."))
+    elif sure:
+        print(_say("→ --add 로 논문의 .bib과 참고문헌 탭에 넣어요.", "→ --add puts it into the paper's .bib and the References tab."))
 
 
 def cmd_analysis(args: argparse.Namespace) -> None:
@@ -4315,7 +5176,18 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--skill", action="store_true", help="print the paper-writing skill the researcher uploaded (else: say the built-in .rnote/PAPER_GUIDE.md applies)")
     sp.add_argument("--skill-file", metavar="PATH", help="print one file that came with the uploaded paper skill")
     sp.add_argument("--refs", action="store_true", help="read the paper's \\cite commands and .bib files into the References tab")
+    sp.add_argument("--check", action="store_true", help="what the paper still lacks: [CITATION NEEDED] markers, keys missing from the .bib, arXiv-cited entries, the PDF")
+    sp.add_argument("--compile", action="store_true", help="compile the paper (latexmk, else pdflatex + bibtex) and record the PDF for the research note's \"View PDF\"")
     sp.set_defaults(func=cmd_paper)
+
+    sp = sub.add_parser("cite", help="find a paper's published version (journal or conference, else arXiv) and its BibTeX; --add puts it into the paper")
+    sp.add_argument("query", nargs="*", help="the title (or words from it), a DOI or an arXiv id")
+    sp.add_argument("--add", action="store_true", help="write the entry into the paper's .bib (over one with the same key or title) and the References tab")
+    sp.add_argument("--key", help="the BibTeX key to use (default: firstauthorYEARword, or the key an entry with the same title has)")
+    sp.add_argument("--check", action="store_true", help="the paper's arXiv-cited entries: which have a published version; and [CITATION NEEDED] markers left")
+    sp.add_argument("--fix", action="store_true", help="like --check, and replace each arXiv entry that has a published version with it (keeping its key)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_cite)
 
     sp = sub.add_parser("analysis", help="results for the analysis tab: each version's main metric and verdict; or write verdicts and readings")
     sp.add_argument("--metric", help="the metric results are compared by ('' for the one most versions report)")

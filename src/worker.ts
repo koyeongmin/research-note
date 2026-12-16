@@ -14,7 +14,7 @@ import { mediaPathOk } from './derive'
 import { statusLabel } from './format'
 import { getLang, LANG_KEY, resolveLang, setLang, t, type MessageKey } from './i18n'
 import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
-import { cleanHpEdit, cleanJobStart, cleanVersionAction, HUB_FILE, hubTemplate } from './hub'
+import { cleanHpEdit, cleanJobStart, cleanVersionAction, HUB_FILE, hubTemplate, paperPdfPathOk } from './hub'
 import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
 import { cleanOverview, hubOverview, type HubOverview } from './overview'
@@ -710,6 +710,28 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!(await realpath(file)).startsWith(base) || !(await stat(file)).isFile()) return { opened: false, reason: t('w.mediaBad') }
       } catch {
         return { opened: false, reason: t('w.mediaMissing') }
+      }
+    }
+    try {
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path }))
+      return { opened: true }
+    } catch (e) {
+      return { opened: false, reason: message(e) }
+    }
+  })
+
+  // the paper's PDF: a .pdf inside the project (not under .rnote/), and locally only a file there
+  orca.panels.handle('paper.pdf', async ({ path }) => {
+    if (!paperPdfPathOk(path)) return { opened: false, reason: t('w.pdfBad') }
+    const project = await current()
+    if (project.kind !== 'ok' && project.kind !== 'remote') return { opened: false, reason: notLocal(project) }
+    if (project.kind === 'ok') {
+      try {
+        const base = (await realpath(project.root)) + sep
+        const file = await realpath(join(project.root, ...path.split('/')))
+        if (!file.startsWith(base) || file.startsWith(join(base, store.DIR) + sep) || !(await stat(file)).isFile()) return { opened: false, reason: t('w.pdfBad') }
+      } catch {
+        return { opened: false, reason: t('w.pdfMissing') }
       }
     }
     try {

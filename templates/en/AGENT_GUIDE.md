@@ -223,10 +223,16 @@ python .rnote/rnote.py paper --section '{"id": "abstract", "add_points": ["CNNs 
 python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
 python .rnote/rnote.py paper --order abstract,intro,method,results   # section order
 python .rnote/rnote.py paper --refs          # read \cite and the .bib into the References tab's "Paper" list
+python .rnote/rnote.py cite "<title or what to find>" [--add]   # a paper's published version (else arXiv) and its BibTeX; --add: into the .bib and References
+python .rnote/rnote.py cite --fix            # replace arXiv entries that have a published version (keys stay)
+python .rnote/rnote.py paper --check         # [CITATION NEEDED] left, keys missing from the .bib, arXiv citations, the PDF
+python .rnote/rnote.py paper --compile       # build the PDF (the research note's "View PDF" opens it)
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "cited as the paper that introduced residual connections" --verified
 ```
 
 - Take numbers only from the records (`analysis`, `show`, `runs`). Never cite literature you haven't verified.
+- When a citation is needed, search with `cite` first. Cite a paper published at a conference or in a journal as that
+  version, not as its arXiv preprint. Leave `[CITATION NEEDED]` only when no source you can find supports the claim.
 - Section statuses are `todo | outline | draft | polished`. Don't rewrite sentences the researcher wrote or `polished` sections.
 - Never remove or change the researcher's lines in the outline; add yours with `add_points` (`points` replaces the whole list).
   `refs` is the whole list of reference ids or BibTeX keys; add a missing reference with `ref add` after verifying it.

@@ -148,6 +148,7 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/paper-draft.md` | Have the AI write the paper (Paper tab · Write) | sent in the chat |
 | `tasks/paper-polish.md` | Have the AI remove AI tells (Paper tab) | sent in the chat |
 | `tasks/paper-check.md` | Have the AI audit claims and citations (Paper tab) | sent in the chat |
+| `tasks/paper-cite.md` | Fill citations with the AI (Paper tab · Write) | sent in the chat |
 | `tasks/paper-refs.md` | Have the AI sort the paper's citations (References tab) | sent in the chat |
 | `tasks/ref-check.md` | Have the AI verify and tidy references (References tab) | sent in the chat |
 
@@ -372,15 +373,28 @@ right and it puts it here.
   references cited there, LaTeX in the template, verified citations, compile), **Remove AI tells** (inflated words,
   AI-favoured phrasing and decorative structure rewritten in an academic register; numbers, citations and claim strength
   untouched), **Audit claims and citations** (every claim backed by the records, every citation real).
+- **Final version**: **View PDF** opens the compiled paper in an Orca tab (it opens on a server project too). Below it, what
+  the paper still lacks: `[CITATION NEEDED]` markers left in the text (file and line), published papers cited as arXiv
+  preprints, cited keys missing from the `.bib`. AI button **Fill citations**: finds a reference for each marker and cites
+  it, turns arXiv entries of published papers into their conference or journal form, and rebuilds the PDF.
+
+**Citations in their published form.** The AI looks every reference up with `rnote.py cite`, which asks doi.org (Crossref),
+OpenAlex, OpenReview and arXiv (no key, nothing about you is sent) and prints the BibTeX of the **published version**:
+`@inproceedings` with the official proceedings name, year and pages for a conference, `@article` with the journal,
+volume, number, pages and DOI for a journal; the arXiv preprint only when there is no published version. It searches
+before writing a sentence that needs a citation; `[CITATION NEEDED]` is left only when nothing verifiable supports it.
 
 The AI follows the project's `.rnote/PAPER_GUIDE.md`, written for this project from public paper-writing skills
 (Orchestra-Research `ml-paper-writing`, Master-cai Research-Paper-Writing-Skills, PaperOrchestra) and AI-tell removal
 skills (academic-humanizer, humanizer, im-not-ai); all MIT or Apache-2.0, credited at the end of the guide. The core:
-numbers only from the records, only citations verified on Semantic Scholar, arXiv or the DOI, and the template as it is.
+numbers only from the records, only verified citations in their published form, and the template as it is.
 
 Command line: `rnote.py paper` (status and outline), `--setup [--force]`, `--plan "..."` (`-` reads stdin),
 `--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id or key>"]}'` (`points` replaces the whole list),
-`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill`, `--skill-file <path>`.
+`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill`, `--skill-file <path>`, `--check` (what
+the paper still lacks), `--compile` (build the PDF and record it for View PDF); `rnote.py cite "<title, words, DOI or arXiv id>"`
+(`--add` into the `.bib` and the References tab, `--key`), `cite --check` / `--fix` (arXiv entries that have a published
+version, replaced keeping their keys).
 
 ## References tab
 

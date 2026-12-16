@@ -6,7 +6,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { emptyHub, encodeHub, mergeHub, normalizeHub, type Reference } from './hub'
+import { emptyHub, encodeHub, mergeHub, normalizeHub, paperPdfPathOk, type Reference } from './hub'
 import { rnotePy } from './generated/assets'
 import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles } from './paper'
 
@@ -279,4 +279,169 @@ test('rnote.py paper --skill prints the uploaded writing skill and its files', a
   assert.notEqual(r.code, 0)
   r = await rnote(root, ['paper'])
   assert.match(r.out, /Writing skill: "ML paper writing", uploaded by the researcher/)
+})
+
+// ------------------------------------------------------------------ citations and the PDF
+
+/** A paper folder from an unpacked template: main.tex reading refs.bib. */
+async function paperProject(tex: string, bib = ''): Promise<string> {
+  const hub = emptyHub('t0')
+  hub.paper.template = { name: 't.zip', main: 'main.tex', files: ['main.tex'], size: 1, at: '', unpacked: '2026-01-01T00:00:00Z' }
+  const root = await project(hub)
+  await fs.mkdir(join(root, 'paper'))
+  await fs.writeFile(join(root, 'paper/main.tex'), `\\documentclass{article}\n\\begin{document}\n${tex}\n\\bibliography{refs}\n\\end{document}\n`)
+  if (bib) await fs.writeFile(join(root, 'paper/refs.bib'), bib)
+  return root
+}
+
+/** Answers for rnote.py's lookups, by URL prefix (no network in tests). */
+async function fixtures(root: string, table: Record<string, unknown>): Promise<Record<string, string>> {
+  const file = join(root, 'fixtures.json')
+  await fs.writeFile(file, JSON.stringify(table))
+  return { RNOTE_HTTP_FIXTURES: file }
+}
+
+const oaWork = (o: Record<string, unknown>) => ({ publication_year: 2015, type: 'preprint', doi: null, biblio: {}, authorships: [], locations: [], ...o })
+const oaLoc = (name: string | null, type: string | null, url: string) => ({ source: name ? { display_name: name, type } : null, landing_page_url: url })
+
+test('rnote.py cite finds the published version (not the arXiv preprint) and --add writes it into the .bib and the References tab', async () => {
+  const root = await paperProject('We use BN.')
+  const env = await fixtures(root, {
+    'https://api.openalex.org/works?search=Batch+Normalization': {
+      results: [
+        oaWork({ display_name: 'Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift', doi: 'https://doi.org/10.48550/arxiv.1502.03167', locations: [oaLoc('arXiv (Cornell University)', 'repository', 'http://arxiv.org/abs/1502.03167')], authorships: [{ author: { display_name: 'Sergey Ioffe' } }] }),
+        oaWork({
+          display_name: 'Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift',
+          type: 'conference-paper',
+          biblio: { first_page: '448', last_page: '456' },
+          authorships: [{ author: { display_name: 'Sergey Ioffe' } }, { author: { display_name: 'Christian Szegedy' } }],
+          locations: [oaLoc('International Conference on Machine Learning', 'conference', 'https://proceedings.mlr.press/v37/ioffe15.html'), oaLoc('arXiv', 'repository', 'http://arxiv.org/abs/1502.03167')]
+        })
+      ]
+    }
+  })
+  let r = await rnote(root, ['cite', 'Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift'], env)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /\[published\] .* ICML 2015/)
+  assert.match(r.out, /@inproceedings\{ioffe2015batch,/)
+  assert.match(r.out, /booktitle = \{International Conference on Machine Learning\}/)
+  assert.match(r.out, /series {4}= \{Proceedings of Machine Learning Research\}/)
+  assert.match(r.out, /volume {4}= \{37\}/)
+  assert.match(r.out, /pages {5}= \{448--456\}/)
+  assert.ok(!/arXiv preprint/.test(r.out.split('Other candidates')[0]), r.out)
+  r = await rnote(root, ['cite', 'Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift', '--add'], env)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /Cite it as \\cite\{ioffe2015batch\}/)
+  const bib = await fs.readFile(join(root, 'paper/refs.bib'), 'utf8')
+  assert.match(bib, /^@inproceedings\{ioffe2015batch,[\s\S]*author {4}= \{Sergey Ioffe and Christian Szegedy\}/)
+  const ref = (await readHub(root)).design.references[0]
+  assert.equal(ref.key, 'ioffe2015batch')
+  assert.equal(ref.venue, 'ICML 2015')
+  assert.equal(ref.verified, true)
+  // adding it again replaces the entry, it doesn't add a second
+  await rnote(root, ['cite', 'Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift', '--add'], env)
+  assert.equal((await fs.readFile(join(root, 'paper/refs.bib'), 'utf8')).match(/@inproceedings/g)?.length, 1)
+  // words that match no title exactly: listed, never added
+  r = await rnote(root, ['cite', 'Batch Normalization', '--add'], env)
+  assert.notEqual(r.code, 0)
+  assert.match(r.out, /Not added: no entry matches the title exactly/)
+})
+
+test('rnote.py cite takes the venue from OpenReview, else from the authors\' arXiv comment; never a rejected submission', async () => {
+  const root = await paperProject('x')
+  const atom = (id: string, title: string, comment: string) =>
+    `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry><id>http://arxiv.org/abs/${id}v9</id><published>2014-12-22T00:00:00Z</published><title>${title}</title><author><name>Diederik P. Kingma</name></author><author><name>Jimmy Ba</name></author><arxiv:comment>${comment}</arxiv:comment></entry></feed>`
+  const env = await fixtures(root, {
+    'https://export.arxiv.org/api/query?id_list=1412.6980': atom('1412.6980', 'Adam: A Method for Stochastic Optimization', 'Published as a conference paper at the 3rd International Conference for Learning Representations, San Diego, 2015'),
+    'https://export.arxiv.org/api/query?id_list=2401.00001': atom('2401.00001', 'Some Rejected Idea', 'Code at github'),
+    'https://api2.openreview.net/notes/search?term=Some+Rejected': { notes: [{ id: 'n1', forum: 'n1', content: { title: { value: 'Some Rejected Idea' }, venue: { value: 'Submitted to ICLR 2025' }, venueid: { value: 'ICLR.cc/2025/Conference/Rejected_Submission' } } }] },
+    'https://api.openreview.net/notes/search?term=Some+Rejected': { notes: [{ id: 'n1', forum: 'n1', content: { title: 'Some Rejected Idea', _bibtex: '@misc{x2025some, title={Some Rejected Idea}, year={2025}}' } }] }
+  })
+  let r = await rnote(root, ['cite', 'arXiv:1412.6980'], env)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /@inproceedings\{kingma2015adam,/)
+  assert.match(r.out, /booktitle = \{International Conference on Learning Representations\}/)
+  assert.match(r.out, /year {6}= \{2015\}/)
+  assert.match(r.out, /the venue is what the authors wrote on arXiv/i)
+  r = await rnote(root, ['cite', '2401.00001'], env)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /\[preprint\]/)
+  assert.match(r.out, /journal = \{arXiv preprint arXiv:2401\.00001\}/)
+})
+
+test('rnote.py cite --check / --fix and paper --check: published papers cited as arXiv, [CITATION NEEDED] left, the PDF', async () => {
+  const bib = `@article{loshchilov2019adamw,
+  title   = {Decoupled Weight Decay Regularization},
+  author  = {Loshchilov, Ilya and Hutter, Frank},
+  journal = {arXiv preprint arXiv:1711.05101},
+  year    = {2017}
+}
+
+@article{xiao2017fashion,
+  title   = {Fashion-MNIST: a Novel Image Dataset},
+  author  = {Xiao, Han},
+  journal = {arXiv preprint arXiv:1708.07747},
+  year    = {2017}
+}
+`
+  const root = await paperProject('AdamW~\\cite{loshchilov2019adamw} on \\cite{xiao2017fashion}.\nDropout helps \\textbf{[CITATION NEEDED: dropout]}.\n% [CITATION NEEDED: a comment is not a marker]', bib)
+  await fs.writeFile(join(root, 'paper/main.pdf'), '%PDF-1.5\n')
+  await fs.writeFile(join(root, 'paper/main.log'), 'Output written on main.pdf (3 pages, 1234 bytes).\n')
+  // offline: what is there, without looking anything up
+  let r = await rnote(root, ['paper', '--check'])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /paper\/main\.tex:4 {2}dropout/)
+  assert.match(r.out, /Cited as arXiv preprints, 2/)
+  assert.match(r.out, /PDF: paper\/main\.pdf \(3 pages/)
+  let p = (await readHub(root)).paper
+  assert.deepEqual(p.checks?.needed, [{ file: 'paper/main.tex', line: 4, what: 'dropout' }])
+  assert.equal(p.checks?.looked, false)
+  assert.equal(p.pdf?.path, 'paper/main.pdf')
+  assert.equal(p.pdf?.pages, 3)
+  const env = await fixtures(root, {
+    'https://api.openalex.org/works?search=Decoupled': { results: [oaWork({ display_name: 'Decoupled Weight Decay Regularization', locations: [oaLoc('arXiv', 'repository', 'http://arxiv.org/abs/1711.05101')] })] },
+    'https://api2.openreview.net/notes/search?term=Decoupled': {
+      notes: [{ id: 'dblp1', forum: 'dblp1', content: { title: { value: 'Decoupled Weight Decay Regularization' }, venue: { value: 'ICLR (Poster) 2019' }, venueid: { value: 'dblp.org/conf/ICLR/2019' }, authors: { value: ['Ilya Loshchilov', 'Frank Hutter'] }, _bibtex: { value: '@inproceedings{DBLP:conf/iclr/LoshchilovH19, title={Decoupled Weight Decay Regularization}, year={2019}, url={https://openreview.net/forum?id=Bkg6RiCqY7}}' } } }]
+    },
+    'https://api.openalex.org/works?search=Fashion': { results: [oaWork({ display_name: 'Fashion-MNIST: a Novel Image Dataset', locations: [oaLoc('arXiv', 'repository', 'http://arxiv.org/abs/1708.07747')] })] },
+    'https://api2.openreview.net/notes/search?term=Fashion': { notes: [] },
+    'https://api.openreview.net/notes/search?term=Fashion': { notes: [] },
+    'https://export.arxiv.org/api/query?id_list=1708.07747': '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/1708.07747v2</id><title>Fashion-MNIST: a Novel Image Dataset</title><published>2017-08-25T00:00:00Z</published></entry></feed>'
+  })
+  r = await rnote(root, ['cite', '--check'], env)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /loshchilov2019adamw: Decoupled Weight Decay Regularization {2}— published: ICLR 2019/)
+  assert.match(r.out, /xiao2017fashion: .* no published version found/)
+  p = (await readHub(root)).paper
+  assert.equal(p.checks?.looked, true)
+  assert.deepEqual(p.checks?.preprints.map((x) => [x.key, x.published ?? '']), [['loshchilov2019adamw', 'ICLR 2019'], ['xiao2017fashion', '']])
+  // an offline check afterwards keeps what the lookup found
+  await rnote(root, ['paper', '--refs'])
+  assert.equal((await readHub(root)).paper.checks?.preprints[0].published, 'ICLR 2019')
+  r = await rnote(root, ['cite', '--fix'], env)
+  assert.match(r.out, /Replaced with the published version: loshchilov2019adamw → ICLR 2019/)
+  const after = await fs.readFile(join(root, 'paper/refs.bib'), 'utf8')
+  assert.match(after, /@inproceedings\{loshchilov2019adamw,\n {2}title {5}= \{Decoupled Weight Decay Regularization\},\n {2}author {4}= \{Loshchilov, Ilya and Hutter, Frank\},\n {2}booktitle = \{International Conference on Learning Representations\},\n {2}year {6}= \{2019\},\n {2}url {7}= \{https:\/\/openreview\.net\/forum\?id=Bkg6RiCqY7\},\n\}/)
+  assert.match(after, /@article\{xiao2017fashion,[\s\S]*arXiv preprint arXiv:1708\.07747/, 'an unpublished preprint stays')
+  p = (await readHub(root)).paper
+  assert.deepEqual(p.checks?.preprints.map((x) => x.key), ['xiao2017fashion'])
+})
+
+test('the paper\'s PDF and checks in the note: kept, bounded, never a path outside the project', () => {
+  const hub = emptyHub('t0')
+  hub.paper.pdf = { path: 'paper/main.pdf', at: '2026-01-01T00:00:00Z', pages: 3, size: 10, ok: false, error: 'Undefined control sequence' }
+  hub.paper.checks = { at: 'x', needed: [{ file: 'paper/a.tex', line: 2, what: 'dropout' }], missing: ['k1'], preprints: [{ key: 'a', title: 'A', published: 'ICML 2015' }], looked: true }
+  const back = normalizeHub(encodeHub(hub)).paper
+  assert.deepEqual(back.pdf, hub.paper.pdf)
+  assert.deepEqual(back.checks, hub.paper.checks)
+  for (const bad of ['../x.pdf', '/etc/x.pdf', '.rnote/x.pdf', 'paper/../../x.pdf', 'paper/x.tex', 'a//b.pdf']) {
+    assert.equal(paperPdfPathOk(bad), false, bad)
+    const raw = JSON.parse(encodeHub(hub))
+    raw.paper.pdf.path = bad
+    raw.paper.pdf.ok = true
+    assert.equal(normalizeHub(JSON.stringify(raw)).paper.pdf, null, bad)
+  }
+  assert.equal(paperPdfPathOk('paper/main.pdf'), true)
+  // an empty paper writes neither
+  assert.ok(!/"pdf"|"checks"/.test(encodeHub(emptyHub('t0'))))
 })

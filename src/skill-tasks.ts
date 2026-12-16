@@ -10,22 +10,22 @@
 //   title: Polish the design
 //   tip: What the button does, shown on hover
 //   mode: chat | agent      (new buttons only; built-in buttons keep theirs)
-//   where: summary | ideas | refs | experiment   (new buttons only: where the button sits)
+//   where: summary | ideas | refs | experiment | analysis   (new buttons only: where the button sits)
 //   hidden: true            (hides the button)
 //   ---
 //   The request itself. {agent} becomes the agent's name.
 //
-// A file named like a built-in task (organize, fill, tidy, title, meeting, references, train, hparams, apply) replaces
+// A file named like a built-in task (organize, fill, tidy, title, meeting, references, train, hparams, apply, analyze) replaces
 // that button's text; any other name adds a button. What makes the note work (the conversation's
 // wait, the file format, the note check) is not part of a task: prompts.ts always adds it.
 
 import type { Lang } from './i18n'
 import { readFrontMatter, type Skill, type SkillFile } from './skills'
 
-export const BUILTIN_TASKS = ['organize', 'fill', 'tidy', 'title', 'meeting', 'references', 'train', 'hparams', 'apply'] as const
+export const BUILTIN_TASKS = ['organize', 'fill', 'tidy', 'title', 'meeting', 'references', 'train', 'hparams', 'apply', 'analyze'] as const
 export type BuiltinTask = (typeof BUILTIN_TASKS)[number]
 export type TaskMode = 'chat' | 'agent'
-export const TASK_PLACES = ['summary', 'ideas', 'refs', 'experiment'] as const
+export const TASK_PLACES = ['summary', 'ideas', 'refs', 'experiment', 'analysis'] as const
 export type TaskPlace = (typeof TASK_PLACES)[number]
 
 export type SkillTask = {
@@ -48,8 +48,8 @@ export const TASK_BODY_MAX = 8000
 const TITLE_MAX = 40
 const TIP_MAX = 300
 
-const BUILTIN_MODE: Record<BuiltinTask, TaskMode> = { organize: 'chat', fill: 'chat', tidy: 'chat', title: 'agent', meeting: 'agent', references: 'agent', train: 'chat', hparams: 'chat', apply: 'chat' }
-const BUILTIN_WHERE: Partial<Record<BuiltinTask, TaskPlace>> = { train: 'experiment', hparams: 'experiment', apply: 'experiment' }
+const BUILTIN_MODE: Record<BuiltinTask, TaskMode> = { organize: 'chat', fill: 'chat', tidy: 'chat', title: 'agent', meeting: 'agent', references: 'agent', train: 'chat', hparams: 'chat', apply: 'chat', analyze: 'chat' }
+const BUILTIN_WHERE: Partial<Record<BuiltinTask, TaskPlace>> = { train: 'experiment', hparams: 'experiment', apply: 'experiment', analyze: 'analysis' }
 
 type TaskText = { title: string; tip: string; body: string }
 
@@ -100,6 +100,11 @@ export const DEFAULT_TASKS: Record<Lang, Record<BuiltinTask, TaskText>> = {
       title: `{agent}에게 바뀐 내용 코드에 반영하기`,
       tip: `이 초안에서 직접 고친 것(데이터 흐름 연결도, 하이퍼파라미터, 제목·아이디어)을 {agent}가 읽고 코드에 반영해요. 짧게 시험한 뒤 학습 시작 칸에 실행을 준비하고, 시작은 직접 눌러요.`,
       body: `내가 연구노트에서 이 초안을 직접 고쳤어. 그 내용을 코드에 반영해 줘. 학습은 시작하지 마. (1) python .rnote/rnote.py draft --diff 로 열린 초안에서 바뀐 것을 확인해 줘. 복사해 온 버전과 비교한 데이터 흐름 연결도의 노드 추가·변경·삭제, 내가 적은 제목·아이디어, config 파일의 하이퍼파라미터, 이미 바뀐 코드가 나와. (2) 연결도에서 더하거나 바꾸거나 뺀 노드대로 코드(모델 구조, 데이터 처리, 손실, 학습 과정 등)를 고쳐 줘. 노드에 적힌 내용(입력, 요약, 정한 것, 출력)이 텐서 모양이나 설정을 정하기에 모자라거나 서로 맞지 않으면, 고치기 전에 대화창에서 물어봐 줘. 연결도의 "반영 전" 노드는 내가 대강 적은 메모일 수 있으니 뜻을 살려 구현해 줘. 코드에 넣은 뒤에는 그 노드를 python .rnote/rnote.py flow --node '{"id": "<노드 id>", "summary": "...", "points": ["..."]}' 로 실제 코드가 하는 일로 고쳐 적어 줘(반영 전 표시가 지워져). 적힌 그대로가 맞으면 python .rnote/rnote.py flow --applied <id>. 마지막에 python .rnote/rnote.py flow 로 반영 전 노드가 남지 않았는지 확인해 줘. (3) 하이퍼파라미터는 이미 config 파일에 저장돼 있어. 학습 코드가 그 값을 실제로 쓰는지 확인하고, 새로 필요한 값은 config에 주석과 함께 더해 줘. (4) python .rnote/rnote.py update <초안> --author {agent} --title "..." --idea "..." --summary "..." --change "파일: 무엇" 으로 초안의 개요를 적어 줘. 제목·아이디어는 내가 적은 것을 따르고, 비어 있으면 바뀐 내용으로 써 줘. (5) python .rnote/rnote.py run --trial --title "짧은 시험" -- <짧게 도는 명령> 으로 아주 짧게 시험하고 python .rnote/rnote.py wait <id> --minutes 5 로 오류가 없는지 봐 줘. (6) python .rnote/rnote.py prepare --title "<짧은 제목>" --author {agent} -- <학습 명령> 으로 학습을 준비해 줘. 대화창에는 반영한 것(노드별로 어느 파일을 어떻게), 시험 결과, 준비한 학습 명령을 짧게 알려 주고, 확인 후 ▶ 학습 시작을 누르면 된다고 말해 줘. 열린 초안이 없으면 아무것도 고치지 말고 '새 버전 개발'로 초안을 열어 달라고 말해 줘.`
+    },
+    analyze: {
+      title: `{agent}에게 분류·해석 맡기기`,
+      tip: `{agent}가 버전별 결과를 판정(개선·효과 없음·악화·실패·새 기준)하고 한두 문장으로 해석한 뒤, 전체 결론과 다음 실험을 정리해요. 모두 직접 고칠 수 있어요.`,
+      body: `실험 결과를 분류하고 해석해 줘. 코드와 버전은 바꾸지 마. (1) python .rnote/rnote.py analysis 로 버전마다 주요 지표, 비교 대상(지표가 있는 가장 가까운 이전 버전)과의 차이, 숫자로 낸 자동 판정을 확인하고, 필요하면 python .rnote/rnote.py show <id> 와 runs 로 자세히 봐 줘. 비교할 지표가 맞지 않으면 python .rnote/rnote.py analysis --metric <지표> 로 바꿔 줘. (2) 자동 판정이 맞지 않는 버전은 고쳐 줘: python .rnote/rnote.py analysis --version <id> --verdict improved|neutral|worse|error|baseline. 예를 들어 과제·데이터·평가 설정이 바뀌어 이전 버전과 비교할 수 없으면 baseline(새 기준), 학습이 오류로 끝나 결과를 믿을 수 없으면 error, 실패한 실험을 되돌린 버전은 그 전 버전과 비교해 판단해 줘. (3) 버전마다 결과가 무엇을 뜻하는지 한두 문장으로 --note "..." 에 남겨 줘. 무엇을 바꿨고, 근거가 되는 숫자(평균 ± 표준편차, 차이)와 함께 왜 그런 결과가 나왔는지를 써 줘. (4) 마지막으로 python .rnote/rnote.py analysis --summary "..." 로 전체 해석을 써 줘. 항목은 핵심 발견, 효과가 있었던 변경, 효과가 없거나 나빴던 변경, 아직 확실하지 않은 점(seed 수, 비교 조건), 다음에 해 볼 실험이야. 길면 --summary - 로 표준 입력에서 읽게 해도 돼. 숫자는 기록에 있는 것만 쓰고 지어내지 마. 연구자가 직접 쓴 판정과 해석(이름이 '연구자'로 나오는 것)은 바꾸지 마. 대화창에는 판정을 고친 버전과 전체 결론을 짧게 알려 줘.`
     }
   },
   en: {
@@ -147,6 +152,11 @@ export const DEFAULT_TASKS: Record<Lang, Record<BuiltinTask, TaskText>> = {
       title: `Have {agent} apply my edits to code`,
       tip: `{agent} reads what you changed in this draft yourself (data-flow graph, hyperparameters, title and idea) and makes the code match. It tries a short run and prepares the training run in the start form; you start it.`,
       body: `I changed this draft myself in the research note. Make the code match it. Don't start training. (1) See what changed in the open draft with python .rnote/rnote.py draft --diff: the data-flow graph's nodes added, changed and removed against the version it came from, the title and idea I typed, the hyperparameters in the config file, and code already changed. (2) Change the code (model architecture, data processing, loss, training and so on) to match the nodes added, changed or removed. If what a node says (inputs, summary, decisions, output) is not enough to settle tensor shapes or settings, or contradicts another node, ask in the conversation before changing anything. Pending nodes may be rough notes I typed; implement what they mean. Once the code has one, rewrite the node as the code does it with python .rnote/rnote.py flow --node '{"id": "<node id>", "summary": "...", "points": ["..."]}' (that clears the pending mark), or python .rnote/rnote.py flow --applied <id> when it is right as written. Finally check with python .rnote/rnote.py flow that nothing is left pending. (3) The hyperparameters are already saved in the config file: check that the training code really uses them, and add any new value it needs to the config, with a comment. (4) Write the draft's overview with python .rnote/rnote.py update <draft> --author {agent} --title "..." --idea "..." --summary "..." --change "file: what". Keep the title and idea I typed; if they are empty, write them from the changes. (5) Try a very short run with python .rnote/rnote.py run --trial --title "smoke test" -- <short command> and check with python .rnote/rnote.py wait <id> --minutes 5 that nothing fails. (6) Prepare the training run with python .rnote/rnote.py prepare --title "<short title>" --author {agent} -- <training command>. In the conversation, say briefly what you applied (for each node, which file and how), how the trial went and the training command you prepared, and that I can press ▶ Start training once I've checked it. If no draft is open, change nothing and ask me to open one with "New version".`
+    },
+    analyze: {
+      title: `Have {agent} classify and interpret`,
+      tip: `{agent} gives each version's result a verdict (improved, no effect, worse, failed, new baseline) and a sentence or two of reading, then sums up and proposes the next experiment. You can change all of it.`,
+      body: `Classify and interpret the experiment results. Don't change code or versions. (1) Read each version's main metric, the difference from the version it is compared with (its nearest ancestor that has the metric) and the verdict the numbers give with python .rnote/rnote.py analysis; look closer with python .rnote/rnote.py show <id> and runs when needed. If the metric compared isn't the right one, change it with python .rnote/rnote.py analysis --metric <metric>. (2) Correct verdicts the numbers get wrong: python .rnote/rnote.py analysis --version <id> --verdict improved|neutral|worse|error|baseline. For example, when the task, data or evaluation changed so the version can't be compared with the one before, baseline; when training ended in an error and the result can't be trusted, error; a version that reverts a failed experiment is judged against the version before that one. (3) For each version, leave a sentence or two on what its result means with --note "...": what changed, the numbers behind it (mean ± std, the difference) and why it came out that way. (4) Last, write the overall reading with python .rnote/rnote.py analysis --summary "...": key findings, changes that worked, changes that didn't or made it worse, what is still uncertain (number of seeds, comparison conditions), and the next experiments to try. A long one can come from stdin with --summary -. Use only numbers in the records; never invent them. Don't change verdicts and readings the researcher wrote (shown as 'researcher'). In the chat, briefly say which verdicts you changed and the overall conclusion.`
     }
   }}
 

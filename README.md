@@ -26,7 +26,7 @@ Codex).
 
 | Where | What it does |
 |---|---|
-| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (planned) · Paper (planned) |
+| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (every version's final result, a verdict and a reading for each, and an overall reading) · Paper (planned) |
 | **Research Note** panel in the right sidebar | Version timeline, the selected version's summary, status and result notes, project setup, language switch |
 | Status bar | Newest version and its status (`v004 · Training`); click to open Research Note |
 | `.rnote/rnote.py` in your project | Library for training code + CLI for agents (standard library only) |
@@ -305,6 +305,27 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   `draft --discard v005`; `flow` (a version's graph, pending nodes marked), `flow --node '<JSON>'` / `--remove <id>` /
   `--applied <id>` (change the open draft's graph).
 
+## Analysis tab
+
+The **Analysis** tab gathers every version that finished training (drafts are left out) and reads the results as a whole.
+
+- **Main metric**: the metric most versions report is picked (change it in the list). `acc` and `acc_mean` (several
+  seeds) count as one metric, and `acc_std` gives the seeds' spread. Losses and errors are lower-is-better.
+- **Chart**: each version's value as a dot (its seeds' standard deviation as a bar), coloured by verdict, with a dotted
+  line to the version it is compared with. Press a dot to jump to that version below.
+- **Verdict**: compared with the nearest earlier version that has the metric, a version is **Improved** or **Worse**
+  when the difference is bigger than either side's standard deviation and 0.5% of the value; otherwise **No effect**.
+  A version with no metric that failed is **Failed**, the first one is the **New baseline**. Pick another verdict (say a
+  new baseline when the task changed) or another version to compare with (say the one before a failed experiment that
+  was reverted); the chips above filter by verdict.
+- **Reading**: a sentence or two per version on what the result means (while empty, the result note from the training
+  record shows faintly), and an **overall reading**: key findings, what worked, what didn't, what is uncertain, what to
+  try next.
+- **✦ Have the AI classify and interpret** sends the AI through the results: it reads them with `rnote.py analysis`,
+  corrects verdicts the numbers get wrong, writes each version's reading and the overall reading
+  (`rnote.py analysis --version v005 --verdict baseline --note "..."`, `--vs v008`, `--summary "..."`). What the AI wrote
+  is marked with its name; what you write or change is yours, and the AI leaves it alone.
+
 ## Long training runs (Runs)
 
 Start training with a button: **▶ Start training** under **Training settings** (or on a draft) in the **Experiments** tab.
@@ -423,4 +444,4 @@ check and the tests.
   branches and residual connections may not show.
 - On a remote project without the server helper, versions are view-only; change status and results with
   `rnote.py update` on the server.
-- The analysis and paper stages are not built yet.
+- The paper stage is not built yet.

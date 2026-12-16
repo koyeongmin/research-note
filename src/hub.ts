@@ -9,6 +9,7 @@ import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { builtinSkill, encodeSkill, normSkills, SKILL_STAGES, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
+import { VERDICTS, type Verdict } from './analysis'
 import { cleanHpPath, HP_MAX_ENTRIES, HP_VALUE_MAX, normHpFile, type HpFile } from './hparams'
 import { CONTAINER_RE, normDockerContainers, WORKDIR_RE, type DockerContainer, type DockerStart } from './runner'
 import { cleanScriptPath, DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normDockerImages, normRunner, runnerIsDefault, type DockerImage, type Runner } from './runner'
@@ -329,6 +330,9 @@ export type Hub = {
   /** A run an agent got ready (`rnote.py prepare`) for the person to check and start; it fills
    *  the start form. Cleared when a run starts. */
   nextRun: NextRun | null
+  /** The analysis tab: verdicts and readings of each version's result, and the overall reading
+   *  (an agent writes them with `rnote.py analysis`; the person can change them). */
+  analysis: Analysis
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -338,6 +342,46 @@ export type Hub = {
  * they changed that the code doesn't have yet (an agent clears them with `rnote.py flow`).
  */
 export type VersionNote = { title?: string; idea?: string; pending?: string[] }
+
+/** One version's verdict (none: the tab's own from the numbers), reading and the version it is
+ *  compared with (none: its nearest ancestor with the metric). `by`: the agent that wrote them,
+ *  none when the person did. */
+export type VersionVerdict = { verdict?: Verdict; note?: string; vs?: string; by?: string }
+
+export type Analysis = {
+  /** The metric results are compared by (none: the one most versions report). */
+  metric: string
+  /** What the results say overall: findings, what worked, what didn't, what to try next. */
+  summary: string
+  summaryBy: string
+  versions: Record<string, VersionVerdict>
+}
+
+export const emptyAnalysis = (): Analysis => ({ metric: '', summary: '', summaryBy: '', versions: {} })
+
+const BY_RE = /^[a-z][a-z0-9-]{0,15}$/
+
+export function normAnalysis(v: unknown): Analysis {
+  const o = obj(v)
+  const a = emptyAnalysis()
+  a.metric = str(o.metric).trim().slice(0, 100)
+  a.summary = str(o.summary).slice(0, 20000)
+  if (a.summary && BY_RE.test(str(o.summaryBy))) a.summaryBy = str(o.summaryBy)
+  for (const [k, raw] of Object.entries(obj(o.versions))) {
+    if (!VERSION_KEY_RE.test(k)) continue
+    const n = obj(raw)
+    const e: VersionVerdict = {}
+    if (VERDICTS.includes(n.verdict as Verdict)) e.verdict = n.verdict as Verdict
+    if (typeof n.note === 'string' && n.note.trim()) e.note = n.note.slice(0, 4000)
+    if (typeof n.vs === 'string' && VERSION_KEY_RE.test(n.vs) && n.vs !== k) e.vs = n.vs
+    const any = !!(e.verdict || e.note || e.vs)
+    if (any && BY_RE.test(str(n.by))) e.by = str(n.by)
+    if (any) a.versions[k] = e
+  }
+  return a
+}
+
+const analysisEmpty = (a: Analysis) => !a.metric && !a.summary && !Object.keys(a.versions).length
 export type NextRun = { command: string; title: string; gpu: string; version: string; by: string; at: string }
 
 function normNextRun(v: unknown): NextRun | null {
@@ -587,6 +631,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     versionNotes: {},
     records: '',
     nextRun: null,
+    analysis: emptyAnalysis(),
     extra: {}
   }
 }
@@ -641,7 +686,8 @@ export function normalizeHub(input: unknown): Hub {
   }
   hub.records = typeof o.records === 'string' ? o.records : ''
   hub.nextRun = normNextRun(o.nextRun)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun'].includes(k)) hub.extra[k] = v
+  hub.analysis = normAnalysis(o.analysis)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -674,6 +720,10 @@ export function encodeHub(hub: Hub): string {
   }
   if (Object.keys(hub.versionNotes).length) tail.versionNotes = hub.versionNotes
   if (Object.keys(hub.versionFlows).length) tail.versionFlows = hub.versionFlows
+  if (!analysisEmpty(hub.analysis)) {
+    const { summaryBy, ...rest } = hub.analysis
+    tail.analysis = summaryBy ? hub.analysis : rest
+  }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
   // the records last: one long line agents can skip
@@ -774,10 +824,10 @@ function pickObj(base: object, outside: object, mine: object): object {
 }
 
 /** Field by field, so an agent clearing `pending` and the person typing a title both stay. */
-function mergeNotes(base: Record<string, VersionNote>, outside: Record<string, VersionNote>, mine: Record<string, VersionNote>): Record<string, VersionNote> {
-  const out: Record<string, VersionNote> = {}
+function mergeNotes<T extends object>(base: Record<string, T>, outside: Record<string, T>, mine: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {}
   for (const k of new Set([...Object.keys(base), ...Object.keys(outside), ...Object.keys(mine)])) {
-    const note = pickObj(base[k] ?? {}, outside[k] ?? {}, mine[k] ?? {}) as VersionNote
+    const note = pickObj(base[k] ?? {}, outside[k] ?? {}, mine[k] ?? {}) as T
     if (Object.keys(note).length) out[k] = note
   }
   return out
@@ -818,6 +868,12 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     versionNotes: mergeNotes(base.versionNotes, outside.versionNotes, mine.versionNotes),
     records: pick(base.records, outside.records, mine.records),
     nextRun: pick(base.nextRun, outside.nextRun, mine.nextRun),
+    analysis: {
+      metric: pick(base.analysis.metric, outside.analysis.metric, mine.analysis.metric),
+      summary: pick(base.analysis.summary, outside.analysis.summary, mine.analysis.summary),
+      summaryBy: pick(base.analysis.summaryBy, outside.analysis.summaryBy, mine.analysis.summaryBy),
+      versions: mergeNotes(base.analysis.versions, outside.analysis.versions, mine.analysis.versions) as Record<string, VersionVerdict>
+    },
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

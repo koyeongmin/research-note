@@ -51,6 +51,8 @@ import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, TAB_NAME, typ
 import { h, truncate, type Child } from './dom'
 import { architectureTab, hparamsAcrossTab, metricsTab, overviewTab, statusChip, stepsFlowTab, vs, type VCtx } from './vview'
 import { vviewCss } from './vview-style'
+import { analysisCss, resultChart, type ChartRow } from './analysis-view'
+import { analysisRows, higherIsBetter, metricBases, VERDICTS, type Judged, type Verdict } from '../src/analysis'
 import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
 import { fmtDate, statusLabel } from '../src/format'
 import { hubCss } from './hub-style'
@@ -82,6 +84,8 @@ type Session = {
 
 const ui = {
   status: 'loading' as 'loading' | 'ok' | 'bad' | 'none',
+  /** The analysis tab shows only versions with this verdict ('' for all). */
+  anaFilter: '' as Judged | '',
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
@@ -2660,6 +2664,118 @@ function jobsSection(): HTMLElement {
   )
 }
 
+// ------------------------------------------------------------------ analysis
+//
+// The analysis tab: every version's final result side by side. The verdict comes from the numbers
+// (src/analysis.ts) until an agent (rnote.py analysis) or the person sets one; each version gets a
+// reading, and the whole a written conclusion. Drafts are left out: nothing to judge yet.
+
+const JUDGED: Judged[] = [...VERDICTS, 'running', 'none']
+
+function agentLabel(by: string): string {
+  return (AGENT_NAME as Record<string, string>)[by] ?? by
+}
+
+function analysisStage(): HTMLElement {
+  const rec = records()
+  const intro = h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.title')), h('p', { class: 'muted small' }, t('h.ana.desc'))), h('div', { class: 'actions' }, taskButton('analyze', 'small'), ...addedButtons('analysis', 'small')))
+  const bases = rec ? metricBases(rec.summaries.filter((x) => x.status !== 'draft')) : []
+  if (!rec || !rec.summaries.some((x) => x.status !== 'draft')) return withChat(h('section', { class: 'sec ana vview' }, intro, h('p', { class: 'muted empty' }, t('h.ana.none'))))
+  const metric = bases.includes(hub.analysis.metric) ? hub.analysis.metric : bases[0] ?? ''
+  const marks = hub.analysis.versions
+  const byId = new Map(rec.bundle.versions.map((v) => [v.id, v]))
+  const sums = new Map(rec.summaries.map((x) => [x.id, x]))
+  const picks = Object.fromEntries(Object.entries(marks).filter(([, m]) => m.vs).map(([k, m]) => [k, m.vs!]))
+  const rows: ChartRow[] = analysisRows(rec.summaries, metric, picks).map((r) => {
+    const verdict = marks[r.id]?.verdict ?? r.auto
+    // a new baseline is compared with nothing
+    if (verdict === 'baseline') return { ...r, ref: null, refValue: null, delta: null, verdict, tip: '' }
+    const v = r.value ? `${metricText(r.value.value)}${r.value.std ? ` ± ${metricText(r.value.std)}` : ''}` : '-'
+    return { ...r, verdict, tip: '' }
+  })
+  for (const r of rows) {
+    const v = r.value ? `${metricText(r.value.value)}${r.value.std ? ` ± ${metricText(r.value.std)}` : ''}` : '-'
+    r.tip = `${r.id} · ${v} · ${t(`h.ana.v.${r.verdict}` as MessageKey)}`
+  }
+  const withValue = rows.filter((r) => r.value).map((r) => r.id)
+  const autoRef = new Map(analysisRows(rec.summaries, metric).map((r) => [r.id, r.ref]))
+  const count = new Map<Judged, number>()
+  for (const r of rows) count.set(r.verdict, (count.get(r.verdict) ?? 0) + 1)
+  const filter = ui.anaFilter && count.get(ui.anaFilter) ? ui.anaFilter : ''
+  const head = h(
+    'div',
+    { class: 'ahead' },
+    bases.length
+      ? h('label', null, h('span', { class: 'muted small' }, t('h.ana.metric')), select('ana:metric', metric, bases.map((b) => [b, b]), (v) => update((d) => { d.analysis.metric = v }, true), t('h.ana.metric')), h('span', { class: 'muted small' }, t(higherIsBetter(metric) ? 'h.ana.higher' : 'h.ana.lower')))
+      : h('span', { class: 'muted small' }, t('h.ana.noMetric')),
+    h('span', { class: 'grow' }),
+    h(
+      'div',
+      { class: 'vchips', role: 'group', 'aria-label': t('h.ana.filter') },
+      button(t('h.ana.all', { n: rows.length }), () => { ui.anaFilter = ''; render() }, `vchip all ${filter ? '' : 'on'}`, { 'aria-pressed': filter ? 'false' : 'true' }),
+      JUDGED.filter((k) => count.get(k)).map((k) => button(`${t(`h.ana.v.${k}` as MessageKey)} ${count.get(k)}`, () => { ui.anaFilter = filter === k ? '' : k; render() }, `vchip ${k} ${filter === k ? 'on' : ''}`, { 'aria-pressed': filter === k ? 'true' : 'false' }))
+    )
+  )
+  const pick = (id: string) => {
+    if (ui.anaFilter && rows.find((r) => r.id === id)?.verdict !== ui.anaFilter) {
+      ui.anaFilter = ''
+      render()
+    }
+    const el = app.querySelector<HTMLElement>(`[data-ana="${CSS.escape(id)}"]`)
+    if (!el) return
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.add('flash')
+    setTimeout(() => el.classList.remove('flash'), 1200)
+  }
+  const chart = metric ? resultChart(rows, pick) : null
+  const higher = higherIsBetter(metric)
+  const list = rows.filter((r) => !filter || r.verdict === filter).map((r) => {
+    const v = byId.get(r.id)
+    const mark = marks[r.id] ?? {}
+    const opts: [string, string][] = [['auto', t('h.ana.auto', { verdict: t(`h.ana.v.${r.auto}` as MessageKey) })], ...VERDICTS.map((k): [string, string] => [k, t(`h.ana.v.${k}` as MessageKey)])]
+    const setMark = (fn: (m: { verdict?: Verdict; note?: string; vs?: string; by?: string }) => void, rerender = false) =>
+      update((d) => {
+        const m = { ...d.analysis.versions[r.id] }
+        fn(m)
+        // what the person changes is theirs
+        delete m.by
+        if (m.verdict || m.note || m.vs) d.analysis.versions[r.id] = m
+        else delete d.analysis.versions[r.id]
+      }, rerender)
+    const dlt = r.delta === null || !r.ref ? null : h('span', { class: `dlt ${r.delta === 0 ? '' : (r.delta > 0) === higher ? 'up' : 'down'}` }, t('h.ana.vs', { ref: r.ref, delta: `${r.delta >= 0 ? '+' : '−'}${metricText(Math.abs(r.delta))}` }))
+    return h(
+      'div',
+      { class: `arow ${r.verdict}`, dataset: { ana: r.id } },
+      h(
+        'div',
+        { class: 'top' },
+        button(r.id, () => { ui.stage = 'experiment'; void loadProject(); pickVersion(r.id) }, 'vid', { title: t('h.ana.open') }),
+        h('span', { class: 'what' }, v ? versionTitle(v) : r.id),
+        statusChip(v?.status ?? 'done', sums.get(r.id)?.running),
+        h('span', { class: 'num' }, r.value ? `${metricText(r.value.value)}${r.value.std ? ` ± ${metricText(r.value.std)}` : ''}` : '–'),
+        dlt ?? (r.value && !r.ref && r.verdict !== 'baseline' ? h('span', { class: 'dlt' }, t('h.ana.noRef')) : null),
+        r.value && r.verdict !== 'baseline' && withValue.length > 1
+          ? select(`ana:vs:${r.id}`, mark.vs && withValue.includes(mark.vs) ? mark.vs : '', [['', autoRef.get(r.id) ? t('h.ana.vsAuto', { id: autoRef.get(r.id)! }) : t('h.ana.vsNone')], ...withValue.filter((x) => x !== r.id).map((x): [string, string] => [x, t('h.ana.vsPick', { id: x })])], (x) => setMark((m) => { if (x) m.vs = x; else delete m.vs }, true), t('h.ana.vsLabel'))
+          : null,
+        select(`ana:v:${r.id}`, mark.verdict ?? 'auto', opts, (x) => setMark((m) => { if (x === 'auto') delete m.verdict; else m.verdict = x as Verdict }, true), t('h.ana.verdict')),
+        mark.by ? h('span', { class: 'badge ai by' }, t('h.ana.by', { agent: agentLabel(mark.by) })) : null
+      ),
+      textarea(`ana:n:${r.id}`, mark.note ?? '', v?.result?.trim() || t('h.ana.notePh'), (x) => setMark((m) => { if (x.trim()) m.note = x; else delete m.note }))
+    )
+  })
+  const summary = h(
+    'section',
+    { class: 'sec ana asum vview' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.summary'), ' ', hub.analysis.summaryBy ? h('span', { class: 'badge ai' }, t('h.ana.by', { agent: agentLabel(hub.analysis.summaryBy) })) : null), h('p', { class: 'muted small' }, t('h.ana.summaryHelp')))),
+    textarea('ana:summary', hub.analysis.summary, t('h.ana.summaryPh', { agent: AGENT_NAME[ui.agent] }), (x) => update((d) => { d.analysis.summary = x; d.analysis.summaryBy = '' }), 6)
+  )
+  return withChat(
+    h('section', { class: 'sec ana vview' }, intro, head, chart ? [h('p', { class: 'muted small' }, t('h.ana.chartHelp')), chart] : null),
+    summary,
+    h('section', { class: 'sec ana vview' }, h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.list')), h('p', { class: 'muted small' }, t('h.ana.listHelp')))), h('div', { class: 'alist' }, list))
+  )
+}
+
 function soonStage(desc: MessageKey): HTMLElement {
   return withChat(h('section', { class: 'sec soon' }, h('h2', null, t('h.soon.title')), h('p', { class: 'muted' }, t(desc)), h('p', { class: 'muted' }, t('h.soon.chat'))))
 }
@@ -2890,7 +3006,8 @@ function body(): HTMLElement {
   if (ui.status === 'bad') return h('p', { class: 'note error pad' }, t('h.badFile', { error: ui.badError }))
   if (ui.stage === 'design') return designStage()
   if (ui.stage === 'experiment') return experimentStage()
-  return soonStage(ui.stage === 'analysis' ? 'h.soon.analysis' : 'h.soon.paper')
+  if (ui.stage === 'analysis') return analysisStage()
+  return soonStage('h.soon.paper')
 }
 
 let composing = false
@@ -2918,6 +3035,7 @@ type View = {
   hpChangedOnly?: boolean
   showDiff?: boolean
   mediaStep?: [string, number][]
+  anaFilter?: string
   /** The size the person dragged the graph to. */
   flowW?: string
   flowH?: string
@@ -2944,6 +3062,7 @@ function currentView(): View {
     hpChangedOnly: vs.hpChangedOnly,
     showDiff: vs.showDiff,
     mediaStep: [...vs.mediaStep],
+    anaFilter: ui.anaFilter || undefined,
     flowW: ui.flowWidth || undefined,
     flowH: ui.flowHeight || undefined
   }
@@ -2985,6 +3104,7 @@ async function restoreView(): Promise<void> {
     if (VTABS.some(([k]) => k === v.vtab)) ui.vtab = v.vtab as VTab
     if (typeof v.hpChangedOnly === 'boolean') vs.hpChangedOnly = v.hpChangedOnly
     if (typeof v.showDiff === 'boolean') vs.showDiff = v.showDiff
+    if (JUDGED.includes(v.anaFilter as Judged)) ui.anaFilter = v.anaFilter as Judged
     const px = (x: unknown) => typeof x === 'string' && /^\d{2,5}(\.\d+)?px$/.test(x)
     if (px(v.flowW)) ui.flowWidth = v.flowW!
     if (px(v.flowH)) ui.flowHeight = v.flowH!
@@ -3079,7 +3199,7 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, hubCss + vviewCss))
+  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss))
   document.body.appendChild(app)
   document.addEventListener('compositionstart', () => { composing = true })
   document.addEventListener('compositionend', () => {

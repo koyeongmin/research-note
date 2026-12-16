@@ -174,6 +174,22 @@ python .rnote/rnote.py update v003 --status failed \
 - `--status`: `draft` · `running` (training) · `done` (trained, not judged yet) · `success` (improved / goal met) · `failed` (worse / doesn't work) · `abandoned` (stopped)
 - `--result` holds your reading of the result and what to try next. It is the field people reread most.
 
+## The analysis tab
+
+The research note's analysis tab gathers the main metric of every version that finished training and compares it with
+the nearest earlier version that has it, giving a verdict (improved, no effect, worse, failed, new baseline). When asked
+to classify and interpret the results:
+
+```bash
+python .rnote/rnote.py analysis                       # each version's metric, difference, automatic verdict, readings so far
+python .rnote/rnote.py analysis --version v005 --verdict baseline --note "New task (MNIST 5k): a new baseline."
+python .rnote/rnote.py analysis --version v010 --vs v008   # what to compare with when the parent isn't fair
+python .rnote/rnote.py analysis --summary "Key findings ... next experiments ..."   # long: --summary - (stdin)
+```
+
+- Verdicts are `improved | neutral | worse | error | baseline`; `auto` goes back to the automatic one. `--note ""`, `--vs ""` and `--summary ""` clear.
+- Use only numbers from the records. Leave verdicts and readings the researcher wrote (shown as 'researcher').
+
 ## Don't
 
 - Start training or open a version. Prepare it with `rnote.py prepare`; the person starts it, and opens versions with "New version".

@@ -23,6 +23,8 @@ Agents / terminal:
     python .rnote/rnote.py update v003 --status failed --result "..." --metric val_acc=0.81
     python .rnote/rnote.py flow                                  # the draft's data-flow graph (pending nodes marked)
     python .rnote/rnote.py flow --node '{"id": "loss", "summary": "CrossEntropy"}'   # write it as the code does it
+    python .rnote/rnote.py analysis                              # results: each version's metric and verdict
+    python .rnote/rnote.py analysis --version v005 --verdict baseline --note "..."   # the analysis tab's verdict and reading
 
 Long training (hours or days) runs detached from the agent and the terminal:
     python .rnote/rnote.py run --version v003 --title "..." -- python train.py --lr 3e-4
@@ -890,6 +892,240 @@ def flow_text(root: str, vid: Optional[str] = None) -> str:
         lines.append(_say(f"반영 전 삭제: {', '.join(gone)} (연구자가 지운 노드; 코드에서도 빼야 해요)",
                           f"Pending removal: {', '.join(gone)} (nodes the researcher deleted; take them out of the code too)"))
     return "\n".join(lines).rstrip()
+
+
+# ---------------------------------------------------------------------------- analysis
+#
+# The research note's analysis tab: each version's main metric against its nearest ancestor that
+# has it, a verdict from the difference (src/analysis.ts does the same; a test keeps them equal),
+# and what an agent or the person wrote about it (project.rnote "analysis").
+
+VERDICTS = ("improved", "neutral", "worse", "error", "baseline")
+_VERDICT_NAMES = {
+    "improved": ("개선", "improved"), "neutral": ("효과 없음", "no effect"), "worse": ("악화", "worse"),
+    "error": ("실패", "failed"), "baseline": ("새 기준", "new baseline"), "running": ("학습 중", "training"),
+    "none": ("판정 없음", "nothing to judge"),
+}
+
+
+def _verdict_name(v: str) -> str:
+    ko, en = _VERDICT_NAMES.get(v, (v, v))
+    return _say(ko, en)
+
+
+def _higher_is_better(metric: str) -> bool:
+    return not re.search(r"loss|err|perplex|ppl|mse|mae|rmse|wer|cer|fid", metric, re.I)
+
+
+def _metric_base(key: str) -> str:
+    return key[:-5] if key.endswith("_mean") else key
+
+
+def _num(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+def _metric_of(metrics: Dict[str, Any], base: str) -> Optional[Dict[str, float]]:
+    value = _num(metrics.get(f"{base}_mean"))
+    if value is None:
+        value = _num(metrics.get(base))
+    if value is None:
+        return None
+    std = _num(metrics.get(f"{base}_std"))
+    return {"value": value} if std is None else {"value": value, "std": std}
+
+
+def _headline(v: Dict[str, Any], runs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The version's own metrics, else its newest run's final (or last, once it ended) metrics."""
+    if v.get("metrics"):
+        return v["metrics"]
+    for r in reversed(runs):
+        if r.get("final"):
+            return r["final"]
+        series = r.get("metrics") or []
+        last = {k: x for k, x in (series[-1] if series else {}).items() if k not in ("t", "step")}
+        if last and r.get("status", "unknown") != "running":
+            return last
+    return {}
+
+
+def _metric_bases(metrics_list: List[Dict[str, Any]]) -> List[str]:
+    count: Dict[str, int] = {}
+    for metrics in metrics_list:
+        seen = []
+        for k, x in metrics.items():
+            if _num(x) is None or k.endswith("_std"):
+                continue
+            b = _metric_base(k)
+            if b not in seen:
+                seen.append(b)
+        for b in seen:
+            count[b] = count.get(b, 0) + 1
+    return [k for k, _ in sorted(count.items(), key=lambda kv: -kv[1])]
+
+
+def analysis_rows(versions: List[Dict[str, Any]], runs: List[Dict[str, Any]], base: Optional[str] = None,
+                  vs: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Each version's main metric, the version it is compared with (`vs` sets it) and the verdict
+    the numbers give."""
+    vs = vs or {}
+    by_v: Dict[str, List[Dict[str, Any]]] = {}
+    for r in runs:
+        by_v.setdefault(r.get("version"), []).append(r)
+    metrics = {v["id"]: _headline(v, by_v.get(v["id"], [])) for v in versions}
+    bases = _metric_bases([metrics[v["id"]] for v in versions])
+    base = base or (bases[0] if bases else "")
+    by_id = {v["id"]: v for v in versions}
+    value = {vid: _metric_of(m, base) for vid, m in metrics.items()} if base else {}
+    higher = _higher_is_better(base)
+    rows = []
+    for v in versions:
+        if v.get("status") == "draft":
+            continue
+        val = value.get(v["id"])
+        pick = vs.get(v["id"])
+        ref = pick if pick and pick != v["id"] and value.get(pick) else None
+        seen = {v["id"]}
+        p = None if ref else v.get("parent")
+        while p and p not in seen and p in by_id:
+            seen.add(p)
+            if value.get(p):
+                ref = p
+                break
+            p = by_id[p].get("parent")
+        rv = value.get(ref) if ref else None
+        delta = None
+        if any(r.get("status") == "running" for r in by_v.get(v["id"], [])):
+            auto = "running"
+        elif not val:
+            auto = "error" if v.get("status") == "failed" else "none"
+        elif not rv:
+            auto = "baseline"
+        else:
+            delta = val["value"] - rv["value"]
+            tol = max(val.get("std", 0.0), rv.get("std", 0.0), abs(rv["value"]) * 0.005)
+            auto = "neutral" if abs(delta) <= tol else ("improved" if (delta > 0) == higher else "worse")
+        rows.append({"id": v["id"], "value": val, "ref": ref, "refValue": rv, "delta": delta, "auto": auto})
+    return {"metric": base, "metrics": bases, "rows": rows}
+
+
+def _analysis_of(hub: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    a = (hub or {}).get("analysis")
+    return a if isinstance(a, dict) else {}
+
+
+def _vs_of(a: Dict[str, Any]) -> Dict[str, str]:
+    marks = a.get("versions") if isinstance(a.get("versions"), dict) else {}
+    return {k: m["vs"] for k, m in marks.items() if isinstance(m, dict) and isinstance(m.get("vs"), str) and m["vs"]}
+
+
+def _fmt_mv(mv: Optional[Dict[str, float]]) -> str:
+    if not mv:
+        return "-"
+    out = f"{mv['value']:.4g}"
+    return out + (f" ± {mv['std']:.2g}" if "std" in mv else "")
+
+
+def analysis_text(root: str) -> str:
+    hub = _read_hub(root)
+    a = _analysis_of(hub)
+    versions = list_versions(root)
+    got = analysis_rows(versions, list_runs(root), str(a.get("metric") or "") or None, _vs_of(a))
+    if not got["metric"]:
+        return _say("비교할 지표가 아직 없어요. 학습이 끝나면 버전이나 실행에 지표가 남아요.",
+                    "No metric to compare yet; a finished run leaves metrics on its version or run.")
+    marks = a.get("versions") if isinstance(a.get("versions"), dict) else {}
+    by_id = {v["id"]: v for v in versions}
+    lines = [_say(f"주요 지표: {got['metric']} ({'높을수록' if _higher_is_better(got['metric']) else '낮을수록'} 좋음)",
+                  f"Main metric: {got['metric']} ({'higher' if _higher_is_better(got['metric']) else 'lower'} is better)")]
+    others = [m for m in got["metrics"] if m != got["metric"]]
+    if others:
+        lines.append(_say("다른 지표: ", "Other metrics: ") + ", ".join(others))
+    lines.append("")
+    for r in got["rows"]:
+        v = by_id[r["id"]]
+        mark = marks.get(r["id"]) if isinstance(marks.get(r["id"]), dict) else {}
+        vs = _say("비교 대상 없음", "nothing to compare with")
+        if r["ref"]:
+            vs = f"vs {r['ref']} {_fmt_mv(r['refValue'])}" + (f" ({r['delta']:+.4g})" if r["delta"] is not None else "")
+        verdict = _say("자동: ", "auto: ") + _verdict_name(r["auto"])
+        if mark.get("verdict"):
+            verdict = _verdict_name(mark["verdict"]) + (f" ({mark['by']})" if mark.get("by") else _say(" (연구자)", " (researcher)")) + f" · {verdict}"
+        lines.append(f"{r['id']} [{v.get('status')}] {v.get('title') or ''}")
+        lines.append(f"    {_fmt_mv(r['value'])} | {vs} | {verdict}")
+        if mark.get("note"):
+            lines.append(_say("    해석", "    reading") + (f" ({mark['by']})" if mark.get("by") else _say(" (연구자)", " (researcher)")) + f": {mark['note']}")
+        elif v.get("result"):
+            lines.append(_say("    기록의 결과: ", "    record's result: ") + str(v["result"]).replace("\n", " ")[:300])
+    lines.append("")
+    summary = str(a.get("summary") or "").strip()
+    lines.append(_say("전체 해석", "Overall reading") + (f" ({a['summaryBy']})" if summary and a.get("summaryBy") else "") + ":")
+    lines.append(summary or _say("(아직 없음)", "(none yet)"))
+    return "\n".join(lines)
+
+
+def edit_analysis(root: str, metric: Optional[str] = None, version: Optional[str] = None, verdict: Optional[str] = None,
+                  note: Optional[str] = None, summary: Optional[str] = None, vs: Optional[str] = None) -> bool:
+    """Writes the analysis tab's verdicts and readings. `verdict` "auto" and an empty note, `vs`
+    or summary clear them. `vs` is the version this one is compared with. What an agent writes
+    carries its name; the person's own carries none."""
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                              "There is no research note (.rnote/project.rnote) here; open the research note first."))
+    vid = None
+    known = {v["id"] for v in list_versions(root)}
+    if version is not None:
+        vid = normalize_id(version)
+        if vid not in known:
+            raise SystemExit(_say(f"버전 {vid}이(가) 없어요.", f"There is no version {vid}."))
+    if (verdict is not None or note is not None or vs is not None) and not vid:
+        raise SystemExit(_say("--verdict, --note, --vs에는 --version이 필요해요.", "--verdict, --note and --vs need --version."))
+    if vs:
+        vs = normalize_id(vs)
+        if vs not in known or vs == vid:
+            raise SystemExit(_say(f"비교 대상 {vs}이(가) 올바르지 않아요.", f"Not a version to compare with: {vs}."))
+    if verdict is not None and verdict != "auto" and verdict not in VERDICTS:
+        raise SystemExit(_say(f"판정은 {', '.join(VERDICTS)}, auto 중 하나예요.", f"A verdict is one of {', '.join(VERDICTS)}, auto."))
+    by = _agent_caller()
+
+    def change(hub: Dict[str, Any]) -> bool:
+        a = dict(_analysis_of(hub))
+        before = json.dumps(a, sort_keys=True)
+        if metric is not None:
+            a["metric"] = metric.strip()[:100]
+        if summary is not None:
+            a["summary"] = summary.strip()[:20000]
+            a["summaryBy"] = by if a["summary"] and by else ""
+        if vid:
+            marks = dict(a.get("versions") or {}) if isinstance(a.get("versions"), dict) else {}
+            mark = dict(marks.get(vid) or {}) if isinstance(marks.get(vid), dict) else {}
+            if verdict is not None:
+                mark.pop("verdict", None) if verdict == "auto" else mark.__setitem__("verdict", verdict)
+            if note is not None:
+                mark.pop("note", None) if not note.strip() else mark.__setitem__("note", note.strip()[:4000])
+            if vs is not None:
+                mark.pop("vs", None) if not vs else mark.__setitem__("vs", vs)
+            mark.pop("by", None)
+            if by and (mark.get("verdict") or mark.get("note") or mark.get("vs")):
+                mark["by"] = by
+            if mark.get("verdict") or mark.get("note") or mark.get("vs"):
+                marks[vid] = mark
+            else:
+                marks.pop(vid, None)
+            a["versions"] = marks
+        for k in [k for k, x in a.items() if x in ("", {}, None)]:
+            del a[k]
+        if json.dumps(a, sort_keys=True) == before:
+            return False
+        if a:
+            hub["analysis"] = a
+        else:
+            hub.pop("analysis", None)
+        return True
+
+    return _update_hub(root, change)
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -3201,6 +3437,26 @@ def cmd_draft(args: argparse.Namespace) -> None:
         print(json.dumps(rec, ensure_ascii=False))
 
 
+def cmd_analysis(args: argparse.Namespace) -> None:
+    """Shows the results for the analysis tab, or writes verdicts and readings."""
+    root = os.path.abspath(args.root)
+    summary = args.summary
+    if summary == "-":
+        summary = sys.stdin.read()
+    if args.version is None and (args.verdict is not None or args.note is not None or args.vs is not None):
+        raise SystemExit(_say("--verdict, --note, --vs에는 --version이 필요해요.", "--verdict, --note and --vs need --version."))
+    if args.metric is None and args.version is None and summary is None:
+        if args.json:
+            a = _analysis_of(_read_hub(root))
+            got = analysis_rows(list_versions(root), list_runs(root), str(a.get("metric") or "") or None, _vs_of(a))
+            print(json.dumps({**got, "analysis": a}, ensure_ascii=False))
+        else:
+            print(analysis_text(root))
+        return
+    changed = edit_analysis(root, args.metric, args.version, args.verdict, args.note, summary, args.vs)
+    print(_say("결과 분석을 적었어요." if changed else "바뀐 것이 없어요.", "Wrote the analysis." if changed else "Nothing changed."))
+
+
 def cmd_flow(args: argparse.Namespace) -> None:
     """Shows a version's data-flow graph, or changes the open draft's."""
     root = os.path.abspath(args.root)
@@ -3376,6 +3632,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)  # the research note's "New version"
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_draft)
+
+    sp = sub.add_parser("analysis", help="results for the analysis tab: each version's main metric and verdict; or write verdicts and readings")
+    sp.add_argument("--metric", help="the metric results are compared by ('' for the one most versions report)")
+    sp.add_argument("--version", help="the version --verdict and --note are about")
+    sp.add_argument("--verdict", help="improved | neutral | worse | error | baseline, or auto (the numbers' own)")
+    sp.add_argument("--note", help="what the version's result means, in a sentence or two ('' clears it)")
+    sp.add_argument("--vs", help="the version this one is compared with, when its parent isn't the fair comparison ('' for the default)")
+    sp.add_argument("--summary", help="the overall reading: findings, what worked, what didn't, what to try next ('-' reads it from stdin, '' clears it)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_analysis)
 
     sp = sub.add_parser("flow", help="show a version's data-flow graph, or change the open draft's to match the code")
     sp.add_argument("--version", help="the version to show (default: the open draft, else the newest)")

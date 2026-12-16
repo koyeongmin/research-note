@@ -170,6 +170,21 @@ python .rnote/rnote.py update v003 --status failed \
 - `--status`: `draft`(초안) · `running`(학습 중) · `done`(학습 완료, 판단 전) · `success`(개선/목표 달성) · `failed`(악화/동작 안 함) · `abandoned`(중단)
 - `--result`에는 결과 해석과 다음에 해볼 것을 적는다. 사람이 가장 많이 다시 읽는 칸이다.
 
+## 결과 분석 탭
+
+연구노트의 결과 분석 탭은 학습을 마친 버전의 주요 지표를 모아, 지표가 있는 가장 가까운 이전 버전과 비교해 판정(개선 · 효과 없음 ·
+악화 · 실패 · 새 기준)을 자동으로 낸다. 결과를 분류·해석해 달라고 하면:
+
+```bash
+python .rnote/rnote.py analysis                       # 버전별 지표, 비교 대상과의 차이, 자동 판정, 지금 적힌 해석
+python .rnote/rnote.py analysis --version v005 --verdict baseline --note "과제를 MNIST 5k로 바꾼 새 기준."
+python .rnote/rnote.py analysis --version v010 --vs v008   # 부모와 비교하는 게 맞지 않을 때 비교 대상
+python .rnote/rnote.py analysis --summary "핵심 발견 ... 다음 실험 ..."   # 길면 --summary - (표준 입력)
+```
+
+- 판정은 `improved | neutral | worse | error | baseline`, `auto`는 자동 판정으로 되돌린다. `--note ""`, `--vs ""`, `--summary ""`는 지운다.
+- 숫자는 기록에 있는 것만 쓴다. 연구자가 쓴 판정·해석(이름이 '연구자'로 나오는 것)은 바꾸지 않는다.
+
 ## 하지 말 것
 
 - 학습을 시작하거나 버전을 열지 않는다. `rnote.py prepare`로 준비하면 사람이 시작하고, 버전은 사람이 "새 버전 개발"로 연다.

@@ -17,7 +17,7 @@ test('normalizeHub tolerates what an agent might write and keeps unknown keys', 
     title: 'T',
     design: { question: 'Q?', ideas: ['plain string idea', { text: 'obj', status: 'weird' }, { text: '' }], references: [{ name: 'Paper', link: 'https://x' }], futureField: 1 },
     filledBy: { 'design.question': 'claude', bad: 3 },
-    analysis: { later: true }
+    paperDraft: { later: true }
   })
   assert.equal(hub.design.question, 'Q?')
   assert.deepEqual(hub.design.ideas.map((i) => [i.text, i.status]), [['plain string idea', 'new'], ['obj', 'new']])
@@ -25,7 +25,7 @@ test('normalizeHub tolerates what an agent might write and keeps unknown keys', 
   assert.deepEqual(hub.design.references.map((r) => [r.title, r.url]), [['Paper', 'https://x']])
   assert.deepEqual(hub.filledBy, { 'design.question': 'claude' })
   const again = JSON.parse(encodeHub(hub))
-  assert.deepEqual(again.analysis, { later: true })
+  assert.deepEqual(again.paperDraft, { later: true })
   assert.equal(again.design.futureField, 1)
   assert.ok(!isPristine(hub))
   assert.ok(isPristine(normalizeHub('not json at all')))

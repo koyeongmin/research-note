@@ -51,7 +51,7 @@ test('a remote workspace lists what the note reported and opens the note there',
   const host = hostFor(root, { hostId: 'runtime:gpu-server' })
   const worker = await mountWorker(main, { host })
   let state = await worker.request('project.state')
-  assert.deepEqual(state, { kind: 'remote', name: 'demo', workspaceId: 'list-1', versions: null, reportedAt: null })
+  assert.deepEqual(state, { kind: 'remote', name: 'demo', workspaceId: 'list-1', versions: null, reportedAt: null, overview: null })
   // the worker never touches a remote disk
   await assert.rejects(worker.request('project.setup', { agentFiles: true }))
   const versions = summarize([version(1), version(2)], [])
@@ -163,7 +163,7 @@ test('an unlisted workspace is treated as remote and opened by its context id', 
   })
   const worker = await mountWorker(main, { host })
   const state = await worker.request('project.state')
-  assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null })
+  assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null, overview: null })
   assert.deepEqual(await worker.request('dashboard.open', { id: null }), { opened: true })
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.rnote/project.rnote' })
   await worker.deactivate()

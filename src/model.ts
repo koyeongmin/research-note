@@ -2,6 +2,8 @@
 // worker derives from them. Shared by the worker, the sidebar panel and the dashboard editor.
 // `type` aliases (not interfaces) so they stay assignable to JSON in plugin requests.
 
+import type { HubOverview } from './overview'
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 export type VersionStatus = 'draft' | 'running' | 'done' | 'success' | 'failed' | 'abandoned'
@@ -162,7 +164,7 @@ export type ProjectState =
   | { kind: 'unsupported'; name: string; reason: string; detail?: string }
   /** A workspace on another machine (SSH or a paired Orca server): the worker cannot read its
    *  disk, so versions are what the dashboard last read from the bundle file, if it was open. */
-  | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null }
+  | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null; overview: HubOverview | null }
   | {
       kind: 'ok'
       name: string
@@ -173,6 +175,8 @@ export type ProjectState =
       agentFiles: { claude: boolean; agents: boolean }
       versions: VersionSummary[]
       error: string | null
+      /** The research note in a few lines; null when the project has none yet. */
+      overview: HubOverview | null
     }
 
 /** Everything the dashboard needs to draw one version. */

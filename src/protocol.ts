@@ -1,6 +1,7 @@
 // The panel/editor <-> worker contract, declared once: the worker, the sidebar panel and the
 // dashboard editor all read it.
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
+import type { HubOverview } from './overview'
 import type { ModelOption } from './models'
 import type { AgentId } from './prompts'
 import type { HpFile } from './hparams'
@@ -75,8 +76,9 @@ declare module 'orca' {
     'media.open': { input: { path: string }; output: { opened: boolean; reason?: string } }
     /** The version the research note should show first. */
     'dashboard.selected': { output: { id: string | null } }
-    /** The research note tells the worker the versions it carries, so the panel can list a remote project's. */
-    'bundle.report': { input: { versions: VersionSummary[] }; output: { ok: boolean } }
+    /** The research note tells the worker the versions it carries and its overview, so the panel
+     *  can show a remote project's (either may come alone). */
+    'bundle.report': { input: { versions?: VersionSummary[]; overview?: HubOverview }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
     /** Records changed (files under .rnote/ locally, or a dashboard report for a remote project). */

@@ -9,15 +9,15 @@ test('Korean and English have the same keys and placeholders', () => {
   assert.deepEqual(Object.keys(en).sort(), Object.keys(ko).sort())
   for (const key of Object.keys(ko) as (keyof typeof ko)[]) {
     assert.equal(vars(en[key]), vars(ko[key]), `placeholders differ for ${key}`)
-    assert.ok(en[key].trim().length > 0 || ko[key].trim().length === 0 || key === 'p.howTo.agentAfter', `empty English for ${key}`)
+    assert.ok(en[key].trim().length > 0 || ko[key].trim().length === 0, `empty English for ${key}`)
   }
 })
 
 test('t fills placeholders in the current language', () => {
   setLang('en')
-  assert.equal(t('p.versions', { count: 3 }), '3 versions')
+  assert.equal(t('p.ov.versions', { count: 3 }), '3 versions')
   setLang('ko')
-  assert.equal(t('p.versions', { count: 3 }), '버전 3개')
+  assert.equal(t('p.ov.versions', { count: 3 }), '버전 3개')
 })
 
 test('resolveLang: stored choice first, then the locale', () => {

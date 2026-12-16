@@ -28,7 +28,7 @@ Codex).
 | Where | What it does |
 |---|---|
 | **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (every version's final result, a verdict and a reading for each, and an overall reading) · Paper (LaTeX template, plan, sections) · References (research · paper, each with its purposes) |
-| **Research Note** panel in the right sidebar | Version timeline, the selected version's summary, status and result notes, project setup, language switch |
+| **Research Note** panel in the right sidebar | **Open Research Note**, and the note at a glance: title, research question and where each tab stands (data-flow steps decided, versions and the newest one, verdicts and the best result, paper sections drafted, references); project setup, language switch |
 | Status bar | Newest version and its status (`v004 · Training`); click to open Research Note |
 | `.rnote/rnote.py` in your project | Library for training code + CLI for agents (standard library only) |
 

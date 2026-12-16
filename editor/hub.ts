@@ -65,6 +65,7 @@ import { vviewCss } from './vview-style'
 import { analysisCss, resultChart, type ChartRow } from './analysis-view'
 import { paperCss } from './paper-view'
 import { analysisRows, higherIsBetter, metricBases, VERDICTS, type Judged, type Verdict } from '../src/analysis'
+import { hubOverview } from '../src/overview'
 import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
 import { fmtDate, statusLabel } from '../src/format'
 import { hubCss } from './hub-style'
@@ -1585,6 +1586,22 @@ function records(): Records | null {
   // the panel and status bar list a remote project's versions from what the note reports
   if (rec) orca.plugin.request('bundle.report', { versions: rec.summaries }).catch(() => {})
   return rec
+}
+
+/** The overview the sidebar panel shows for a project on another computer: sent when it changes. */
+let overviewSent = ''
+let overviewTimer: ReturnType<typeof setTimeout> | null = null
+function reportOverview(): void {
+  if (ui.status !== 'ok' || overviewTimer) return
+  overviewTimer = setTimeout(() => {
+    overviewTimer = null
+    if (ui.status !== 'ok') return
+    const overview = hubOverview(hub, records()?.summaries ?? [])
+    const text = JSON.stringify(overview)
+    if (text === overviewSent) return
+    overviewSent = text
+    orca.plugin.request('bundle.report', { overview }).catch(() => { overviewSent = '' })
+  }, 1500)
 }
 
 function versionList(): VersionRecord[] {
@@ -3490,6 +3507,7 @@ async function restoreView(): Promise<void> {
 function render(): void {
   // rebuilding the DOM mid-composition (Korean, Japanese input) would break the syllable being typed
   // nor mid-drag in the graph (the node under the pointer would be replaced)
+  reportOverview()
   if (composing || dragging) {
     renderDeferred = true
     return

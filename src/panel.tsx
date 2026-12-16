@@ -1,72 +1,45 @@
-// Sidebar panel: the version timeline of the focused project, one version's details, and the
-// buttons that set a project up and open the research note. No build step: Orca compiles this TSX.
+// Sidebar panel: the button that opens the focused project's research note, and the note in a few
+// lines (title, question, where each tab stands) when it has one. No build step: Orca compiles this TSX.
 // Every string comes from src/i18n.ts; the KO/EN toggle at the top right writes the shared choice.
 import {
   atom,
-  Badge,
   Button,
   Callout,
   Card,
   Checkbox,
-  Code,
   CodeView,
   Collapsible,
   EmptyState,
   env,
   Heading,
   IconButton,
-  KeyValue,
   List,
   ListItem,
-  Markdown,
   on,
   plugin,
   read,
   RelativeTime,
   Row,
-  Select,
   set,
   Skeleton,
   Stack,
   storage,
   Text,
-  Textarea,
   type IconName,
   type PanelContext
 } from 'orca'
-import { fmtMetrics, fmtValue, parseTime, STATUS_TONE, STATUSES, statusLabel } from './format'
-import { LANG_KEY, resolveLang, setLang, t, type Lang } from './i18n'
-import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
+import { fmtValue, parseTime, statusLabel } from './format'
+import { LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from './i18n'
+import type { ProjectState } from './model'
+import { overviewEmpty, type HubOverview } from './overview'
 import './protocol'
 
 const state = atom<ProjectState | null>(null)
-const detail = atom<VersionDetail | null>(null)
 const error = atom<string | null>(null)
 const busy = atom(false)
-const selected = atom<string | null>('selected', null, { persist: 'workspace' })
 const addAgentRules = atom('addAgentRules', true, { persist: 'plugin' })
-const resultDraft = atom<string | null>(null)
 /** null: follow Orca's UI language. Stored in plugin storage, shared with the research note and worker. */
 const langChoice = atom<Lang | null>(LANG_KEY, null, { persist: 'storage' })
-
-const STATUS_ICON: Record<VersionStatus, IconName> = {
-  draft: 'edit',
-  running: 'activity',
-  done: 'flag',
-  success: 'check',
-  failed: 'error',
-  abandoned: 'stop'
-}
-
-const SNIPPET = `import sys; sys.path.insert(0, ".rnote"); import rnote
-
-run = rnote.log(model, hparams=config, example_input=x_batch,
-               optimizer=optimizer, dataloader=train_loader,
-               loss_fn=criterion)
-for epoch in range(epochs):
-    ...
-    run.log(epoch=epoch, train_loss=tl, val_acc=acc)
-run.finish(best_val_acc=best)`
 
 const REPO = 'https://github.com/koyeongmin/research-note'
 
@@ -84,27 +57,10 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-async function loadDetail(id: string | null): Promise<void> {
-  try {
-    set(detail, await plugin.request('version.detail', { id }))
-  } catch (e) {
-    set(error, message(e))
-  }
-}
-
 async function reload(): Promise<void> {
   try {
-    const next = await plugin.request('project.state')
-    set(state, next)
+    set(state, await plugin.request('project.state'))
     set(error, null)
-    if (next.kind === 'ok' && next.initialized && next.versions.length) {
-      const sel = read(selected)
-      const keep = sel && next.versions.some((v) => v.id === sel) ? sel : next.versions[next.versions.length - 1].id
-      if (keep !== sel) set(selected, keep)
-      await loadDetail(keep)
-    } else {
-      set(detail, null)
-    }
   } catch (e) {
     set(error, message(e))
   }
@@ -121,15 +77,16 @@ async function runBusy(work: () => Promise<void>): Promise<void> {
   }
 }
 
-const startTracking = () =>
+/** Creates or rewrites the project's .rnote/ helper files, and the agent rules when `agentFiles`. */
+const updateHelper = (agentFiles: boolean) =>
   runBusy(async () => {
-    set(state, await plugin.request('project.setup', { agentFiles: read(addAgentRules) }))
+    set(state, await plugin.request('project.setup', { agentFiles }))
     await reload()
   })
 
 const openDashboard = (id?: string | null) =>
   runBusy(async () => {
-    const r = await plugin.request('dashboard.open', { id: id ?? read(selected) })
+    const r = await plugin.request('dashboard.open', id === undefined ? {} : { id })
     if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
   })
 
@@ -144,14 +101,16 @@ const openHub = (created = false) =>
     else set(hubFail, { reason: r.reason ?? t('p.openFailed'), ...(r.manual ? { manual: r.manual } : {}), ...(r.detail ? { detail: r.detail } : {}) })
   })
 
-function HubCard() {
+function HubCard({ hasNote }: { hasNote: boolean }) {
   const fail = read(hubFail)
   return (
     <Card>
       <Stack gap="sm">
-        <Text size="sm" muted>
-          {t('p.openHub.desc')}
-        </Text>
+        {hasNote ? null : (
+          <Text size="sm" muted>
+            {t('p.openHub.desc')}
+          </Text>
+        )}
         <Button icon="book" onPress={() => openHub()} disabled={read(busy)}>
           {t('p.openHub')}
         </Button>
@@ -210,27 +169,6 @@ function toggleLang(): void {
   set(langChoice, currentLang() === 'ko' ? 'en' : 'ko')
 }
 
-async function choose(id: string): Promise<void> {
-  set(selected, id)
-  set(resultDraft, null)
-  await loadDetail(id)
-}
-
-const changeStatus = (id: string, status: string) =>
-  runBusy(async () => {
-    set(state, await plugin.request('version.update', { id, status: status as VersionStatus }))
-    await loadDetail(id)
-  })
-
-const saveResult = (id: string) =>
-  runBusy(async () => {
-    const text = read(resultDraft)
-    if (text === null) return
-    set(state, await plugin.request('version.update', { id, result: text }))
-    set(resultDraft, null)
-    await loadDetail(id)
-  })
-
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('history.changed', () => void reload()))
   ctx.subscriptions.push(on('workspace.changed', () => void reload()))
@@ -239,182 +177,105 @@ export function setup(ctx: PanelContext): void {
   void reload()
 }
 
-function describe(v: VersionSummary): string {
-  const parts: string[] = [v.running ? t('status.running') : statusLabel(v.status)]
-  const metrics = fmtMetrics(v.metrics, 2)
-  if (metrics) parts.push(metrics)
-  const hp = v.hparamChanges
-    .slice(0, 2)
-    .map((c) => `${c.key} ${fmtValue(c.from)}→${fmtValue(c.to)}`)
-    .join(', ')
-  if (hp) parts.push(hp + (v.hparamChanges.length > 2 ? ' …' : ''))
-  return parts.join(' · ')
+const VERDICT_ORDER = ['improved', 'neutral', 'worse', 'error', 'baseline', 'running'] as const
+
+/** One line per tab of the note: where it stands, or that it hasn't started. */
+function stageLines(o: HubOverview): { icon: IconName; title: string; text: string; open?: string }[] {
+  const design: string[] = []
+  if (o.flow.total) design.push(t('p.ov.flow', { decided: o.flow.decided, total: o.flow.total }))
+  if (o.ideas.pending) design.push(t('p.ov.ideas', { count: o.ideas.pending }))
+  const exp: string[] = []
+  const latest = o.versions.latest
+  if (o.versions.count) exp.push(t('p.ov.versions', { count: o.versions.count }))
+  if (latest) exp.push(`${latest.id} ${latest.running ? t('status.running') : statusLabel(latest.status)}`)
+  if (o.jobs) exp.push(t('p.ov.jobs', { count: o.jobs }))
+  const ana: string[] = []
+  const counts = VERDICT_ORDER.filter((v) => o.analysis.counts[v]).map((v) => `${t(`h.ana.v.${v}` as MessageKey)} ${o.analysis.counts[v]}`)
+  if (counts.length) ana.push(counts.join(' · '))
+  if (o.analysis.best) ana.push(t('p.ov.best', { metric: o.analysis.best.metric, value: fmtValue(o.analysis.best.value), id: o.analysis.best.id }))
+  if (o.analysis.summary) ana.push(t('p.ov.reading'))
+  const paper: string[] = []
+  if (o.paper.venue) paper.push(o.paper.venue)
+  if (o.paper.sections) paper.push(t('p.ov.sections', { drafted: o.paper.drafted, total: o.paper.sections }))
+  else if (o.paper.plan) paper.push(t('p.ov.planned'))
+  if (o.paper.template && !o.paper.venue) paper.push(o.paper.template)
+  const refs = o.refs.research || o.refs.paper ? [t('p.ov.refs', { research: o.refs.research, paper: o.refs.paper })] : []
+  const line = (parts: string[], none: MessageKey) => (parts.length ? parts.join(' · ') : t(none))
+  return [
+    { icon: 'lightbulb', title: t('h.stage.design'), text: line(design, 'p.ov.notYet') },
+    { icon: 'activity', title: t('h.stage.experiment'), text: line(exp, 'p.ov.noVersions'), ...(latest ? { open: latest.id } : {}) },
+    { icon: 'bar-chart-3', title: t('h.stage.analysis'), text: line(ana, 'p.ov.notYet') },
+    { icon: 'edit', title: t('h.stage.paper'), text: line(paper, 'p.ov.notYet') },
+    { icon: 'book', title: t('h.stage.library'), text: line(refs, 'p.ov.notYet') }
+  ]
 }
 
-function Setup({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
-  return (
-    <Stack gap="md">
-      <EmptyState icon="layers" title={t('p.setup.title')} description={t('p.setup.desc', { name: s.name })} />
-      <Checkbox
-        label={t('p.setup.rules')}
-        description={t('p.setup.rulesDesc')}
-        checked={read(addAgentRules)}
-        onChange={(v) => set(addAgentRules, v)}
-      />
-      <Button icon="play" onPress={startTracking} disabled={read(busy)}>
-        {t('p.setup.start')}
-      </Button>
-    </Stack>
-  )
-}
-
-function Detail({ d, versions }: { d: VersionDetail; versions: VersionSummary[] }) {
-  const v = d.version
-  const summary = versions.find((x) => x.id === v.id)
-  const created = parseTime(v.createdAt)
-  const sections: string[] = []
-  if (v.idea) sections.push(`**${t('p.idea')}** ${v.idea}`)
-  if (v.summary) sections.push(`**${t('p.summary')}** ${v.summary}`)
-  if (v.changes.length) {
-    sections.push(v.changes.map((c) => `- ${c.file ? `\`${c.file}\` ` : ''}${c.what}`).join('\n'))
+function Overview({ o, name, reportedAt }: { o: HubOverview | null; name: string; reportedAt?: number | null }) {
+  if (!o) return null
+  const last = o.lastActivity ? parseTime(o.lastActivity) : null
+  if (overviewEmpty(o)) {
+    return (
+      <Card>
+        <Text size="sm" muted>
+          {t('p.ov.empty')}
+        </Text>
+      </Card>
+    )
   }
-  const draft = read(resultDraft)
-  const metrics = summary?.metrics ?? {}
   return (
-    <Card title={`${v.id} · ${v.title}`}>
+    <Card title={o.title || name} description={o.question || undefined}>
       <Stack gap="sm">
-        <Row gap="xs" wrap>
-          <Badge tone={STATUS_TONE[v.status]}>{statusLabel(v.status)}</Badge>
-          {summary?.running ? <Badge tone="accent">{t('status.running')}</Badge> : null}
+        <List label={t('p.ov.title')}>
+          {stageLines(o).map((l) => (
+            <ListItem
+              key={l.title}
+              icon={l.icon}
+              title={l.title}
+              description={l.text}
+              {...(l.open ? { onPress: () => openDashboard(l.open) } : {})}
+            />
+          ))}
+        </List>
+        {last !== null || reportedAt ? (
           <Text muted size="xs">
-            {v.author}
-            {created !== null ? ' · ' : ''}
-            {created !== null ? <RelativeTime at={created} /> : null}
+            {last !== null ? t('p.ov.last') : null}
+            {last !== null ? <RelativeTime at={last} /> : null}
+            {last !== null && reportedAt ? ' · ' : null}
+            {reportedAt ? t('p.ov.reported') : null}
+            {reportedAt ? <RelativeTime at={reportedAt} /> : null}
           </Text>
-        </Row>
-        {sections.length ? <Markdown content={sections.join('\n\n')} /> : null}
-        {Object.keys(metrics).length ? (
-          <KeyValue
-            label={t('p.metrics')}
-            items={Object.entries(metrics)
-              .slice(0, 6)
-              .map(([k, val]) => ({ label: k, value: fmtValue(val), code: true }))}
-          />
         ) : null}
-        {summary?.hparamChanges.length ? (
-          <KeyValue
-            label={t('p.hpChanges', { parent: v.parent ?? '' })}
-            items={summary.hparamChanges.slice(0, 8).map((c) => ({
-              label: c.key,
-              value: `${fmtValue(c.from)} → ${fmtValue(c.to)}`,
-              code: true,
-              tone: 'accent' as const
-            }))}
-          />
-        ) : null}
-        <Select
-          label={t('p.status')}
-          value={v.status}
-          options={STATUSES.map((s) => ({ value: s, label: statusLabel(s) }))}
-          onChange={(s) => changeStatus(v.id, s)}
-          disabled={read(busy)}
-        />
-        <Textarea
-          label={t('p.result')}
-          rows={3}
-          value={draft ?? v.result}
-          placeholder={t('p.resultPlaceholder')}
-          onChange={(text) => set(resultDraft, text)}
-        />
-        <Row gap="xs">
-          {draft !== null && draft !== v.result ? (
-            <Button size="sm" icon="check" onPress={() => saveResult(v.id)} disabled={read(busy)}>
-              {t('p.saveResult')}
-            </Button>
-          ) : null}
-          <Button size="sm" variant="outline" icon="bar-chart-3" onPress={() => openDashboard(v.id)} disabled={read(busy)}>
-            {t('p.viewInDashboard')}
-          </Button>
-        </Row>
       </Stack>
     </Card>
   )
 }
 
-function Timeline({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
-  const versions = s.versions
-  const d = read(detail)
-  const sel = read(selected)
-  if (!versions.length) {
-    return (
-      <Stack gap="md">
-        <EmptyState icon="lightbulb" title={t('p.waiting.title')} description={t('p.waiting.desc')} />
-        <CodeView label={t('p.addToTraining')} language="python" code={SNIPPET} />
-      </Stack>
-    )
-  }
+/** A project on this computer without .rnote/ yet: the note can't record runs until this is done. */
+function Setup({ s }: { s: Extract<ProjectState, { kind: 'ok' }> }) {
   return (
-    <Stack gap="md">
-      {d ? <Detail d={d} versions={versions} /> : <Skeleton lines={4} />}
-      <List label={t('p.versions', { count: versions.length })}>
-        {[...versions].reverse().map((v) => (
-          <ListItem
-            key={v.id}
-            icon={v.running ? 'activity' : STATUS_ICON[v.status]}
-            title={`${v.id} · ${v.title}`}
-            description={describe(v)}
-            current={v.id === sel}
-            onPress={() => choose(v.id)}
-          />
-        ))}
-      </List>
-      <Collapsible title={t('p.howTo.title')} description={t('p.howTo.desc')}>
-        <Stack gap="sm">
-          <CodeView language="python" code={SNIPPET} />
-          <Text muted size="xs">
-            {t('p.howTo.agentBefore')}
-            <Code>python .rnote/rnote.py list</Code>
-            {t('p.howTo.agentAfter')}
-          </Text>
-        </Stack>
-      </Collapsible>
-    </Stack>
+    <Card title={t('p.setup.title')} description={t('p.setup.desc', { name: s.name })}>
+      <Stack gap="sm">
+        <Checkbox
+          label={t('p.setup.rules')}
+          description={t('p.setup.rulesDesc')}
+          checked={read(addAgentRules)}
+          onChange={(v) => set(addAgentRules, v)}
+        />
+        <Button size="sm" variant="outline" icon="play" onPress={() => updateHelper(read(addAgentRules))} disabled={read(busy)}>
+          {t('p.setup.start')}
+        </Button>
+      </Stack>
+    </Card>
   )
 }
 
 function Remote({ s }: { s: Extract<ProjectState, { kind: 'remote' }> }) {
-  const versions = s.versions
+  if (s.overview) return <Overview o={s.overview} name={s.name} reportedAt={s.reportedAt} />
   return (
-    <Stack gap="md">
-      <Callout tone="neutral" icon="cloud" title={t('p.remote.title')}>
-        <Text size="sm">{t('p.remote.desc')}</Text>
-      </Callout>
-      <Button icon="bar-chart-3" onPress={() => openDashboard()} disabled={read(busy)}>
-        {t('p.openDashboard')}
-      </Button>
-      {versions === null ? (
-        <EmptyState icon="cloud" title={t('p.remote.none.title')} description={t('p.remote.none.desc')} />
-      ) : versions.length ? (
-        <List label={t('p.versions', { count: versions.length })}>
-          {[...versions].reverse().map((v) => (
-            <ListItem
-              key={v.id}
-              icon={v.running ? 'activity' : STATUS_ICON[v.status]}
-              title={`${v.id} · ${v.title}`}
-              description={describe(v)}
-              onPress={() => openDashboard(v.id)}
-            />
-          ))}
-        </List>
-      ) : (
-        <EmptyState icon="lightbulb" title={t('p.waiting.title')} description={t('p.remote.waiting')} />
-      )}
-      {s.reportedAt !== null ? (
-        <Text muted size="xs">
-          {t('p.remote.updated')}
-          <RelativeTime at={s.reportedAt} />
-        </Text>
-      ) : null}
+    <Stack gap="sm">
+      <Text muted size="sm">
+        {t('p.ov.remoteNone')}
+      </Text>
       <Collapsible title={t('p.remote.setup.title')} description={t('p.remote.setup.desc')}>
         <Stack gap="sm">
           <CodeView language="bash" code={installCommand(currentLang())} />
@@ -438,9 +299,6 @@ export default function Panel() {
         <Heading level={2}>{t('app.name')}</Heading>
         <Row gap="xs">
           <IconButton icon="refresh" label={t('p.refresh')} variant="ghost" size="sm" onPress={reload} />
-          {s?.kind === 'ok' && s.initialized ? (
-            <IconButton icon="bar-chart-3" label={t('p.openDashboard')} variant="ghost" size="sm" onPress={() => openDashboard()} />
-          ) : null}
           <Button variant="ghost" size="sm" icon="globe" tooltip={t('lang.toggleHint')} onPress={toggleLang}>
             {t('lang.toggle')}
           </Button>
@@ -467,29 +325,30 @@ export default function Panel() {
           ) : null}
         </Stack>
       ) : null}
-      {s?.kind === 'remote' || s?.kind === 'ok' ? <HubCard /> : null}
+      {s?.kind === 'remote' || s?.kind === 'ok' ? <HubCard hasNote={!!s.overview} /> : null}
       {s?.kind === 'remote' ? <Remote s={s} /> : null}
       {s?.kind === 'ok' ? (
         <Stack gap="md">
-          <Text muted size="xs" truncate>
-            {s.name} · {s.root}
-          </Text>
           {s.error ? (
             <Callout tone="warning" title={t('p.readError')}>
               <Text size="sm">{s.error}</Text>
             </Callout>
           ) : null}
+          <Overview o={s.overview} name={s.name} />
+          {s.initialized ? null : <Setup s={s} />}
           {s.initialized && s.helperOutdated ? (
             <Callout tone="neutral" icon="info" title={t('p.helper.title')}>
               <Row justify="between">
                 <Text size="sm">{t('p.helper.desc')}</Text>
-                <Button size="sm" variant="outline" onPress={startTracking}>
+                <Button size="sm" variant="outline" onPress={() => updateHelper(s.agentFiles.claude || s.agentFiles.agents)} disabled={read(busy)}>
                   {t('p.helper.update')}
                 </Button>
               </Row>
             </Callout>
           ) : null}
-          {s.initialized ? <Timeline s={s} /> : <Setup s={s} />}
+          <Text muted size="xs" truncate>
+            {s.name} · {s.root}
+          </Text>
         </Stack>
       ) : null}
       {s !== null ? <Diagnostics /> : null}

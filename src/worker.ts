@@ -17,6 +17,7 @@ import { CHAT_ID_RE, helperPass, resetHelperState } from './helper'
 import { cleanHpEdit, cleanJobStart, cleanVersionAction, HUB_FILE, hubTemplate } from './hub'
 import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
+import { cleanOverview, hubOverview, type HubOverview } from './overview'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
 import { AGENT_NAME, AGENTS, LAUNCH_PROMPT_MAX, promptPointer, type AgentId } from './prompts'
 import './protocol'
@@ -30,7 +31,7 @@ type Project =
   | { kind: 'remote'; name: string; workspaceId: string; contextId?: string; guessed?: boolean; hostId?: string | null }
   | { kind: 'ok'; name: string; root: string; workspaceId: string }
 
-type Report = { versions: VersionSummary[]; at: number }
+type Report = { versions: VersionSummary[] | null; at: number; overview?: HubOverview | null }
 
 const STATUS_ITEM = 'rnote'
 const SELECTED_KEY = 'selected'
@@ -116,7 +117,7 @@ export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
 
 export async function projectState(project: Project, report?: Report | null): Promise<ProjectState> {
   if (project.kind === 'remote') {
-    return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null }
+    return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null, overview: cleanOverview(report?.overview) }
   }
   if (project.kind === 'unsupported') {
     return project.detail ? { kind: 'unsupported', name: project.name, reason: project.reason, detail: project.detail } : { kind: 'unsupported', name: project.name, reason: project.reason }
@@ -134,6 +135,7 @@ export async function projectState(project: Project, report?: Report | null): Pr
       error = e instanceof Error ? e.message : String(e)
     }
   }
+  const hub = await store.readHub(root)
   return {
     kind: 'ok',
     name: project.name,
@@ -146,7 +148,8 @@ export async function projectState(project: Project, report?: Report | null): Pr
       agents: await store.hasRules(join(root, 'AGENTS.md'))
     },
     versions,
-    error
+    error,
+    overview: hub ? hubOverview(hub, versions) : null
   }
 }
 
@@ -178,6 +181,8 @@ function isRecordFile(file: string): boolean {
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
 let watched: { root: string; watcher: FSWatcher; recursive: boolean } | null = null
 let debounce: ReturnType<typeof setTimeout> | null = null
+/** The note itself changed: only the panel's overview needs it (no bundle to write). */
+let hubDebounce: ReturnType<typeof setTimeout> | null = null
 /** Server helper: a watch on each local workspace's .rnote/, and the rescan timer. */
 const helperWatches = new Map<string, FSWatcher>()
 const helperDebounce = new Map<string, ReturnType<typeof setTimeout>>()
@@ -260,8 +265,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     const hit = reports.get(project.workspaceId)
     if (hit) return hit
     const stored = (await orca.storage.get(REPORT_KEY(project.workspaceId))) as Report | null
-    if (stored && Array.isArray(stored.versions)) reports.set(project.workspaceId, stored)
-    return stored && Array.isArray(stored.versions) ? stored : null
+    const ok = !!stored && typeof stored === 'object' && (Array.isArray(stored.versions) || !!stored.overview)
+    if (!ok) return null
+    const report: Report = { versions: Array.isArray(stored.versions) ? stored.versions : null, at: Number(stored.at) || 0, overview: cleanOverview(stored.overview) }
+    reports.set(project.workspaceId, report)
+    return report
   }
 
   async function stateOf(project: Project): Promise<ProjectState> {
@@ -298,6 +306,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     }, 250)
   }
 
+  function onHubChange(root: string): void {
+    if (hubDebounce) clearTimeout(hubDebounce)
+    hubDebounce = setTimeout(() => {
+      hubDebounce = null
+      orca.panels.post('history.changed', { root })
+    }, 1000)
+  }
+
   function startWatch(root: string, initialized: boolean): void {
     if (gen !== generation) return
     if (watched?.root === root && watched.recursive === initialized) return
@@ -308,6 +324,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const watcher = watch(target, { recursive: initialized }, (_event, file) => {
         const name = String(file ?? '')
         if (initialized ? isRecordFile(name) : name === store.DIR) onFsChange(root)
+        else if (initialized && name === HUB_FILE) onHubChange(root)
       })
       watcher.on('error', (e) => log(`watch error: ${e.message}`))
       watched = { root, watcher, recursive: initialized }
@@ -711,10 +728,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { id: selected }
   })
 
-  orca.panels.handle('bundle.report', async ({ versions }) => {
+  orca.panels.handle('bundle.report', async ({ versions, overview }) => {
     const project = await current()
     if (project.kind !== 'remote') return { ok: true } // local projects are read from disk
-    const report = { versions, at: Date.now() }
+    // the note reports its versions when its records change, and its overview when the note does
+    const before = await reportFor(project)
+    const report: Report = {
+      versions: Array.isArray(versions) ? versions : before?.versions ?? null,
+      at: Date.now(),
+      overview: overview !== undefined ? cleanOverview(overview) : before?.overview ?? null
+    }
     reports.set(project.workspaceId, report)
     await orca.storage.set(REPORT_KEY(project.workspaceId), report)
     orca.panels.post('history.changed', { root: project.workspaceId })
@@ -858,6 +881,8 @@ export function deactivate(): void {
   codexCache = null
   if (debounce) clearTimeout(debounce)
   debounce = null
+  if (hubDebounce) clearTimeout(hubDebounce)
+  hubDebounce = null
   watched?.watcher.close()
   watched = null
 }

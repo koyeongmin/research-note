@@ -11,5 +11,6 @@
 - 학습은 시작해 달라는 말을 들어도 직접 시작하지 않는다. `python .rnote/rnote.py prepare --title "..." -- python train.py ...`로 준비하고(연구노트의 학습 시작 칸에 채워진다) 사람에게 설정을 확인하고 시작해 달라고 한다. 짧은 시험은 `rnote.py run --trial ...`(버전에 붙지 않고 확정하지 않음). 실행이 끝날 때까지 붙잡고 기다리지 말고 `python .rnote/rnote.py job <id>`로 확인한다.
 - 하이퍼파라미터는 config 파일 하나(예: `configs/train.yaml`)에 모으고 학습 코드가 그 파일을 읽게 한 뒤 `python .rnote/rnote.py config <경로>`로 등록한다. 사람이 연구노트에서 값을 보고 고친다.
 - 실험 결과가 나오면 `python .rnote/rnote.py update <버전> --status ... --result ...`로 같은 버전을 갱신한다.
+- 연구 중에 논문·자료를 참고했으면 `python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<어디서>" --what "<무엇에>"`로 남긴다(확인한 문헌만). 논문은 `.rnote/PAPER_GUIDE.md`를 따라 올라온 LaTeX 양식에 맞춰 쓴다.
 - 자세한 규칙과 예시: `.rnote/AGENT_GUIDE.md`
 <!-- rnote:end -->

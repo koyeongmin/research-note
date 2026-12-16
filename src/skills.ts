@@ -22,7 +22,7 @@
 import { DATA_FLOW_EN, DATA_FLOW_KO } from './skill-data-flow'
 import type { Lang } from './i18n'
 
-export const SKILL_STAGES = ['design', 'experiment', 'analysis', 'paper'] as const
+export const SKILL_STAGES = ['design', 'experiment', 'analysis', 'paper', 'library'] as const
 export type SkillStage = (typeof SKILL_STAGES)[number]
 
 /** A section is a kind of node in the design's data-flow graph and a step of its starting chain;

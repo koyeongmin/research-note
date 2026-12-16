@@ -13,8 +13,10 @@ export function render() {
     rnotePy: read('python/rnote.py'),
     agentGuideKo: read('templates/ko/AGENT_GUIDE.md'),
     agentRulesKo: read('templates/ko/agent-rules.md'),
+    paperGuideKo: read('templates/ko/PAPER_GUIDE.md'),
     agentGuideEn: read('templates/en/AGENT_GUIDE.md'),
-    agentRulesEn: read('templates/en/agent-rules.md')
+    agentRulesEn: read('templates/en/agent-rules.md'),
+    paperGuideEn: read('templates/en/PAPER_GUIDE.md')
   }
   const body = Object.entries(assets)
     .map(([k, v]) => `export const ${k} = ${JSON.stringify(v)}\n`)

@@ -4,7 +4,7 @@ import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, rnotePy } from './generated/assets'
+import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
 import { applyHparams, cleanHpPath, hpFormat, HP_CANDIDATES, HP_DIRS, HP_MAX_BYTES, type HpFile } from './hparams'
@@ -47,6 +47,7 @@ export const paths = (root: string) => ({
   runs: join(root, DIR, 'runs'),
   helper: join(root, DIR, 'rnote.py'),
   guide: join(root, DIR, 'AGENT_GUIDE.md'),
+  paperGuide: join(root, DIR, 'PAPER_GUIDE.md'),
   dashboard: join(root, DIR, DASHBOARD_FILE),
   hub: join(root, DIR, HUB_FILE)
 })
@@ -203,9 +204,9 @@ export async function writePromptFile(root: string, prompt: string, now = Date.n
 }
 
 /** Replaces (or appends) the marked rules block in CLAUDE.md / AGENTS.md. */
-const TEMPLATES: Record<Lang, { guide: string; rules: string }> = {
-  ko: { guide: agentGuideKo, rules: agentRulesKo },
-  en: { guide: agentGuideEn, rules: agentRulesEn }
+const TEMPLATES: Record<Lang, { guide: string; rules: string; paper: string }> = {
+  ko: { guide: agentGuideKo, rules: agentRulesKo, paper: paperGuideKo },
+  en: { guide: agentGuideEn, rules: agentRulesEn, paper: paperGuideEn }
 }
 
 export function withRules(existing: string | null, lang: Lang = 'ko'): string {
@@ -311,6 +312,7 @@ export async function setup(root: string, opts: { agentFiles: boolean; lang?: La
   await fs.mkdir(p.runs, { recursive: true })
   await writeAtomic(p.helper, rnotePy)
   await writeAtomic(p.guide, TEMPLATES[lang].guide)
+  await writeAtomic(p.paperGuide, TEMPLATES[lang].paper)
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)
   if (opts.agentFiles) {
@@ -353,6 +355,27 @@ export async function refreshTools(root: string): Promise<string[]> {
   }
   await rewrite(p.helper, () => rnotePy)
   await rewrite(p.guide, (cur) => TEMPLATES[isKo(cur) ? 'ko' : 'en'].guide)
+  // The paper guide came later: a project set up before it gets one, in its agent guide's language.
+  let guideLang: Lang | null = null
+  try {
+    guideLang = isKo(await fs.readFile(p.guide, 'utf8')) ? 'ko' : 'en'
+  } catch {
+    guideLang = null
+  }
+  if (guideLang) {
+    let current: string | null = null
+    try {
+      current = await fs.readFile(p.paperGuide, 'utf8')
+    } catch {
+      current = null
+    }
+    // its heading tells the language (the English guide quotes Korean examples)
+    const next = TEMPLATES[current === null ? guideLang : isKo(current.split('\n')[0]) ? 'ko' : 'en'].paper
+    if (next !== current) {
+      await writeAtomic(p.paperGuide, next)
+      done.push(p.paperGuide)
+    }
+  }
   for (const name of ['CLAUDE.md', 'AGENTS.md']) {
     await rewrite(join(root, name), (cur) => {
       const start = cur.indexOf(RULES_START)

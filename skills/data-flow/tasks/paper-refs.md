@@ -1,0 +1,5 @@
+---
+title: Have {agent} sort the paper's citations
+tip: {agent} syncs the literature cited in the paper into the References tab and fills in empty purposes (which section cites it, and what for).
+---
+Sort out the literature cited in the paper. Don't change the paper's text. (1) Sync the cite commands in the paper folder into the References tab with python .rnote/rnote.py paper --refs; it reports keys missing from the .bib and citations without a purpose. (2) For each citation without a purpose, read the citing sentence and write it with python .rnote/rnote.py ref use <key> --paper --where "<section>" --what "<what it is cited for, one sentence>". (3) For references whose title, authors, year or venue is empty or unverified, check them on Semantic Scholar, arXiv or the DOI and fill them in with python .rnote/rnote.py ref add --key <key> --authors ... --year ... --venue ... --verified. Don't mark ones you cannot find; report them. (4) If keys are missing from the .bib, ask before adding .bib entries built from what you verified. In the chat, briefly give the number of purposes filled and the references you couldn't verify.

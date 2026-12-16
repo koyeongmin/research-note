@@ -190,6 +190,40 @@ python .rnote/rnote.py analysis --summary "Key findings ... next experiments ...
 - Verdicts are `improved | neutral | worse | error | baseline`; `auto` goes back to the automatic one. `--note ""`, `--vs ""` and `--summary ""` clear.
 - Use only numbers from the records. Leave verdicts and readings the researcher wrote (shown as 'researcher').
 
+## Record the literature you consult, with its purpose
+
+When you consult a paper, document or resource while designing, changing experiments or interpreting results (mentioned in
+the conversation, or looked up and read), record it in the research note's References tab. Record only literature you
+checked exists, and add `--verified` when you did.
+
+```bash
+python .rnote/rnote.py ref add --title "Deep Residual Learning for Image Recognition" --url https://arxiv.org/abs/1512.03385 \
+    --authors "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun" --year 2016 --venue CVPR --verified \
+    --research --where "v004" --what "why the encoder gets residual connections"
+python .rnote/rnote.py ref use <id or key> --research --where "reading the results" --what "..."   # add a use to one already there
+python .rnote/rnote.py ref                 # the list (--research / --paper for one side)
+```
+
+- The same reference (found by id, BibTeX key, DOI, arXiv, URL or title) is not duplicated; it gains a use.
+- `--where` says where (research design, ideas, v003, reading the results ...), `--what` what it was consulted for, in one sentence.
+
+## The paper tab
+
+The paper is written in LaTeX in the paper folder (`paper/` by default), following the LaTeX template the researcher
+uploaded. Read and follow `.rnote/PAPER_GUIDE.md` before writing.
+
+```bash
+python .rnote/rnote.py paper                 # template, venue rules, plan, section status
+python .rnote/rnote.py paper --setup         # unpack the uploaded template into the paper folder (existing files kept; --force overwrites)
+python .rnote/rnote.py paper --plan -        # the paper plan (stdin)
+python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
+python .rnote/rnote.py paper --refs          # read \cite and the .bib into the References tab's "Paper" list
+python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "cited as the paper that introduced residual connections" --verified
+```
+
+- Take numbers only from the records (`analysis`, `show`, `runs`). Never cite literature you haven't verified.
+- Section statuses are `todo | outline | draft | polished`. Don't rewrite sentences the researcher wrote or `polished` sections.
+
 ## Don't
 
 - Start training or open a version. Prepare it with `rnote.py prepare`; the person starts it, and opens versions with "New version".

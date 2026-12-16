@@ -185,6 +185,38 @@ python .rnote/rnote.py analysis --summary "핵심 발견 ... 다음 실험 ..." 
 - 판정은 `improved | neutral | worse | error | baseline`, `auto`는 자동 판정으로 되돌린다. `--note ""`, `--vs ""`, `--summary ""`는 지운다.
 - 숫자는 기록에 있는 것만 쓴다. 연구자가 쓴 판정·해석(이름이 '연구자'로 나오는 것)은 바꾸지 않는다.
 
+## 참고한 문헌은 용도와 함께 남긴다
+
+연구 설계, 실험 수정, 결과 해석 중에 논문·문서·자료를 참고했으면(대화에서 언급했거나 찾아 읽었으면) 연구노트의
+참고문헌 탭에 남긴다. 실제로 있는지 확인한 문헌만 남기고, 확인했으면 `--verified`를 붙인다.
+
+```bash
+python .rnote/rnote.py ref add --title "Deep Residual Learning for Image Recognition" --url https://arxiv.org/abs/1512.03385 \
+    --authors "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun" --year 2016 --venue CVPR --verified \
+    --research --where "v004" --what "인코더에 잔차 연결을 넣는 근거"
+python .rnote/rnote.py ref use <id 또는 키> --research --where "결과 해석" --what "..."   # 이미 있는 문헌에 용도만 더하기
+python .rnote/rnote.py ref                 # 목록 (--research / --paper 로 나눠 보기)
+```
+
+- 같은 문헌(id, BibTeX 키, DOI, arXiv, URL, 제목으로 찾는다)은 새로 만들지 않고 용도만 더해진다.
+- `--where`는 어디서(연구 설계, 아이디어, v003, 결과 해석 등), `--what`은 무엇에 참고했는지 한 문장.
+
+## 논문 작성 탭
+
+논문은 연구자가 올린 LaTeX 양식에 맞춰 논문 폴더(기본 `paper/`)에 LaTeX로 쓴다. 쓰기 전에 `.rnote/PAPER_GUIDE.md`를 읽고 따른다.
+
+```bash
+python .rnote/rnote.py paper                 # 양식, 학회 규칙, 논문 구성, 섹션 상태
+python .rnote/rnote.py paper --setup         # 올라온 양식을 논문 폴더에 푼다 (이미 있는 파일은 그대로, --force 로 덮어씀)
+python .rnote/rnote.py paper --plan -        # 논문 구성 (표준 입력)
+python .rnote/rnote.py paper --section '{"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}'
+python .rnote/rnote.py paper --refs          # \cite와 .bib을 읽어 참고문헌 탭의 "논문 인용"에 맞춘다
+python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "잔차 연결을 처음 제안한 논문으로 인용" --verified
+```
+
+- 숫자는 기록(`analysis`, `show`, `runs`)에서만 가져온다. 확인하지 않은 문헌은 인용하지 않는다.
+- 섹션 상태는 `todo | outline | draft | polished`. 연구자가 쓴 문장과 `polished` 섹션은 다시 쓰지 않는다.
+
 ## 하지 말 것
 
 - 학습을 시작하거나 버전을 열지 않는다. `rnote.py prepare`로 준비하면 사람이 시작하고, 버전은 사람이 "새 버전 개발"로 연다.

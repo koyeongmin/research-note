@@ -13,8 +13,10 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
-/** The text files of a zip whose path `want` accepts, decoded as UTF-8. */
-export async function readZipTexts(buf: ArrayBuffer, want: (path: string) => boolean): Promise<ZipText[]> {
+type Entry = { path: string; flags: number; method: number; compSize: number; size: number; local: number; symlink: boolean }
+
+/** The central directory: every entry of the zip (up to ENTRIES_MAX), folders included. */
+function entries(buf: ArrayBuffer): Entry[] {
   if (buf.byteLength > ZIP_MAX_BYTES) throw new Error('too large')
   const bytes = new Uint8Array(buf)
   const view = new DataView(buf)
@@ -30,20 +32,42 @@ export async function readZipTexts(buf: ArrayBuffer, want: (path: string) => boo
   const count = Math.min(view.getUint16(eocd + 10, true), ENTRIES_MAX)
   let p = view.getUint32(eocd + 16, true)
   const utf8 = new TextDecoder('utf-8', { fatal: false })
-  const out: ZipText[] = []
+  const out: Entry[] = []
   for (let n = 0; n < count; n++) {
     if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) break
-    const flags = view.getUint16(p + 8, true)
-    const method = view.getUint16(p + 10, true)
-    const compSize = view.getUint32(p + 20, true)
-    const size = view.getUint32(p + 24, true)
     const nameLen = view.getUint16(p + 28, true)
     const extraLen = view.getUint16(p + 30, true)
     const commentLen = view.getUint16(p + 32, true)
-    const local = view.getUint32(p + 42, true)
-    const path = utf8.decode(bytes.subarray(p + 46, p + 46 + nameLen)).replace(/\\/g, '/')
+    // made on unix (high byte 3) with a symbolic-link mode
+    const symlink = view.getUint8(p + 5) === 3 && ((view.getUint32(p + 38, true) >>> 16) & 0o170000) === 0o120000
+    out.push({
+      path: utf8.decode(bytes.subarray(p + 46, p + 46 + nameLen)).replace(/\\/g, '/'),
+      flags: view.getUint16(p + 8, true),
+      method: view.getUint16(p + 10, true),
+      compSize: view.getUint32(p + 20, true),
+      size: view.getUint32(p + 24, true),
+      local: view.getUint32(p + 42, true),
+      symlink
+    })
     p += 46 + nameLen + extraLen + commentLen
-    if (path.endsWith('/') || flags & 1 || size > ENTRY_MAX_BYTES || (method !== 0 && method !== 8)) continue
+  }
+  return out
+}
+
+/** The files a zip holds (no folders, no links), with their unpacked sizes. */
+export function listZip(buf: ArrayBuffer): { path: string; size: number }[] {
+  return entries(buf).filter((e) => !e.path.endsWith('/') && !e.symlink).map((e) => ({ path: e.path, size: e.size }))
+}
+
+/** The text files of a zip whose path `want` accepts, decoded as UTF-8. */
+export async function readZipTexts(buf: ArrayBuffer, want: (path: string) => boolean): Promise<ZipText[]> {
+  const list = entries(buf)
+  const bytes = new Uint8Array(buf)
+  const view = new DataView(buf)
+  const utf8 = new TextDecoder('utf-8', { fatal: false })
+  const out: ZipText[] = []
+  for (const { path, flags, method, compSize, size, local, symlink } of list) {
+    if (path.endsWith('/') || symlink || flags & 1 || size > ENTRY_MAX_BYTES || (method !== 0 && method !== 8)) continue
     if (path.split('/').includes('..') || !want(path)) continue
     if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) continue
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true)

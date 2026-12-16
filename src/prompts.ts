@@ -214,8 +214,8 @@ function howToWait(agent: AgentId, lang: Lang): string {
 
 /** A message's tab, as the agent sees it in front of the message (none for the design tab). */
 export const TAB_NAME: Record<Lang, Record<SkillStage, string>> = {
-  ko: { design: '실험 설계 탭', experiment: '실험 탭', analysis: '결과 분석 탭', paper: '논문 작성 탭' },
-  en: { design: 'Design tab', experiment: 'Experiments tab', analysis: 'Analysis tab', paper: 'Paper tab' }
+  ko: { design: '실험 설계 탭', experiment: '실험 탭', analysis: '결과 분석 탭', paper: '논문 작성 탭', library: '참고문헌 탭' },
+  en: { design: 'Design tab', experiment: 'Experiments tab', analysis: 'Analysis tab', paper: 'Paper tab', library: 'References tab' }
 }
 
 export function tabTag(stage: SkillStage | undefined, lang: Lang): string {
@@ -226,16 +226,20 @@ export function tabTag(stage: SkillStage | undefined, lang: Lang): string {
 function tabsBlock(lang: Lang): string {
   return lang === 'ko'
     ? [
-        '탭: 이 대화는 연구노트의 모든 탭이 함께 써요. 메시지 앞에 [실험 탭], [결과 분석 탭], [논문 작성 탭]이 붙어 있으면 연구자가 그 탭을 보며 보낸 것이고, 없으면 실험 설계 탭이에요. 앞의 설계 이야기도 그대로 이어서 답해요.',
+        '탭: 이 대화는 연구노트의 모든 탭이 함께 써요. 메시지 앞에 [실험 탭], [결과 분석 탭], [논문 작성 탭], [참고문헌 탭]이 붙어 있으면 연구자가 그 탭을 보며 보낸 것이고, 없으면 실험 설계 탭이에요. 앞의 설계 이야기도 그대로 이어서 답해요.',
         '- 실험 탭: 버전과 학습 기록은 python .rnote/rnote.py list · show · jobs · job <id> · runs로 확인해요. 버전은 초안으로 열리고 학습을 시작하면 확정돼요. 새 버전은 연구자가 "새 버전 개발"로 열고, 요청받은 변경은 연구자가 학습을 시작할 때까지 모두 열린 초안(python .rnote/rnote.py draft --show)에 넣어요. 열린 초안이 없으면 코드를 고치지 말고 연구자에게 초안을 열어 달라고 해요. 연구자가 연구노트에서 직접 고친 것(연결도, 하이퍼파라미터, 제목·아이디어)은 python .rnote/rnote.py draft --diff로 읽고 코드에 반영해요. 초안의 데이터 흐름 연결도는 코드와 같아야 해요: 코드를 바꾸면 design.flow가 아니라 초안의 연결도를 python .rnote/rnote.py flow --node \'<노드 JSON>\'으로 실제 코드가 하는 일대로 고쳐 적고, 연구자가 고친 "반영 전" 노드도 코드에 넣은 뒤 이렇게 고쳐 적어요(python .rnote/rnote.py flow로 확인). 대화에서 이 초안으로 무엇을 해 볼지 정해지면 바로, 그리고 고칠 때마다 python .rnote/rnote.py update <초안> --title "..." --idea "..." --summary "..." --change "파일: 무엇"으로 초안의 개요를 적어요. 학습은 직접 시작하지 않아요: python .rnote/rnote.py prepare --title "..." -- <학습 명령>으로 준비하면 학습 시작 칸에 채워지고, 연구자가 설정을 확인한 뒤 ▶ 학습 시작을 눌러요. 시작해 달라고 해도 준비만 하고 연구자에게 시작을 부탁해요(연구 자동화 모드가 아니면 에이전트의 run·draft는 거절돼요). 짧은 시험은 run --trial로 해요(버전에 붙지 않고 확정하지 않아요). 실행이 끝날 때까지 기다리지 않아요(대기 명령은 연구자의 메시지를 기다리는 데만 써요).',
         '- 결과 분석 탭: python .rnote/rnote.py analysis 로 버전별 주요 지표, 비교 대상과의 차이, 자동 판정을 보고 위 명령으로 자세히 비교·해석해요. 판정과 해석은 python .rnote/rnote.py analysis --version <id> --verdict <판정> --note "...", 전체 해석은 --summary "..."로 적어요(숫자는 기록에 있는 것만, 연구자가 쓴 것은 그대로). 다음 실험을 제안하고, 설계를 바꾸기로 하면 design.flow와 아이디어 카드에 반영해요.',
-        '- 논문 작성 탭: 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.'
+        '- 논문 작성 탭: 논문은 연구자가 올린 LaTeX 양식에 맞춰 논문 폴더에 LaTeX로 써요. 쓰기 전에 .rnote/PAPER_GUIDE.md를 읽고 따라요. python .rnote/rnote.py paper 로 양식·학회 규칙·구성·섹션 상태를 보고, paper --setup 으로 양식을 풀고, paper --plan / --section 으로 구성과 섹션 상태를 적어요. 수치는 기록에서 확인한 것만, 인용은 실제로 확인한 문헌만 써요. 인용한 뒤에는 paper --refs 로 참고문헌 탭에 맞추고 ref use <키> --paper --where "<섹션>" --what "<용도>" 로 용도를 적어요. 연구자가 쓴 문장과 polished 섹션은 다시 쓰지 않아요.',
+        '- 참고문헌 탭: 연구하며 참고한 문헌(연구 참고)과 논문에서 인용한 문헌(논문 인용)을 python .rnote/rnote.py ref (--research / --paper)로 봐요. 문헌마다 어디서(--where) 무엇에(--what) 썼는지 남겨요.',
+        '문헌 기록: 연구 설계, 실험 수정, 결과 해석 중에 논문·문서·자료를 참고했으면(대화에서 언급했거나 찾아 읽었으면) python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<연구 설계 / 아이디어 / v003 등>" --what "<무엇에 참고했는지 한 문장>" 으로 남겨요. 같은 문헌이면 용도만 더해져요. 실제로 있는지 확인한 문헌만 남기고, 확인했으면 --verified 를 붙여요.'
       ].join('\n')
     : [
-        'Tabs: every tab of the research note uses this one conversation. A message starting with [Experiments tab], [Analysis tab] or [Paper tab] was sent while looking at that tab; one without was sent from the Design tab. Carry on from the earlier design talk as usual.',
+        'Tabs: every tab of the research note uses this one conversation. A message starting with [Experiments tab], [Analysis tab], [Paper tab] or [References tab] was sent while looking at that tab; one without was sent from the Design tab. Carry on from the earlier design talk as usual.',
         '- Experiments tab: read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. A version opens as a draft and is locked when training starts; the researcher opens new versions with \"New version\", and every change asked for goes into the open draft (python .rnote/rnote.py draft --show) until the researcher starts it. With no open draft, don\'t change the code; ask the researcher to open one. Read what the researcher edited in the note (graph, hyperparameters, title, idea) with python .rnote/rnote.py draft --diff and make the code match. The draft\'s data-flow graph must match its code: when you change code, rewrite the draft\'s graph (not design.flow) as the code now does it with python .rnote/rnote.py flow --node \'<node JSON>\', and do the same for "pending" nodes the researcher changed once the code has them (check with python .rnote/rnote.py flow). As soon as the conversation settles what the draft tries, and after each change, write the draft\'s overview with python .rnote/rnote.py update <draft> --title "..." --idea "..." --summary "..." --change "file: what". Don\'t start training yourself: prepare it with python .rnote/rnote.py prepare --title "..." -- <training command>, which fills the start form, and the researcher checks the settings and presses ▶ Start training. Even when asked to start, prepare it and ask the researcher to start it (outside the research automation mode, run and draft from an agent are refused); smoke tests use run --trial (no version, nothing locked). Don\'t wait for a run to finish (the wait command is only for waiting for the researcher\'s messages).',
         '- Analysis tab: python .rnote/rnote.py analysis shows each version\'s main metric, the difference from the version it is compared with and the verdict the numbers give; look closer with those commands. Write verdicts and readings with python .rnote/rnote.py analysis --version <id> --verdict <verdict> --note "..." and the overall reading with --summary "..." (only numbers from the records; leave what the researcher wrote). Propose the next experiment; when a design change is decided, carry it into design.flow and the idea cards.',
-        '- Paper tab: shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.'
+        '- Paper tab: the paper is written in LaTeX in the paper folder, following the LaTeX template the researcher uploaded. Read and follow .rnote/PAPER_GUIDE.md before writing. See the template, venue rules, plan and section status with python .rnote/rnote.py paper, unpack the template with paper --setup, and record the plan and section status with paper --plan / --section. Use only numbers from the records and cite only literature you verified. After citing, sync with paper --refs and give each citation its purpose with ref use <key> --paper --where "<section>" --what "<purpose>". Don\'t rewrite sentences the researcher wrote or polished sections.',
+        '- References tab: the literature consulted during the research (Research) and the literature cited in the paper (Paper), listed with python .rnote/rnote.py ref (--research / --paper). Each records where (--where) and what for (--what) it was used.',
+        'Recording literature: when you consult a paper, document or resource while designing, changing experiments or interpreting results (mentioned in the conversation, or looked up and read), record it with python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<research design / ideas / v003 ...>" --what "<what it was consulted for, one sentence>". The same reference only gains a use. Record only literature you checked exists, and add --verified when you did.'
       ].join('\n')
 }
 
@@ -283,7 +287,7 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
  */
 function taskFormat(id: string, hub: Hub, agent: AgentId, skill: Skill, lang: Lang): string {
   const ko = lang === 'ko'
-  const refFormat = `{"id": "r-<${ko ? '임의 문자' : 'random'}>", "title": "...", "url": "...", "note": "${ko ? '이 연구와의 관련성 한 줄' : 'how it relates, one line'}", "author": "${agent}"}`
+  const refFormat = `{"id": "r-<${ko ? '임의 문자' : 'random'}>", "title": "...", "url": "...", "authors": "...", "year": "...", "note": "${ko ? '이 연구와의 관련성 한 줄' : 'how it relates, one line'}", "author": "${agent}", "uses": [{"kind": "research", "where": "${ko ? '연구 설계' : 'research design'}", "what": "${ko ? '무엇에 참고했는지 한 문장' : 'what it was consulted for, one sentence'}", "by": "${agent}"}]}`
   switch (id) {
     case 'title':
       return ko

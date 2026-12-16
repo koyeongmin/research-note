@@ -34,12 +34,23 @@ import {
   type Job,
   type JobStart,
   type JobStatus,
-  type JobUse
+  type JobUse,
+  DEFAULT_PAPER_SECTIONS,
+  PAPER_SECTION_STATUSES,
+  PAPER_UPLOAD_MAX,
+  paperDirOk,
+  type PaperSection,
+  type PaperSectionStatus,
+  type PaperTemplate,
+  type PaperUpload,
+  type Reference,
+  type RefUse
 } from '../src/hub'
+import { findMainTex, isMainTex, libraryRefs, refMatches, safeMember, templateFiles, usesOf, type LibTab } from '../src/paper'
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { DATA_FLOW_EN, DATA_FLOW_KO } from '../src/skill-data-flow'
 import { parseSkill, SKILL_TEXT_EXT, skillFromFiles, type Skill } from '../src/skills'
-import { readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
+import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { BUILTIN_TASKS, defaultTaskFile, fillAgent, skillTasks, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
@@ -52,18 +63,20 @@ import { h, truncate, type Child } from './dom'
 import { architectureTab, hparamsAcrossTab, metricsTab, overviewTab, statusChip, stepsFlowTab, vs, type VCtx } from './vview'
 import { vviewCss } from './vview-style'
 import { analysisCss, resultChart, type ChartRow } from './analysis-view'
+import { paperCss } from './paper-view'
 import { analysisRows, higherIsBetter, metricBases, VERDICTS, type Judged, type Verdict } from '../src/analysis'
 import { detailOf, hparamTableOf, parseBundle, summarize, type Bundle } from '../src/derive'
 import { fmtDate, statusLabel } from '../src/format'
 import { hubCss } from './hub-style'
 
-type Stage = 'design' | 'experiment' | 'analysis' | 'paper'
+type Stage = 'design' | 'experiment' | 'analysis' | 'paper' | 'library'
 type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
 const STAGES: [Stage, MessageKey][] = [
   ['design', 'h.stage.design'],
   ['experiment', 'h.stage.experiment'],
   ['analysis', 'h.stage.analysis'],
-  ['paper', 'h.stage.paper']
+  ['paper', 'h.stage.paper'],
+  ['library', 'h.stage.library']
 ]
 type Sel = null | { type: 'node' | 'idea'; id: string }
 type ResetKind = 'ideas' | 'design' | 'chat' | 'legacy'
@@ -86,6 +99,9 @@ const ui = {
   status: 'loading' as 'loading' | 'ok' | 'bad' | 'none',
   /** The analysis tab shows only versions with this verdict ('' for all). */
   anaFilter: '' as Judged | '',
+  /** The References tab's sub-tab, and its search. */
+  libTab: 'research' as LibTab,
+  libQuery: '',
   badError: '',
   readOnly: false,
   stage: 'design' as Stage,
@@ -765,7 +781,8 @@ function refsSection(): HTMLElement {
           )
         )
       : h('p', { class: 'muted empty' }, t('h.ref.empty')),
-    button(`+ ${t('h.ref.add')}`, () => update((d) => { d.design.references.push({ id: newId('r'), title: '', url: '', note: '', author: 'me' }) }, true), 'btn ghost', { disabled: !editable() })
+    button(`+ ${t('h.ref.add')}`, () => update((d) => { d.design.references.push({ id: newId('r'), title: '', url: '', note: '', author: 'me', uses: [] }) }, true), 'btn ghost', { disabled: !editable() }),
+    refs.length ? button(t('h.ref.toLib', { n: refs.length }), () => { ui.stage = 'library'; ui.libTab = 'research'; render() }, 'btn small ghost') : null
   )
 }
 
@@ -993,7 +1010,8 @@ function thinkingHint(th: { agent: AgentId; at: number; relay?: boolean; msgId?:
 const TAB_STARTERS: Record<Exclude<Stage, 'design'>, MessageKey[]> = {
   experiment: ['h.chat.exp1', 'h.chat.exp2'],
   analysis: ['h.chat.ana1', 'h.chat.ana2'],
-  paper: ['h.chat.pap1', 'h.chat.pap2']
+  paper: ['h.chat.pap1', 'h.chat.pap2'],
+  library: ['h.chat.lib1', 'h.chat.lib2']
 }
 
 function chatLog(): HTMLElement {
@@ -2776,8 +2794,348 @@ function analysisStage(): HTMLElement {
   )
 }
 
-function soonStage(desc: MessageKey): HTMLElement {
-  return withChat(h('section', { class: 'sec soon' }, h('h2', null, t('h.soon.title')), h('p', { class: 'muted' }, t(desc)), h('p', { class: 'muted' }, t('h.soon.chat'))))
+// ------------------------------------------------------------------ paper
+//
+// The paper tab: the LaTeX template the paper follows (uploaded here, kept in the note until
+// rnote.py unpacks it into the paper folder on the machine with the project), the venue and its
+// rules, the paper's plan and each section's state. The text itself is the LaTeX the agent writes
+// in that folder, following .rnote/PAPER_GUIDE.md.
+
+const PAPER_STATUS_KEY: Record<PaperSectionStatus, MessageKey> = { todo: 'h.paper.st.todo', outline: 'h.paper.st.outline', draft: 'h.paper.st.draft', polished: 'h.paper.st.polished' }
+
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+const sizeText = (n: number) => (n >= MB ? `${(n / MB).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
+/** Reads a dropped or chosen template: a zip (its main .tex found) or one .tex file. */
+async function readTemplate(file: File): Promise<{ template: PaperTemplate; upload: PaperUpload }> {
+  const at = new Date().toISOString()
+  if (file.size > PAPER_UPLOAD_MAX) throw new Error(t('h.paper.tooBig', { mb: PAPER_UPLOAD_MAX / MB }))
+  const buf = await file.arrayBuffer()
+  if (/\.zip$/i.test(file.name)) {
+    const { files, strip } = templateFiles(listZip(buf).map((x) => x.path))
+    const main = findMainTex(await readZipTexts(buf, (p) => /\.tex$/i.test(p) && safeMember(p) !== null))
+    if (!main) throw new Error(t('h.paper.noMain'))
+    const inFolder = safeMember(main) ?? main
+    return {
+      template: { name: file.name, main: strip && inFolder.startsWith(strip) ? inFolder.slice(strip.length) : inFolder, files, size: file.size, at },
+      upload: { name: file.name, kind: 'zip', data: toBase64(buf), at }
+    }
+  }
+  if (/\.tex$/i.test(file.name)) {
+    if (!isMainTex(new TextDecoder().decode(buf))) throw new Error(t('h.paper.noMain'))
+    const name = safeMember(file.name.split(/[\\/]/).pop() ?? '') ?? 'main.tex'
+    return { template: { name: file.name, main: name, files: [name], size: file.size, at }, upload: { name: file.name, kind: 'tex', data: toBase64(buf), at } }
+  }
+  throw new Error(t('h.paper.badType'))
+}
+
+async function takeTemplate(files: FileList | null | undefined): Promise<void> {
+  const file = files?.[0]
+  if (!file || !editable()) return
+  try {
+    const { template, upload } = await readTemplate(file)
+    update((d) => {
+      d.paper.template = template
+      d.paper.upload = upload
+    })
+    ui.notice = { tone: 'info', text: t('h.paper.uploaded', { name: file.name, main: template.main }) }
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.paper.bad', { error: message(e) }) }
+  }
+  render()
+}
+
+function templateCard(): HTMLElement {
+  const p = hub.paper
+  const tpl = p.template
+  const picker = h('input', { type: 'file', accept: '.zip,.tex', class: 'hidden', onchange: (e: Event) => void takeTemplate((e.target as HTMLInputElement).files) })
+  const drop = h(
+    'div',
+    {
+      class: `dropzone ${ui.dragOver ? 'over' : ''}`,
+      ondragover: (e: DragEvent) => {
+        e.preventDefault()
+        if (!ui.dragOver) { ui.dragOver = true; render() }
+      },
+      ondragleave: () => { ui.dragOver = false; render() },
+      ondrop: (e: DragEvent) => {
+        e.preventDefault()
+        ui.dragOver = false
+        void takeTemplate(e.dataTransfer?.files)
+      }
+    },
+    h('span', null, t(tpl ? 'h.paper.dropAgain' : 'h.paper.drop')),
+    button(t('h.paper.pick'), () => picker.click(), 'btn small', { disabled: !editable() }),
+    picker
+  )
+  const state = !tpl
+    ? null
+    : p.upload
+      ? h('span', { class: 'badge pending' }, t('h.paper.waiting'))
+      : tpl.unpacked
+        ? h('span', { class: 'badge ok' }, t('h.paper.unpacked', { dir: p.dir, at: fmtDate(tpl.unpacked) }))
+        : null
+  const info = tpl
+    ? h(
+        'div',
+        { class: 'ptpl' },
+        h(
+          'div',
+          { class: 'rrow' },
+          h('strong', null, tpl.name),
+          h('span', { class: 'muted small' }, `${sizeText(tpl.size)} · ${t('h.paper.files', { n: tpl.files.length })}`),
+          state,
+          h('span', { class: 'grow' }),
+          button(t('h.paper.remove'), () => update((d) => { d.paper.template = null; d.paper.upload = null }, true), 'btn small ghost', { disabled: !editable(), title: t('h.paper.removeTip') })
+        ),
+        h('div', { class: 'muted small' }, t('h.paper.main'), ' ', h('code', null, `${p.dir}/${tpl.main}`)),
+        p.upload ? h('p', { class: 'muted small' }, t('h.paper.waitingHelp', { dir: p.dir })) : null,
+        h('details', { class: 'pfiles' }, h('summary', { class: 'muted small' }, t('h.paper.fileList')), h('ul', null, tpl.files.slice(0, 200).map((f) => h('li', null, h('code', null, f)))))
+      )
+    : h('p', { class: 'muted small' }, t('h.paper.noTemplate'))
+  return h(
+    'section',
+    { class: 'sec paper' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.paper.template')), h('p', { class: 'muted small' }, t('h.paper.templateHelp')))),
+    info,
+    drop,
+    h(
+      'div',
+      { class: 'pgrid' },
+      h('label', null, h('span', { class: 'muted small' }, t('h.paper.venue')), input('paper:venue', p.venue, t('h.paper.venuePh'), (v) => update((d) => { d.paper.venue = v }))),
+      h('label', null, h('span', { class: 'muted small' }, t('h.paper.lang')), select('paper:lang', p.lang, [['en', 'English'], ['ko', '한국어']], (v) => update((d) => { d.paper.lang = v === 'ko' ? 'ko' : 'en' }, true), t('h.paper.lang'))),
+      h('label', null, h('span', { class: 'muted small' }, t('h.paper.dir')), input('paper:dir', p.dir, 'paper', (v) => {
+        const dir = v.trim().replace(/\/+$/, '')
+        if (paperDirOk(dir)) update((d) => { d.paper.dir = dir })
+      }, { class: paperDirOk(p.dir) ? '' : 'bad' }))
+    ),
+    h('label', { class: 'pguide' }, h('span', { class: 'muted small' }, t('h.paper.guide')), textarea('paper:guide', p.guide, t('h.paper.guidePh'), (v) => update((d) => { d.paper.guide = v }), 2))
+  )
+}
+
+function paperSections(): HTMLElement {
+  const p = hub.paper
+  const lang = getLang()
+  const edit = (id: string, fn: (s: PaperSection) => void, rerender = false) =>
+    update((d) => {
+      const s = d.paper.sections.find((x) => x.id === id)
+      if (!s) return
+      fn(s)
+      delete s.by
+    }, rerender)
+  const defaults = () =>
+    update((d) => {
+      for (const [id, en, ko] of DEFAULT_PAPER_SECTIONS) if (!d.paper.sections.some((s) => s.id === id)) d.paper.sections.push({ id, title: lang === 'ko' ? ko : en, status: 'todo', note: '' })
+    }, true)
+  const add = () =>
+    update((d) => {
+      let n = d.paper.sections.length + 1
+      while (d.paper.sections.some((s) => s.id === `s${n}`)) n++
+      d.paper.sections.push({ id: `s${n}`, title: t('h.paper.newSection'), status: 'todo', note: '' })
+    }, true)
+  const done = p.sections.filter((s) => s.status === 'draft' || s.status === 'polished').length
+  return h(
+    'section',
+    { class: 'sec paper' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.paper.sections'), p.sections.length ? h('span', { class: 'muted small' }, ` · ${t('h.paper.progress', { done, n: p.sections.length })}`) : null), h('p', { class: 'muted small' }, t('h.paper.sectionsHelp'))),
+      h('div', { class: 'actions' }, p.sections.length ? null : button(t('h.paper.defaults'), defaults, 'btn small', { disabled: !editable() }))
+    ),
+    p.sections.length
+      ? h(
+          'div',
+          { class: 'psecs' },
+          p.sections.map((s) =>
+            h(
+              'div',
+              { class: `psec ${s.status}` },
+              h(
+                'div',
+                { class: 'rrow' },
+                input(`ps:${s.id}:title`, s.title, t('h.paper.secTitle'), (v) => { if (v.trim()) edit(s.id, (x) => { x.title = v }) }, { class: 'rtitle' }),
+                select(`ps:${s.id}:status`, s.status, PAPER_SECTION_STATUSES.map((k): [string, string] => [k, t(PAPER_STATUS_KEY[k])]), (v) => edit(s.id, (x) => { x.status = v as PaperSectionStatus }, true), t('h.paper.status')),
+                s.by ? h('span', { class: 'badge ai' }, agentLabel(s.by)) : null,
+                button('×', () => update((d) => { d.paper.sections = d.paper.sections.filter((x) => x.id !== s.id) }, true), 'icon', { title: t('h.paper.secRemove'), 'aria-label': t('h.paper.secRemove'), disabled: !editable() })
+              ),
+              textarea(`ps:${s.id}:note`, s.note, t('h.paper.secNotePh'), (v) => edit(s.id, (x) => { x.note = v }))
+            )
+          )
+        )
+      : h('p', { class: 'muted empty' }, t('h.paper.noSections')),
+    button(`+ ${t('h.paper.addSection')}`, add, 'btn ghost', { disabled: !editable() })
+  )
+}
+
+function paperStage(): HTMLElement {
+  const p = hub.paper
+  const cited = libraryRefs(hub.design.references, 'paper')
+  const noPurpose = cited.filter((r) => usesOf(r, 'paper').some((u) => !u.what.trim())).length
+  const toLib = () => {
+    ui.stage = 'library'
+    ui.libTab = 'paper'
+    render()
+  }
+  const intro = h(
+    'section',
+    { class: 'sec paper' },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.paper.title')), h('p', { class: 'muted small' }, t('h.paper.desc'))),
+      h('div', { class: 'actions' }, taskButton('paper-plan', 'small'), taskButton('paper-draft', 'small'), taskButton('paper-polish', 'small'), taskButton('paper-check', 'small'), ...addedButtons('paper', 'small'))
+    ),
+    h(
+      'div',
+      { class: 'rrow' },
+      h('span', { class: 'muted small' }, t('h.paper.cites', { n: cited.length })),
+      noPurpose ? h('span', { class: 'badge pending' }, t('h.paper.noPurpose', { n: noPurpose })) : null,
+      button(t('h.paper.toLib'), toLib, 'btn small ghost')
+    )
+  )
+  const plan = h(
+    'section',
+    { class: 'sec paper' },
+    h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.paper.plan'), ' ', p.planBy ? h('span', { class: 'badge ai' }, agentLabel(p.planBy)) : null), h('p', { class: 'muted small' }, t('h.paper.planHelp')))),
+    textarea('paper:plan', p.plan, t('h.paper.planPh', { agent: AGENT_NAME[ui.agent] }), (v) => update((d) => { d.paper.plan = v; d.paper.planBy = '' }), 6)
+  )
+  return withChat(intro, templateCard(), plan, paperSections())
+}
+
+// ------------------------------------------------------------------ references
+//
+// The References tab lists design.references in two sub-tabs: what was consulted while designing
+// and changing experiments (uses of kind "research", recorded by the agent with rnote.py ref add)
+// and what the paper cites (kind "paper", gathered from the LaTeX by rnote.py paper --refs). Each
+// use says where and what for.
+
+function refLink(r: Reference): string {
+  if (/^https?:\/\//i.test(r.url)) return r.url
+  if (r.doi) return `https://doi.org/${r.doi}`
+  if (r.arxiv) return `https://arxiv.org/abs/${r.arxiv}`
+  return ''
+}
+
+function refCard(r: Reference, tab: LibTab): HTMLElement {
+  const edit = (fn: (x: Reference) => void, rerender = false) =>
+    update((d) => {
+      const x = d.design.references.find((y) => y.id === r.id)
+      if (x) fn(x)
+    }, rerender)
+  const setOpt = (k: 'authors' | 'year' | 'venue', v: string) =>
+    edit((x) => {
+      if (v.trim()) x[k] = v
+      else delete x[k]
+    })
+  // uses on this tab, by their index in the whole list
+  const mine = r.uses.map((u, i) => [u, i] as const).filter(([u]) => u.kind === tab)
+  const editUse = (i: number, fn: (u: RefUse) => void, rerender = false) =>
+    edit((x) => {
+      const u = x.uses[i]
+      if (!u) return
+      fn(u)
+      delete u.by
+    }, rerender)
+  // × takes the reference off this tab: its uses here go, and with no use left anywhere, the reference
+  const remove = () =>
+    update((d) => {
+      const x = d.design.references.find((y) => y.id === r.id)
+      if (!x) return
+      const rest = x.uses.filter((u) => u.kind !== tab)
+      if (rest.length) x.uses = rest
+      else d.design.references = d.design.references.filter((y) => y.id !== r.id)
+    }, true)
+  const link = refLink(r)
+  return h(
+    'div',
+    { class: 'ref lref' },
+    h(
+      'div',
+      { class: 'rrow' },
+      input(`l:${r.id}:title`, r.title, t('h.ref.title'), (v) => edit((x) => { x.title = v }), { class: 'rtitle' }),
+      r.key ? h('code', { class: 'rkey', title: t('h.lib.keyTip') }, r.key) : null,
+      r.verified ? h('span', { class: 'badge ok', title: t('h.lib.verifiedTip') }, t('h.lib.verified')) : h('span', { class: 'badge', title: t('h.lib.unverifiedTip') }, t('h.lib.unverified')),
+      r.author !== 'me' ? h('span', { class: 'badge ai' }, authorName(r.author)) : null,
+      button('×', remove, 'icon', { title: t(tab === 'paper' ? 'h.lib.removePaper' : 'h.lib.removeResearch'), 'aria-label': t('h.idea.delete'), disabled: !editable() })
+    ),
+    h(
+      'div',
+      { class: 'rrow rmeta' },
+      input(`l:${r.id}:authors`, r.authors ?? '', t('h.lib.authors'), (v) => setOpt('authors', v), { class: 'rauth' }),
+      input(`l:${r.id}:year`, r.year ?? '', t('h.lib.year'), (v) => setOpt('year', v), { class: 'ryear' }),
+      input(`l:${r.id}:venue`, r.venue ?? '', t('h.lib.venue'), (v) => setOpt('venue', v), { class: 'rvenue' })
+    ),
+    h(
+      'div',
+      { class: 'rrow' },
+      input(`l:${r.id}:url`, r.url, t('h.ref.url'), (v) => edit((x) => { x.url = v }), { class: 'rurl' }),
+      link ? button(t('h.ref.open'), () => { orca.shell?.openExternal(link).catch(() => {}) }, 'btn small') : null
+    ),
+    h(
+      'div',
+      { class: 'ruses' },
+      h('div', { class: 'muted small' }, t(tab === 'paper' ? 'h.lib.usesPaper' : 'h.lib.usesResearch')),
+      mine.length
+        ? mine.map(([u, i]) =>
+            h(
+              'div',
+              { class: 'ruse' },
+              input(`l:${r.id}:u${i}:where`, u.where, t(tab === 'paper' ? 'h.lib.wherePaper' : 'h.lib.whereResearch'), (v) => editUse(i, (x) => { x.where = v }), { class: 'rwhere' }),
+              input(`l:${r.id}:u${i}:what`, u.what, t('h.lib.what'), (v) => editUse(i, (x) => { x.what = v }), { class: `rwhat ${u.what.trim() ? '' : 'needs'}` }),
+              u.by ? h('span', { class: 'badge ai' }, agentLabel(u.by)) : null,
+              button('×', () => edit((x) => { x.uses.splice(i, 1) }, true), 'icon', { title: t('h.lib.removeUse'), 'aria-label': t('h.lib.removeUse'), disabled: !editable() })
+            )
+          )
+        : h('p', { class: 'muted small' }, t('h.lib.noUses')),
+      button(`+ ${t('h.lib.addUse')}`, () => edit((x) => { x.uses.push({ kind: tab, where: '', what: '' }) }, true), 'btn small ghost', { disabled: !editable() })
+    ),
+    textarea(`l:${r.id}:note`, r.note, t('h.ref.note'), (v) => edit((x) => { x.note = v }))
+  )
+}
+
+function libraryStage(): HTMLElement {
+  const tab = ui.libTab
+  const refs = hub.design.references
+  const lists: Record<LibTab, Reference[]> = { research: libraryRefs(refs, 'research'), paper: libraryRefs(refs, 'paper') }
+  const shown = lists[tab].filter((r) => refMatches(r, ui.libQuery))
+  const tabs = h(
+    'nav',
+    { class: 'vtabs', role: 'tablist' },
+    (['research', 'paper'] as LibTab[]).map((k) =>
+      button(t(k === 'research' ? 'h.lib.tabResearch' : 'h.lib.tabPaper', { n: lists[k].length }), () => { ui.libTab = k; render() }, tab === k ? 'on' : '', { role: 'tab', 'aria-selected': tab === k ? 'true' : 'false' })
+    )
+  )
+  const actions = tab === 'research' ? [taskButton('references', 'small'), taskButton('ref-check', 'small')] : [taskButton('paper-refs', 'small')]
+  const add = () =>
+    update((d) => {
+      d.design.references.push({ id: newId('r'), title: '', url: '', note: '', author: 'me', uses: [] })
+    }, true)
+  return withChat(
+    h(
+      'section',
+      { class: 'sec lib' },
+      h(
+        'div',
+        { class: 'sechead' },
+        h('div', null, h('h2', null, t('h.lib.title')), h('p', { class: 'muted small' }, t('h.lib.desc'))),
+        h('div', { class: 'actions' }, ...actions, ...addedButtons('library', 'small'))
+      ),
+      tabs,
+      h('p', { class: 'muted small' }, t(tab === 'research' ? 'h.lib.helpResearch' : 'h.lib.helpPaper')),
+      lists[tab].length > 3 ? input('lib:query', ui.libQuery, t('h.lib.search'), (v) => { ui.libQuery = v; render() }, { class: 'lsearch', disabled: false }) : null,
+      shown.length
+        ? h('div', { class: 'refs' }, shown.map((r) => refCard(r, tab)))
+        : h('p', { class: 'muted empty' }, t(lists[tab].length ? 'h.lib.noMatch' : tab === 'research' ? 'h.lib.emptyResearch' : 'h.lib.emptyPaper')),
+      tab === 'research' ? button(`+ ${t('h.ref.add')}`, add, 'btn ghost', { disabled: !editable() }) : null
+    )
+  )
 }
 
 // ------------------------------------------------------------------ frame
@@ -3007,7 +3365,8 @@ function body(): HTMLElement {
   if (ui.stage === 'design') return designStage()
   if (ui.stage === 'experiment') return experimentStage()
   if (ui.stage === 'analysis') return analysisStage()
-  return soonStage('h.soon.paper')
+  if (ui.stage === 'paper') return paperStage()
+  return libraryStage()
 }
 
 let composing = false
@@ -3036,6 +3395,7 @@ type View = {
   showDiff?: boolean
   mediaStep?: [string, number][]
   anaFilter?: string
+  libTab?: LibTab
   /** The size the person dragged the graph to. */
   flowW?: string
   flowH?: string
@@ -3063,6 +3423,7 @@ function currentView(): View {
     showDiff: vs.showDiff,
     mediaStep: [...vs.mediaStep],
     anaFilter: ui.anaFilter || undefined,
+    libTab: ui.libTab,
     flowW: ui.flowWidth || undefined,
     flowH: ui.flowHeight || undefined
   }
@@ -3105,6 +3466,7 @@ async function restoreView(): Promise<void> {
     if (typeof v.hpChangedOnly === 'boolean') vs.hpChangedOnly = v.hpChangedOnly
     if (typeof v.showDiff === 'boolean') vs.showDiff = v.showDiff
     if (JUDGED.includes(v.anaFilter as Judged)) ui.anaFilter = v.anaFilter as Judged
+    if (v.libTab === 'research' || v.libTab === 'paper') ui.libTab = v.libTab
     const px = (x: unknown) => typeof x === 'string' && /^\d{2,5}(\.\d+)?px$/.test(x)
     if (px(v.flowW)) ui.flowWidth = v.flowW!
     if (px(v.flowH)) ui.flowHeight = v.flowH!
@@ -3199,7 +3561,7 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss))
+  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss + paperCss))
   document.body.appendChild(app)
   document.addEventListener('compositionstart', () => { composing = true })
   document.addEventListener('compositionend', () => {

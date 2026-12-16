@@ -5,7 +5,8 @@
 Gives every Orca project a **research hub**; the aim is to run experiment design → experiments → analysis → paper
 writing in one place. Today it has **experiment design** with Claude and Codex (idea meeting, hypothesis, plan,
 references), and **experiment records**: each "idea → change → experiment" round becomes a **version** with its
-network architecture, data flow, hyperparameters, changes and training curves. The UI speaks Korean and English; switch with the button at the top right of the
+network architecture, data flow, hyperparameters, changes and training curves; **analysis** that judges and reads each
+version's result; **paper writing** in a LaTeX template; and **references**, each with where it was used. The UI speaks Korean and English; switch with the button at the top right of the
 panel or Research Note.
 
 ## Install
@@ -26,7 +27,7 @@ Codex).
 
 | Where | What it does |
 |---|---|
-| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (every version's final result, a verdict and a reading for each, and an overall reading) · Paper (planned) |
+| **Research Note** editor tab (`.rnote/project.rnote`) | The project's research hub. Stage tabs: Design · Experiments (versions board, each version's overview · architecture · data flow · hyperparameters · metrics) · Analysis (every version's final result, a verdict and a reading for each, and an overall reading) · Paper (LaTeX template, plan, sections) · References (research · paper, each with its purposes) |
 | **Research Note** panel in the right sidebar | Version timeline, the selected version's summary, status and result notes, project setup, language switch |
 | Status bar | Newest version and its status (`v004 · Training`); click to open Research Note |
 | `.rnote/rnote.py` in your project | Library for training code + CLI for agents (standard library only) |
@@ -142,13 +143,20 @@ per button; the skill panel lists the buttons and marks what the skill changed, 
 | `tasks/train.md` | Have the AI prepare training (Experiments tab) | sent in the chat |
 | `tasks/apply.md` | Have the AI apply my edits to code (a draft in the Experiments tab) | sent in the chat |
 | `tasks/hparams.md` | Have the AI gather the hyperparameters (Experiments tab) | sent in the chat |
+| `tasks/analyze.md` | Have the AI classify and interpret (Analysis tab) | sent in the chat |
+| `tasks/paper-plan.md` | Plan the paper with the AI (Paper tab) | sent in the chat |
+| `tasks/paper-draft.md` | Have the AI draft the paper (Paper tab) | sent in the chat |
+| `tasks/paper-polish.md` | Have the AI remove AI tells (Paper tab) | sent in the chat |
+| `tasks/paper-check.md` | Have the AI audit claims and citations (Paper tab) | sent in the chat |
+| `tasks/paper-refs.md` | Have the AI sort the paper's citations (References tab) | sent in the chat |
+| `tasks/ref-check.md` | Have the AI verify and tidy references (References tab) | sent in the chat |
 
 ```markdown
 ---
 title: Stats check
 tip: Shown on hover
 mode: agent        # new buttons only: chat (default) or agent
-where: summary     # new buttons only: summary (default, above the graph), ideas, refs or experiment (Experiments tab)
+where: summary     # new buttons only: summary (default, above the graph), ideas, refs, experiment, analysis, paper or library (References tab)
 hidden: true       # hides the button
 ---
 The request itself. {agent} becomes the agent's name.
@@ -164,8 +172,8 @@ The request itself. {agent} becomes the agent's name.
   project, and the idea rules. A skill adds to these and cannot turn them off.
 - The defaults are in [`skills/data-flow/tasks/`](skills/data-flow/tasks/): copy that folder to start your own.
 
-For now only the design stage takes a skill; the experiment, analysis and paper stages will take one the same way as
-they are built.
+The skill itself (SKILL.md) is for the design stage only for now; the other tabs' AI buttons change through the `tasks/`
+files above.
 
 ### More
 
@@ -326,6 +334,53 @@ The **Analysis** tab gathers every version that finished training (drafts are le
   (`rnote.py analysis --version v005 --verdict baseline --note "..."`, `--vs v008`, `--summary "..."`). What the AI wrote
   is marked with its name; what you write or change is yours, and the AI leaves it alone.
 
+## Paper tab
+
+The **Paper** tab writes the paper in the venue's **LaTeX template**, from the design, the experiment records and the
+analysis. The text is LaTeX in the project's paper folder (`paper/` by default); the note keeps the template, the plan
+and each section's status.
+
+- **LaTeX template**: drop the template `.zip` (or a single `.tex`, up to 4 MB). The main file (the one with
+  `\documentclass`) is found and shown with the file list. The template is held in the note and unpacked into the paper
+  folder by `rnote.py paper --setup` on the machine with the project when the AI starts (server projects work too).
+  Files already there are never overwritten; entries pointing outside the folder and links are skipped.
+- **Venue, paper language, paper folder, venue rules** (page limit, anonymous review, required sections …): the AI
+  follows them.
+- **Plan**: the one claim, the contributions with their evidence (versions, tables, figures), figures and tables,
+  experiments still needed.
+- **Sections**: each with a status (to do · outline · draft · polished) and notes. The AI doesn't rewrite polished
+  sections or sentences you wrote.
+- AI buttons: **Plan the paper**, **Draft the paper** (LaTeX in the template, verified citations, compile), **Remove AI
+  tells** (inflated words, AI-favoured phrasing and decorative structure rewritten in an academic register; numbers,
+  citations and claim strength untouched), **Audit claims and citations** (every claim backed by the records, every
+  citation real).
+
+The AI follows the project's `.rnote/PAPER_GUIDE.md`, written for this project from public paper-writing skills
+(Orchestra-Research `ml-paper-writing`, Master-cai Research-Paper-Writing-Skills, PaperOrchestra) and AI-tell removal
+skills (academic-humanizer, humanizer, im-not-ai); all MIT or Apache-2.0, credited at the end of the guide. The core:
+numbers only from the records, only citations verified on Semantic Scholar, arXiv or the DOI, and the template as it is.
+
+Command line: `rnote.py paper` (status), `--setup [--force]`, `--plan "..."` (`-` reads stdin), `--section '<JSON>'`,
+`--remove-section <id>`, `--refs` (sync citations).
+
+## References tab
+
+The **References** tab records, for each reference, **where it was used and what for**, in two sub-tabs.
+
+- **Research**: literature consulted while designing, on ideas, changing experiments and reading results. When the AI
+  consults something in the conversation it records it with
+  `rnote.py ref add --title "..." --url "..." --research --where "v004" --what "why the encoder gets residual connections"`.
+  The design tab's "Related work & references" gather here too.
+- **Paper**: literature the paper cites with `\cite`. `rnote.py paper --refs` reads the paper folder's `\cite` commands
+  and `.bib` files, creates the references (BibTeX key, authors, year, venue, DOI, arXiv) and one purpose per citing
+  section; references no longer cited drop out. The AI fills in the purposes
+  (`rnote.py ref use <key> --paper --where "Introduction" --what "..."`).
+- The same reference (BibTeX key, DOI, arXiv, URL, title) is kept once; used in both, it shows in both sub-tabs.
+  References the AI checked exist are marked **Verified**. Title, authors, year, venue, link, purposes and notes can be
+  edited.
+- AI buttons: **Find related work**, **Verify and tidy references** (check they exist, fill in details and empty
+  purposes), **Sort the paper's citations**.
+
 ## Long training runs (Runs)
 
 Start training with a button: **▶ Start training** under **Training settings** (or on a draft) in the **Experiments** tab.
@@ -444,4 +499,4 @@ check and the tests.
   branches and residual connections may not show.
 - On a remote project without the server helper, versions are view-only; change status and results with
   `rnote.py update` on the server.
-- The paper stage is not built yet.
+- Papers are LaTeX only. The AI compiles the PDF with `latexmk`/`pdflatex` on the project's machine; the note itself doesn't compile.

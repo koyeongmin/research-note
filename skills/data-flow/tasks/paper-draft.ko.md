@@ -1,0 +1,5 @@
+---
+title: {agent}에게 논문 초안 쓰기
+tip: {agent}가 올린 LaTeX 양식에 맞춰 논문 폴더에 섹션별 초안을 쓰고, 인용을 확인해 참고문헌 탭에 용도와 함께 남겨요.
+---
+논문 구성대로 초안을 써 줘. (1) .rnote/PAPER_GUIDE.md 를 읽고 따라 줘. python .rnote/rnote.py paper 로 양식, 학회 규칙, 구성, 섹션 상태를 확인해 줘. (2) python .rnote/rnote.py paper --setup 으로 양식을 논문 폴더에 풀어 줘(이미 풀려 있으면 그대로 둬). 양식이 없으면 쓰지 말고 논문 작성 탭에서 LaTeX 양식(.zip/.tex)을 올려 달라고 말해 줘. (3) 양식의 메인 파일과 안내를 읽고 문서 클래스·스타일·학회 옵션을 그대로 둔 채, 섹션을 양식의 구조대로 LaTeX로 써 줘. 상태가 polished 인 섹션과 내가 직접 쓴 문장은 다시 쓰지 마. 숫자는 python .rnote/rnote.py analysis/show/runs 의 기록에서만 가져와 줘. (4) 인용은 실제로 확인한 문헌만 써 줘. 참고문헌 탭의 문헌을 먼저 쓰고, 새 문헌은 Semantic Scholar·arXiv·DOI로 확인한 뒤 .bib에 넣어 줘. 확인하지 못하면 	extbf{[CITATION NEEDED: ...]}를 남겨 줘. (5) python .rnote/rnote.py paper --refs 로 인용을 참고문헌 탭에 맞추고, 인용마다 python .rnote/rnote.py ref use <키> --paper --where "<섹션>" --what "<무엇을 위해 인용했는지>" --verified 로 용도를 적어 줘. (6) 쓴 섹션은 python .rnote/rnote.py paper --section '{"id": "...", "status": "draft"}' 로 상태를 바꿔 줘. (7) latexmk나 pdflatex가 있으면 컴파일해서 오류와 쪽수를 확인해 줘. 대화창에는 쓴 섹션, 컴파일 결과, 확인하지 못한 인용, 더 필요한 실험을 짧게 알려 줘.

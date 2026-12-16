@@ -44,7 +44,141 @@ export type Idea = {
 export function ideaPending(idea: Idea): boolean {
   return (idea.status === 'adopted') !== (idea.applied === 'adopted')
 }
-export type Reference = { id: string; title: string; url: string; note: string; author: string }
+/** Where a reference was used and what for: in the research (the design, a version, the
+ *  analysis) or in the paper (a section). `by`: the agent that wrote it, none for the person. */
+export type RefUse = { kind: 'research' | 'paper'; where: string; what: string; by?: string; at?: string }
+export const REF_USE_KINDS = ['research', 'paper'] as const
+
+/**
+ * A paper, document or other source. The research note keeps one list: what was read while
+ * designing and changing experiments (uses of kind "research") and what the paper cites (kind
+ * "paper", with its BibTeX `key`). `verified`: an agent checked it exists as written.
+ */
+export type Reference = {
+  id: string
+  title: string
+  url: string
+  note: string
+  author: string
+  authors?: string
+  year?: string
+  venue?: string
+  doi?: string
+  arxiv?: string
+  key?: string
+  verified?: boolean
+  uses: RefUse[]
+}
+
+const REF_KEY_RE = /^[A-Za-z0-9_:.\/+-]{1,100}$/
+const AGENT_BY_RE = /^[a-z][a-z0-9-]{0,15}$/
+
+function normRefUse(v: unknown): RefUse | null {
+  const o = obj(v)
+  const kind = o.kind === 'paper' ? 'paper' : 'research'
+  const where = str(o.where).trim().slice(0, 200)
+  const what = str(o.what ?? o.note).trim().slice(0, 1000)
+  if (!where && !what) return null
+  const u: RefUse = { kind, where, what }
+  if (AGENT_BY_RE.test(str(o.by))) u.by = str(o.by)
+  if (str(o.at)) u.at = str(o.at).slice(0, 40)
+  return u
+}
+
+/** The paper's LaTeX template: what was uploaded (its files listed in the note) and where it went. */
+export type PaperTemplate = {
+  name: string
+  /** The .tex file with \documentclass the paper is written into. */
+  main: string
+  files: string[]
+  size: number
+  at: string
+  /** When rnote.py put it into the paper's folder; until then `upload` holds it. */
+  unpacked?: string
+}
+
+/** An uploaded template waiting to be unpacked on the machine with the project (base64). */
+export type PaperUpload = { name: string; kind: 'zip' | 'tex'; data: string; at: string }
+
+export const PAPER_SECTION_STATUSES = ['todo', 'outline', 'draft', 'polished'] as const
+export type PaperSectionStatus = (typeof PAPER_SECTION_STATUSES)[number]
+export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; by?: string }
+
+export type Paper = {
+  /** The paper's language. */
+  lang: 'en' | 'ko'
+  venue: string
+  /** The venue's rules the person adds: page limit, anonymity, required sections. */
+  guide: string
+  /** The paper's story: title, main claim, contributions, which results show them. */
+  plan: string
+  planBy: string
+  /** The folder the paper is written in, relative to the project. */
+  dir: string
+  template: PaperTemplate | null
+  upload: PaperUpload | null
+  sections: PaperSection[]
+}
+
+/** The sections an ML paper starts with until the plan says otherwise. */
+export const DEFAULT_PAPER_SECTIONS: [string, string, string][] = [
+  ['abstract', 'Abstract', '초록'],
+  ['intro', 'Introduction', '서론'],
+  ['related', 'Related Work', '관련 연구'],
+  ['method', 'Method', '방법'],
+  ['experiments', 'Experiments', '실험'],
+  ['conclusion', 'Conclusion', '결론']
+]
+
+/** A paper template kept in the note at most this big (the zip, before base64). */
+export const PAPER_UPLOAD_MAX = 4 * 1024 * 1024
+const PAPER_DIR_RE = /^[A-Za-z0-9_.-][A-Za-z0-9_./-]{0,99}$/
+
+export const emptyPaper = (): Paper => ({ lang: 'en', venue: '', guide: '', plan: '', planBy: '', dir: 'paper', template: null, upload: null, sections: [] })
+
+export function paperDirOk(dir: string): boolean {
+  return PAPER_DIR_RE.test(dir) && !dir.split('/').some((p) => p === '..' || p === '.' || p === '') && !dir.startsWith('.rnote')
+}
+
+function normPaper(v: unknown): Paper {
+  const o = obj(v)
+  const p = emptyPaper()
+  if (o.lang === 'ko') p.lang = 'ko'
+  p.venue = str(o.venue).slice(0, 200)
+  p.guide = str(o.guide).slice(0, 20000)
+  p.plan = str(o.plan).slice(0, 40000)
+  if (p.plan && AGENT_BY_RE.test(str(o.planBy))) p.planBy = str(o.planBy)
+  const dir = str(o.dir).trim().replace(/\/+$/, '')
+  if (dir && paperDirOk(dir)) p.dir = dir
+  const t = obj(o.template)
+  if (str(t.name) && str(t.main)) {
+    p.template = {
+      name: str(t.name).slice(0, 200),
+      main: str(t.main).slice(0, 300),
+      files: (Array.isArray(t.files) ? t.files : []).map(str).filter(Boolean).slice(0, 500),
+      size: Number.isFinite(t.size) ? Number(t.size) : 0,
+      at: str(t.at)
+    }
+    if (str(t.unpacked)) p.template.unpacked = str(t.unpacked)
+  }
+  const u = obj(o.upload)
+  if (str(u.data) && str(u.name) && str(u.data).length <= Math.ceil(PAPER_UPLOAD_MAX / 3) * 4 + 4) p.upload = { name: str(u.name).slice(0, 200), kind: u.kind === 'tex' ? 'tex' : 'zip', data: str(u.data), at: str(u.at) }
+  const seen = new Set<string>()
+  for (const raw of Array.isArray(o.sections) ? o.sections : []) {
+    const x = obj(raw)
+    const id = str(x.id).trim().slice(0, 40)
+    const title = str(x.title).trim().slice(0, 200)
+    if (!id || seen.has(id) || !title) continue
+    seen.add(id)
+    const sec: PaperSection = { id, title, status: PAPER_SECTION_STATUSES.includes(x.status as PaperSectionStatus) ? (x.status as PaperSectionStatus) : 'todo', note: str(x.note).slice(0, 4000) }
+    if (AGENT_BY_RE.test(str(x.by))) sec.by = str(x.by)
+    p.sections.push(sec)
+    if (p.sections.length >= 40) break
+  }
+  return p
+}
+
+const paperEmpty = (p: Paper) => JSON.stringify(p) === JSON.stringify(emptyPaper())
 
 /** Free-text fields of the design stage, in the order the screen shows them. */
 export const DESIGN_FIELDS = [
@@ -333,6 +467,8 @@ export type Hub = {
   /** The analysis tab: verdicts and readings of each version's result, and the overall reading
    *  (an agent writes them with `rnote.py analysis`; the person can change them). */
   analysis: Analysis
+  /** The paper tab: its template, plan and sections (the text itself is LaTeX in the project). */
+  paper: Paper
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -424,7 +560,15 @@ function normRef(v: unknown, i: number): Reference | null {
   const title = str(o.title ?? o.name)
   const url = str(o.url ?? o.link)
   if (!title.trim() && !url.trim()) return null
-  return { id: str(o.id) || `r-${i}`, title, url, note: str(o.note ?? o.summary), author: str(o.author) || 'me' }
+  const r: Reference = { id: str(o.id) || `r-${i}`, title, url, note: str(o.note ?? o.summary), author: str(o.author) || 'me', uses: [] }
+  for (const k of ['authors', 'year', 'venue', 'doi', 'arxiv'] as const) {
+    const x = str(o[k]).trim().slice(0, k === 'authors' ? 1000 : 300)
+    if (x) r[k] = x
+  }
+  if (REF_KEY_RE.test(str(o.key))) r.key = str(o.key)
+  if (o.verified === true) r.verified = true
+  r.uses = (Array.isArray(o.uses) ? o.uses : []).map(normRefUse).filter((x): x is RefUse => !!x).slice(0, 100)
+  return r
 }
 
 function normRequest(v: unknown, i: number): AgentRequest | null {
@@ -632,6 +776,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     records: '',
     nextRun: null,
     analysis: emptyAnalysis(),
+    paper: emptyPaper(),
     extra: {}
   }
 }
@@ -687,7 +832,8 @@ export function normalizeHub(input: unknown): Hub {
   hub.records = typeof o.records === 'string' ? o.records : ''
   hub.nextRun = normNextRun(o.nextRun)
   hub.analysis = normAnalysis(o.analysis)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis'].includes(k)) hub.extra[k] = v
+  hub.paper = normPaper(o.paper)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -723,6 +869,11 @@ export function encodeHub(hub: Hub): string {
   if (!analysisEmpty(hub.analysis)) {
     const { summaryBy, ...rest } = hub.analysis
     tail.analysis = summaryBy ? hub.analysis : rest
+  }
+  if (!paperEmpty(hub.paper)) {
+    const { template, upload, planBy, ...rest } = hub.paper
+    // the uploaded template last: one long line
+    tail.paper = { ...rest, ...(planBy ? { planBy } : {}), ...(template ? { template } : {}), ...(upload ? { upload } : {}) }
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
@@ -874,8 +1025,16 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
       summaryBy: pick(base.analysis.summaryBy, outside.analysis.summaryBy, mine.analysis.summaryBy),
       versions: mergeNotes(base.analysis.versions, outside.analysis.versions, mine.analysis.versions) as Record<string, VersionVerdict>
     },
+    paper: mergePaper(base.paper, outside.paper, mine.paper),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
+}
+
+/** Field by field; sections by id, so the person editing one and an agent another both stay. */
+function mergePaper(base: Paper, outside: Paper, mine: Paper): Paper {
+  const out = pickObj({ ...base, sections: [] }, { ...outside, sections: [] }, { ...mine, sections: [] }) as Paper
+  out.sections = mergeList(base.sections, outside.sections, mine.sections)
+  return out
 }
 
 // ------------------------------------------------------------------ server helper

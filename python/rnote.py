@@ -24,6 +24,9 @@ Agents / terminal:
     python .rnote/rnote.py flow                                  # the draft's data-flow graph (pending nodes marked)
     python .rnote/rnote.py flow --node '{"id": "loss", "summary": "CrossEntropy"}'   # write it as the code does it
     python .rnote/rnote.py analysis                              # results: each version's metric and verdict
+    python .rnote/rnote.py ref add --title "..." --url ... --where "설계 · 손실 함수" --what "..."   # a source you read
+    python .rnote/rnote.py paper --setup                         # unpack the paper's LaTeX template into paper/
+    python .rnote/rnote.py paper --refs                          # the paper's citations into the References tab
     python .rnote/rnote.py analysis --version v005 --verdict baseline --note "..."   # the analysis tab's verdict and reading
 
 Long training (hours or days) runs detached from the agent and the terminal:
@@ -1126,6 +1129,482 @@ def edit_analysis(root: str, metric: Optional[str] = None, version: Optional[str
         return True
 
     return _update_hub(root, change)
+
+
+# ---------------------------------------------------------------------------- references
+#
+# One list in project.rnote (design.references): what was read while designing and changing
+# experiments (uses of kind "research": where, and what for) and what the paper cites (kind
+# "paper": the section, and what for, with the BibTeX key). The research note's References tab
+# shows both. Agents record what they consult with `ref add`; `paper --refs` reads the paper's
+# \cite commands and .bib files and keeps the "paper" uses in step with them.
+
+_REF_KEY_RE = re.compile(r"^[A-Za-z0-9_:./+-]{1,100}$")
+
+
+def _norm_title(t: str) -> str:
+    return re.sub(r"[^0-9a-z가-힣]+", " ", (t or "").lower()).strip()
+
+
+def _arxiv_of(text: str) -> str:
+    m = re.search(r"(?:arxiv\.org/(?:abs|pdf)/|arxiv:\s*)(\d{4}\.\d{4,5})", text or "", re.I) or re.match(r"^(\d{4}\.\d{4,5})(v\d+)?$", (text or "").strip())
+    return m.group(1) if m else ""
+
+
+def _doi_of(text: str) -> str:
+    m = re.search(r"(10\.\d{4,9}/[^\s\"'<>]+)", text or "")
+    return m.group(1).rstrip(".,;)").lower() if m else ""
+
+
+def _refs(hub: Dict[str, Any]) -> List[Dict[str, Any]]:
+    design = hub.get("design")
+    if not isinstance(design, dict):
+        hub["design"] = design = {}
+    refs = design.get("references")
+    if not isinstance(refs, list):
+        refs = design["references"] = []
+    return refs
+
+
+def _find_ref(refs: List[Dict[str, Any]], key: str = "", doi: str = "", arxiv: str = "", url: str = "", title: str = "", rid: str = "") -> Optional[Dict[str, Any]]:
+    for r in refs:
+        if not isinstance(r, dict):
+            continue
+        if rid and r.get("id") == rid:
+            return r
+        if key and r.get("key") == key:
+            return r
+        if doi and (r.get("doi", "").lower() == doi or _doi_of(r.get("url", "")) == doi):
+            return r
+        if arxiv and (r.get("arxiv") == arxiv or _arxiv_of(r.get("url", "")) == arxiv):
+            return r
+        if url and r.get("url") and r.get("url").rstrip("/") == url.rstrip("/"):
+            return r
+        if title and _norm_title(r.get("title", "")) == _norm_title(title) and len(_norm_title(title)) > 8:
+            return r
+    return None
+
+
+def _add_use(ref: Dict[str, Any], kind: str, where: str, what: str, by: str) -> bool:
+    uses = ref.get("uses") if isinstance(ref.get("uses"), list) else []
+    ref["uses"] = uses
+    where, what = where.strip()[:200], what.strip()[:1000]
+    if not where and not what:
+        return False
+    for u in uses:
+        if isinstance(u, dict) and u.get("kind", "research") == kind and u.get("where", "") == where:
+            if what and u.get("what") != what:
+                u["what"] = what
+                u.pop("by", None)
+                if by:
+                    u["by"] = by
+                u["at"] = _now()
+                return True
+            return False
+    use = {"kind": kind, "where": where, "what": what, "at": _now()}
+    if by:
+        use["by"] = by
+    uses.append(use)
+    return True
+
+
+def edit_ref(root: str, fields: Dict[str, str], kind: str = "research", where: str = "", what: str = "", target: str = "") -> Dict[str, Any]:
+    """Adds a reference (or finds the one already there by id, key, DOI, arXiv id, URL or title) and
+    records where it was used and what for."""
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                              "There is no research note (.rnote/project.rnote) here; open the research note first."))
+    if fields.get("key") and not _REF_KEY_RE.match(fields["key"]):
+        raise SystemExit(_say(f"BibTeX 키가 올바르지 않아요: {fields['key']!r}", f"Not a valid BibTeX key: {fields['key']!r}"))
+    by = _agent_caller()
+    out: Dict[str, Any] = {}
+
+    def change(hub: Dict[str, Any]) -> bool:
+        refs = _refs(hub)
+        url = fields.get("url", "")
+        doi = (fields.get("doi") or _doi_of(url)).lower()
+        arxiv = fields.get("arxiv") or _arxiv_of(url)
+        ref = _find_ref(refs, rid=target, key=target) if target else _find_ref(refs, fields.get("key", ""), doi, arxiv, url, fields.get("title", ""))
+        if target and not ref:
+            raise SystemExit(_say(f"참고문헌 {target}을(를) 찾지 못했어요.", f"No reference {target}."))
+        changed = False
+        if not ref:
+            if not fields.get("title") and not url:
+                raise SystemExit(_say("새 참고문헌에는 --title이나 --url이 필요해요.", "A new reference needs --title or --url."))
+            ref = {"id": f"r-{uuid.uuid4().hex[:8]}", "title": fields.get("title", ""), "url": url, "note": "", "author": by or "me", "uses": []}
+            refs.append(ref)
+            out["new"] = True
+            changed = True
+        for k in ("title", "url", "authors", "year", "venue", "key", "note"):
+            v = (fields.get(k) or "").strip()
+            if v and ref.get(k) != v and (k != "title" or not ref.get("title") or target or out.get("new")):
+                ref[k] = v
+                changed = True
+        if doi and not ref.get("doi"):
+            ref["doi"] = doi
+            changed = True
+        if arxiv and not ref.get("arxiv"):
+            ref["arxiv"] = arxiv
+            changed = True
+        if fields.get("verified") and not ref.get("verified"):
+            ref["verified"] = True
+            changed = True
+        if _add_use(ref, kind, where, what, by):
+            changed = True
+        out["id"] = ref["id"]
+        out["title"] = ref.get("title") or ref.get("url")
+        return changed
+
+    out["changed"] = _update_hub(root, change)
+    return out
+
+
+def refs_text(root: str, kind: Optional[str] = None) -> str:
+    hub = _read_hub(root) or {}
+    refs = [r for r in ((hub.get("design") or {}).get("references") or []) if isinstance(r, dict)]
+    lines = []
+    for r in refs:
+        uses = [u for u in (r.get("uses") or []) if isinstance(u, dict)]
+        if kind and not any(u.get("kind", "research") == kind for u in uses) and not (kind == "research" and not uses and not r.get("key")):
+            continue
+        head = f"{r.get('id')}  {r.get('title') or r.get('url')}"
+        meta = ", ".join(x for x in (r.get("authors", ""), r.get("venue", ""), r.get("year", "")) if x)
+        lines.append(head + (f"  ({meta})" if meta else "") + (f"  [{r['key']}]" if r.get("key") else "") + (_say("  ✓확인됨", "  ✓verified") if r.get("verified") else ""))
+        if r.get("url"):
+            lines.append(f"    {r['url']}")
+        for u in uses:
+            if kind and u.get("kind", "research") != kind:
+                continue
+            tag = _say("논문", "paper") if u.get("kind") == "paper" else _say("연구", "research")
+            lines.append(f"    - [{tag}] {u.get('where', '')}: {u.get('what', '') or _say('(용도 비어 있음)', '(purpose empty)')}")
+    return "\n".join(lines) or _say("기록된 참고문헌이 없어요.", "No references recorded yet.")
+
+
+# ---------------------------------------------------------------------------- paper
+#
+# The research note's paper tab: the person uploads a LaTeX template (a zip or one .tex) into the
+# note; `paper --setup` unpacks it into the paper's folder (default paper/) on the machine with the
+# project, never over a file already there. The plan and the sections' state live in the note; the
+# text itself is the LaTeX in the folder.
+
+PAPER_SECTION_STATUSES = ("todo", "outline", "draft", "polished")
+_PAPER_SECTION_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+
+
+def _paper(hub: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    p = (hub or {}).get("paper")
+    return p if isinstance(p, dict) else {}
+
+
+def _paper_dir(root: str, paper: Dict[str, Any]) -> str:
+    d = str(paper.get("dir") or "paper").strip().strip("/")
+    parts = d.split("/")
+    if not d or any(x in ("", ".", "..") for x in parts) or d.startswith(".rnote") or not re.match(r"^[A-Za-z0-9_./-]+$", d):
+        d = "paper"
+    return os.path.join(root, *d.split("/"))
+
+
+def _safe_member(name: str) -> Optional[str]:
+    """A zip entry's path inside the folder, or None (absolute, climbing out, odd names)."""
+    name = name.replace("\\", "/")
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or "\x00" in name:
+        return None
+    parts = [x for x in name.split("/") if x not in ("",)]
+    if not parts or any(x in (".", "..") for x in parts) or parts[0] == "__MACOSX" or parts[-1].startswith("._") or parts[-1] == ".DS_Store":
+        return None
+    return "/".join(parts)
+
+
+def unpack_template(root: str, force: bool = False) -> Dict[str, Any]:
+    """Unpacks the template the note holds into the paper's folder; files already there stay
+    unless `force`. A zip whose entries all sit in one folder loses that folder."""
+    import io
+    import zipfile
+
+    root = os.path.abspath(root)
+    hub = _read_hub(root)
+    paper = _paper(hub)
+    up = paper.get("upload") if isinstance(paper.get("upload"), dict) else None
+    tpl = paper.get("template") if isinstance(paper.get("template"), dict) else None
+    dest = _paper_dir(root, paper)
+    out: Dict[str, Any] = {"dir": os.path.relpath(dest, root), "written": [], "kept": [], "skipped": []}
+    if not up:
+        out["state"] = "unpacked" if tpl and tpl.get("unpacked") else "none"
+        return out
+    try:
+        data = base64.b64decode(up.get("data") or "", validate=False)
+    except (ValueError, TypeError):
+        raise SystemExit(_say("올린 양식을 읽지 못했어요. 연구노트에서 다시 올려 주세요.", "Can't read the uploaded template; upload it again in the research note."))
+    entries: List[tuple] = []
+    if up.get("kind") == "tex":
+        entries.append((_safe_member(os.path.basename(str(up.get("name") or "main.tex"))) or "main.tex", data))
+    else:
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:
+            raise SystemExit(_say("올린 양식이 zip 파일이 아니에요.", "The uploaded template isn't a zip file."))
+        total = 0
+        for info in zf.infolist()[:2000]:
+            if info.is_dir():
+                continue
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:  # a symbolic link
+                out["skipped"].append(info.filename)
+                continue
+            name = _safe_member(info.filename)
+            if not name or info.file_size > 50 * 1024 * 1024:
+                out["skipped"].append(info.filename)
+                continue
+            total += info.file_size
+            if total > 200 * 1024 * 1024:
+                raise SystemExit(_say("양식이 풀면 너무 커요.", "The template is too big unpacked."))
+            entries.append((name, zf.read(info)))
+        # one folder around everything: drop it
+        tops = {n.split("/", 1)[0] for n, _ in entries}
+        if len(tops) == 1 and all("/" in n for n, _ in entries):
+            entries = [(n.split("/", 1)[1], b) for n, b in entries]
+    real_dest = os.path.realpath(root)
+    os.makedirs(dest, exist_ok=True)
+    if not os.path.realpath(dest).startswith(real_dest + os.sep):
+        raise SystemExit(_say("논문 폴더가 프로젝트 밖을 가리켜요.", "The paper folder points outside the project."))
+    for name, body in entries:
+        path = os.path.join(dest, *name.split("/"))
+        parent = os.path.dirname(path)
+        os.makedirs(parent, exist_ok=True)
+        if not os.path.realpath(parent).startswith(os.path.realpath(dest)):
+            out["skipped"].append(name)
+            continue
+        if os.path.lexists(path) and (not force or os.path.islink(path)):
+            out["kept"].append(name)
+            continue
+        with open(path, "wb") as f:
+            f.write(body)
+        out["written"].append(name)
+
+    def change(h: Dict[str, Any]) -> bool:
+        p = _paper(h)
+        if not p.get("upload"):
+            return False
+        p.pop("upload", None)
+        t = p.get("template") if isinstance(p.get("template"), dict) else {}
+        t["unpacked"] = _now()
+        p["template"] = t
+        h["paper"] = p
+        return True
+
+    _update_hub(root, change)
+    out["state"] = "unpacked"
+    return out
+
+
+def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[Any]] = None, remove: Optional[List[str]] = None) -> bool:
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요.", "There is no research note (.rnote/project.rnote)."))
+    by = _agent_caller()
+    clean = []
+    for raw in sections or []:
+        if not isinstance(raw, dict) or not _PAPER_SECTION_ID_RE.match(str(raw.get("id") or "")):
+            raise SystemExit(_say(f"섹션은 id가 있는 JSON 객체여야 해요: {raw!r}", f"A section is a JSON object with an id: {raw!r}"))
+        if "status" in raw and raw["status"] not in PAPER_SECTION_STATUSES:
+            raise SystemExit(_say(f"섹션 상태는 {', '.join(PAPER_SECTION_STATUSES)} 중 하나예요.", f"A section status is one of {', '.join(PAPER_SECTION_STATUSES)}."))
+        clean.append(raw)
+
+    def change(hub: Dict[str, Any]) -> bool:
+        p = dict(_paper(hub))
+        before = json.dumps(p, sort_keys=True)
+        if plan is not None:
+            p["plan"] = plan.strip()[:40000]
+            if p["plan"] and by:
+                p["planBy"] = by
+            else:
+                p.pop("planBy", None)
+        secs = [x for x in (p.get("sections") or []) if isinstance(x, dict)]
+        for raw in clean:
+            at = next((i for i, x in enumerate(secs) if x.get("id") == raw["id"]), None)
+            sec = dict(secs[at]) if at is not None else {"id": raw["id"], "title": raw["id"], "status": "todo", "note": ""}
+            for k in ("title", "note"):
+                if k in raw:
+                    sec[k] = str(raw[k]).strip()[:4000 if k == "note" else 200]
+            if "status" in raw:
+                sec["status"] = raw["status"]
+            sec.pop("by", None)
+            if by:
+                sec["by"] = by
+            if at is None:
+                secs.append(sec)
+            else:
+                secs[at] = sec
+        if remove:
+            secs = [x for x in secs if x.get("id") not in remove]
+        p["sections"] = secs
+        if json.dumps(p, sort_keys=True) == before:
+            return False
+        hub["paper"] = p
+        return True
+
+    return _update_hub(root, change)
+
+
+_CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*\*?|nocite)\s*(?:\[[^\]]*\]\s*){0,2}\{([^}]*)\}")
+_SECTION_RE = re.compile(r"\\(?:section|chapter)\*?\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+
+
+def _strip_comments(text: str) -> str:
+    return re.sub(r"(?<!\\)%.*", "", text)
+
+
+def paper_cites(folder: str) -> Dict[str, List[str]]:
+    """Each cited key and the sections (in order) citing it, from the folder's .tex files."""
+    found: Dict[str, List[str]] = {}
+    for dirpath, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in sorted(files):
+            if not name.endswith(".tex"):
+                continue
+            try:
+                with open(os.path.join(dirpath, name), "r", encoding="utf-8", errors="replace") as f:
+                    text = _strip_comments(f.read())
+            except OSError:
+                continue
+            section = os.path.splitext(name)[0]
+            events = [(m.start(), "s", m.group(1).strip()) for m in _SECTION_RE.finditer(text)]
+            events += [(m.start(), "a", "Abstract") for m in re.finditer(r"\\begin\{abstract\}", text)]
+            events += [(m.start(), "c", m.group(1)) for m in _CITE_RE.finditer(text)]
+            for _, kind, val in sorted(events):
+                if kind in ("s", "a"):
+                    section = re.sub(r"\s+", " ", val)[:200] or section
+                    continue
+                for key in (k.strip() for k in val.split(",")):
+                    if key and key != "*" and _REF_KEY_RE.match(key):
+                        lst = found.setdefault(key, [])
+                        if section not in lst:
+                            lst.append(section)
+    return found
+
+
+def _bib_field(body: str, name: str) -> str:
+    m = re.search(r"(?<![a-zA-Z])" + name + r"\s*=\s*", body, re.I)
+    if not m:
+        return ""
+    i = m.end()
+    if i < len(body) and body[i] == "{":
+        depth, j = 0, i
+        while j < len(body):
+            if body[j] == "{":
+                depth += 1
+            elif body[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        val = body[i + 1:j]
+    elif i < len(body) and body[i] == '"':
+        j = body.find('"', i + 1)
+        val = body[i + 1:j if j > 0 else len(body)]
+    else:
+        val = re.match(r"[^,\n}]*", body[i:]).group(0)
+    return re.sub(r"\s+", " ", val.replace("{", "").replace("}", "")).strip()
+
+
+def paper_bib(folder: str) -> Dict[str, Dict[str, str]]:
+    """The entries of the folder's .bib files, by key."""
+    out: Dict[str, Dict[str, str]] = {}
+    for dirpath, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if not name.endswith(".bib"):
+                continue
+            try:
+                with open(os.path.join(dirpath, name), "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for m in re.finditer(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", text):
+                if m.group(1).lower() in ("comment", "string", "preamble"):
+                    continue
+                nxt = text.find("\n@", m.end())
+                body = text[m.end(): nxt if nxt > 0 else len(text)]
+                e = {k: _bib_field(body, k) for k in ("title", "author", "year", "journal", "booktitle", "url", "doi", "eprint")}
+                out.setdefault(m.group(2), e)
+    return out
+
+
+def sync_paper_refs(root: str) -> Dict[str, Any]:
+    """Brings the "paper" uses of the references in step with the paper: each cited key gets a
+    reference (from its .bib entry when new) with one use per citing section, keeping the purpose
+    already written; uses of sections that no longer cite it go."""
+    root = os.path.abspath(root)
+    folder = _paper_dir(root, _paper(_read_hub(root)))
+    cites = paper_cites(folder) if os.path.isdir(folder) else {}
+    bib = paper_bib(folder) if os.path.isdir(folder) else {}
+    by = _agent_caller()
+    out: Dict[str, Any] = {"cited": len(cites), "missingBib": sorted(k for k in cites if k not in bib), "noPurpose": [], "added": []}
+
+    def change(hub: Dict[str, Any]) -> bool:
+        refs = _refs(hub)
+        before = json.dumps(refs, sort_keys=True)
+        for key, sections in cites.items():
+            e = bib.get(key, {})
+            ref = _find_ref(refs, key=key) or _find_ref(refs, doi=(e.get("doi") or "").lower(), arxiv=_arxiv_of(e.get("eprint") or e.get("url") or ""), title=e.get("title", ""))
+            if not ref:
+                ref = {"id": f"r-{uuid.uuid4().hex[:8]}", "title": e.get("title") or key, "url": e.get("url") or (f"https://doi.org/{e['doi']}" if e.get("doi") else ""), "note": "", "author": by or "me", "uses": []}
+                refs.append(ref)
+                out["added"].append(key)
+            ref["key"] = key
+            for src, dst in (("author", "authors"), ("year", "year"), ("doi", "doi")):
+                if e.get(src) and not ref.get(dst):
+                    ref[dst] = e[src][:1000]
+            ax = _arxiv_of(e.get("eprint") or "") or _arxiv_of(e.get("url") or "")
+            if ax and not ref.get("arxiv"):
+                ref["arxiv"] = ax
+            venue = e.get("booktitle") or e.get("journal")
+            if venue and not ref.get("venue"):
+                ref["venue"] = venue[:300]
+            uses = [u for u in (ref.get("uses") or []) if isinstance(u, dict)]
+            keep = [u for u in uses if u.get("kind", "research") != "paper" or u.get("where") in sections]
+            have = {u.get("where") for u in keep if u.get("kind") == "paper"}
+            for sec in sections:
+                if sec not in have:
+                    keep.append({"kind": "paper", "where": sec, "what": "", "at": _now()})
+            ref["uses"] = keep
+            if any(u.get("kind") == "paper" and not u.get("what") for u in keep):
+                out["noPurpose"].append(key)
+        # references no longer cited lose their paper uses; one left with nothing (no other use, no
+        # note) came from the paper alone and goes with it
+        for ref in list(refs):
+            if isinstance(ref, dict) and ref.get("key") and ref["key"] not in cites:
+                uses = [u for u in (ref.get("uses") or []) if isinstance(u, dict)]
+                ref["uses"] = [u for u in uses if u.get("kind", "research") != "paper"]
+                if not ref["uses"] and not str(ref.get("note") or "").strip():
+                    refs.remove(ref)
+                    out.setdefault("dropped", []).append(ref["key"])
+        return json.dumps(refs, sort_keys=True) != before
+
+    _update_hub(root, change)
+    return out
+
+
+def paper_text(root: str) -> str:
+    hub = _read_hub(root)
+    p = _paper(hub)
+    folder = _paper_dir(root, p)
+    t = p.get("template") if isinstance(p.get("template"), dict) else None
+    lines = [_say("논문 폴더: ", "Paper folder: ") + os.path.relpath(folder, root) + ("" if os.path.isdir(folder) else _say(" (아직 없음)", " (not there yet)"))]
+    lines.append(_say("언어: ", "Language: ") + ("한국어" if p.get("lang") == "ko" else "English") + (f" · {p['venue']}" if p.get("venue") else ""))
+    if t:
+        state = _say("풀기 전: rnote.py paper --setup", "not unpacked yet: rnote.py paper --setup") if p.get("upload") else _say("풀림 ", "unpacked ") + str(t.get("unpacked", ""))
+        lines.append(_say("양식: ", "Template: ") + f"{t.get('name')} · main {t.get('main')} · {len(t.get('files') or [])} files · {state}")
+    else:
+        lines.append(_say("양식: 없음 (연구노트의 논문 작성 탭에서 LaTeX 양식을 올려요)", "Template: none (upload a LaTeX template in the research note's Paper tab)"))
+    if p.get("guide"):
+        lines += ["", _say("학회 규칙:", "Venue rules:"), str(p["guide"])]
+    lines += ["", _say("논문 구성", "Plan") + (f" ({p['planBy']})" if p.get("planBy") else "") + ":", str(p.get("plan") or _say("(아직 없음)", "(none yet)")), "", _say("섹션:", "Sections:")]
+    for sec in p.get("sections") or []:
+        if isinstance(sec, dict):
+            lines.append(f"  {sec.get('id')} [{sec.get('status', 'todo')}] {sec.get('title')}" + (f" — {sec['note']}" if sec.get("note") else ""))
+    if not p.get("sections"):
+        lines.append(_say("  (아직 없음)", "  (none yet)"))
+    return "\n".join(lines)
 
 
 def _take_notes(root: str, vid: str) -> Dict[str, Any]:
@@ -3291,6 +3770,13 @@ def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> 
         with open(os.path.join(d["base"], "AGENT_GUIDE.md"), "w", encoding="utf-8") as f:
             f.write(text)
         done.append(".rnote/AGENT_GUIDE.md")
+    paper_guide = os.path.join(templates, "PAPER_GUIDE.md")
+    if os.path.exists(paper_guide):
+        with open(paper_guide, "r", encoding="utf-8") as f:
+            text = f.read()
+        with open(os.path.join(d["base"], "PAPER_GUIDE.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        done.append(".rnote/PAPER_GUIDE.md")
     ignore = os.path.join(d["base"], ".gitignore")
     if not os.path.exists(ignore):
         with open(ignore, "w", encoding="utf-8") as f:
@@ -3435,6 +3921,72 @@ def cmd_draft(args: argparse.Namespace) -> None:
                    f"The code is back as it was in {rec['parent']}; the code before is kept at {restored['backup']}."))
     if args.json:
         print(json.dumps(rec, ensure_ascii=False))
+
+
+def cmd_ref(args: argparse.Namespace) -> None:
+    """Lists references, or records one and where it was used."""
+    root = os.path.abspath(args.root)
+    fields = {k: getattr(args, k) or "" for k in ("title", "url", "authors", "year", "venue", "doi", "arxiv", "key", "note")}
+    if args.verified:
+        fields["verified"] = "1"
+    if args.action == "list":
+        print(refs_text(root, "paper" if args.paper else ("research" if args.research else None)))
+        return
+    if args.action == "use" and not args.id:
+        raise SystemExit(_say("ref use에는 참고문헌 id나 BibTeX 키가 필요해요.", "ref use needs a reference id or BibTeX key."))
+    if args.action == "use" and not (args.where or args.what or any(fields.values())):
+        raise SystemExit(_say("--where와 --what(또는 고칠 정보)을 적어 주세요.", "Give --where and --what (or details to change)."))
+    out = edit_ref(root, fields, "paper" if args.paper else "research", args.where or "", args.what or "", args.id or "")
+    print(_say(f"참고문헌을 적었어요: {out.get('id')} {out.get('title')}" if out.get("changed") else f"바뀐 것이 없어요: {out.get('id')} {out.get('title')}",
+               f"Recorded the reference: {out.get('id')} {out.get('title')}" if out.get("changed") else f"Nothing changed: {out.get('id')} {out.get('title')}"))
+
+
+def cmd_paper(args: argparse.Namespace) -> None:
+    """The paper tab: shows the paper's state, unpacks the template, writes the plan and sections,
+    and keeps the cited references in step with the LaTeX."""
+    root = os.path.abspath(args.root)
+    did = False
+    if args.setup:
+        out = unpack_template(root, args.force)
+        did = True
+        if out["state"] == "none":
+            print(_say("올라온 양식이 없어요. 연구노트의 논문 작성 탭에서 LaTeX 양식(zip 또는 .tex)을 올려 달라고 하세요.",
+                       "No template uploaded; ask the researcher to upload a LaTeX template (zip or .tex) in the research note's Paper tab."))
+        elif not out["written"] and not out["kept"]:
+            print(_say(f"양식은 이미 {out['dir']}/에 풀려 있어요.", f"The template is already unpacked in {out['dir']}/."))
+        else:
+            print(_say(f"양식을 {out['dir']}/에 풀었어요: 새 파일 {len(out['written'])}개", f"Unpacked the template into {out['dir']}/: {len(out['written'])} new files")
+                  + (_say(f", 이미 있어 그대로 둔 파일 {len(out['kept'])}개", f", {len(out['kept'])} already there kept") if out["kept"] else "")
+                  + (_say(f", 건너뜀 {len(out['skipped'])}개", f", {len(out['skipped'])} skipped") if out["skipped"] else "") + ".")
+    plan = args.plan
+    if plan == "-":
+        plan = sys.stdin.read()
+    sections = []
+    for raw in args.section or []:
+        try:
+            got = json.loads(raw)
+        except ValueError as exc:
+            raise SystemExit(_say(f"--section은 JSON이어야 해요: {exc}", f"--section must be JSON: {exc}"))
+        sections += got if isinstance(got, list) else [got]
+    if plan is not None or sections or args.remove_section:
+        changed = edit_paper(root, plan, sections, args.remove_section or [])
+        print(_say("논문 구성을 적었어요." if changed else "바뀐 것이 없어요.", "Wrote the paper plan." if changed else "Nothing changed."))
+        did = True
+    if args.refs:
+        out = sync_paper_refs(root)
+        did = True
+        print(_say(f"논문에서 인용 {out['cited']}개를 읽어 참고문헌 탭에 맞췄어요.", f"Read {out['cited']} cited keys from the paper into the References tab.")
+              + (_say(f" 새로 더한 문헌: {', '.join(out['added'])}.", f" Added: {', '.join(out['added'])}.") if out["added"] else ""))
+        if out.get("dropped"):
+            print(_say("  더는 인용하지 않아 뺀 문헌: ", "  No longer cited, removed: ") + ", ".join(out["dropped"]))
+        if out["missingBib"]:
+            print(_say("  .bib에 없는 키: ", "  Keys missing from the .bib files: ") + ", ".join(out["missingBib"]))
+        if out["noPurpose"]:
+            print(_say("  용도가 비어 있는 인용: ", "  Citations with no purpose yet: ") + ", ".join(out["noPurpose"])
+                  + _say("\n  → rnote.py ref use <키> --paper --where \"<섹션>\" --what \"<이 문헌을 왜 인용했는지>\"",
+                         "\n  → rnote.py ref use <key> --paper --where \"<section>\" --what \"<why it is cited>\""))
+    if not did:
+        print(paper_text(root))
 
 
 def cmd_analysis(args: argparse.Namespace) -> None:
@@ -3632,6 +4184,34 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--person", action="store_true", help=argparse.SUPPRESS)  # the research note's "New version"
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_draft)
+
+    sp = sub.add_parser("ref", help="references: list them, or record one you read or cited and what for (the research note's References tab)")
+    sp.add_argument("action", nargs="?", choices=["list", "add", "use"], default="list")
+    sp.add_argument("id", nargs="?", help="ref use: the reference's id or BibTeX key")
+    sp.add_argument("--title")
+    sp.add_argument("--url")
+    sp.add_argument("--authors")
+    sp.add_argument("--year")
+    sp.add_argument("--venue")
+    sp.add_argument("--doi")
+    sp.add_argument("--arxiv")
+    sp.add_argument("--key", help="its BibTeX key in the paper")
+    sp.add_argument("--note", help="what it is about, in a line")
+    sp.add_argument("--verified", action="store_true", help="you checked it exists as written (title, authors, year)")
+    sp.add_argument("--where", help="where it was used: '설계 · 손실 함수', 'v009', 'Introduction'...")
+    sp.add_argument("--what", help="what it was used for, in a sentence")
+    sp.add_argument("--paper", action="store_true", help="a citation in the paper (default: something read for the research)")
+    sp.add_argument("--research", action="store_true", help="list: only what was read for the research")
+    sp.set_defaults(func=cmd_ref)
+
+    sp = sub.add_parser("paper", help="the paper tab: show its state, unpack the template, write the plan and sections, sync citations")
+    sp.add_argument("--setup", action="store_true", help="unpack the uploaded LaTeX template into the paper folder (files already there stay)")
+    sp.add_argument("--force", action="store_true", help="with --setup: overwrite files already there")
+    sp.add_argument("--plan", help="the paper's story: title, main claim, contributions, which results show them ('-' reads stdin)")
+    sp.add_argument("--section", action="append", metavar="JSON", help='add or change a section: {"id": "intro", "title": "Introduction", "status": "draft", "note": "..."}')
+    sp.add_argument("--remove-section", action="append", metavar="ID")
+    sp.add_argument("--refs", action="store_true", help="read the paper's \\cite commands and .bib files into the References tab")
+    sp.set_defaults(func=cmd_paper)
 
     sp = sub.add_parser("analysis", help="results for the analysis tab: each version's main metric and verdict; or write verdicts and readings")
     sp.add_argument("--metric", help="the metric results are compared by ('' for the one most versions report)")

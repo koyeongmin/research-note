@@ -11,5 +11,6 @@ This project records its experiment history, version by version, in `.rnote/`.
 - Don't start training yourself, even when asked: prepare it with `python .rnote/rnote.py prepare --title "..." -- python train.py ...` (it fills the research note's start form) and ask the person to check the settings and start it. Smoke tests: `rnote.py run --trial ...` (no version, nothing locked). Don't hold on waiting for a run to finish; check it with `python .rnote/rnote.py job <id>`.
 - Gather hyperparameters into one config file (e.g. `configs/train.yaml`) that the training code reads, and register it with `python .rnote/rnote.py config <path>`. The person sees and changes the values in the research note.
 - When an experiment has a result, update the same version with `python .rnote/rnote.py update <version> --status ... --result ...`.
+- When you consult a paper or resource during the research, record it with `python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<where>" --what "<what for>"` (verified literature only). Write the paper in the uploaded LaTeX template, following `.rnote/PAPER_GUIDE.md`.
 - Full rules and examples: `.rnote/AGENT_GUIDE.md`
 <!-- rnote:end -->

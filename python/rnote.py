@@ -4796,7 +4796,18 @@ def make_artifact(root: str, kind: str, versions: Optional[List[str]] = None, me
     runs = list_runs(root)
     group = ARTIFACT_KINDS[kind]
     if kind in ("curves", "compare") and not metrics:
-        metrics = ([m for m in _metric_bases([_headline(v, [r for r in runs if r.get("version") == v["id"]]) for v in vs]) if m not in _ART_AXES] or [""])[:1]
+        bases = [m for m in _metric_bases([_headline(v, [r for r in runs if r.get("version") == v["id"]]) for v in vs]) if m not in _ART_AXES]
+        if kind == "curves":
+            # a curve needs a metric logged during training: the main one if it was, else a validation one
+            logged = []
+            for v in vs:
+                for r in _finished(runs, v["id"]):
+                    for p in r.get("metrics") or []:
+                        for k in p if isinstance(p, dict) else []:
+                            if k not in ("t", *_ART_AXES) and _num(p.get(k)) is not None and k not in logged:
+                                logged.append(k)
+            bases = [m for m in bases if m in logged] or [m for m in logged if _VAL_RE.search(m)] or logged
+        metrics = (bases or [""])[:1]
         if not metrics[0]:
             raise SystemExit(_say("어떤 지표를 그릴지 --metric 으로 정해 주세요.", "Say which metric to draw with --metric."))
     if kind == "samples" and not name:

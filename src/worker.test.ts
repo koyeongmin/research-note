@@ -429,3 +429,43 @@ test("a request from another project's note never starts an agent in the focused
   assert.equal(host.callsOf('agent.launch').length, 1)
   await worker.deactivate()
 })
+
+test('a new project in an empty folder gets an empty note, once; nothing else does', async () => {
+  const dir = await makeProject({ setup: false })
+  const at = async (name: string, file?: string) => {
+    await fs.mkdir(join(dir, name))
+    if (file) await fs.writeFile(join(dir, name, file), '')
+    return join(dir, name)
+  }
+  const paths = { old: await at('old'), fresh: await at('fresh'), code: await at('code', 'a.py'), hidden: await at('hidden', '.env'), tree: await at('tree'), remote: await at('remote') }
+  const row = (id: keyof typeof paths, extra = {}) => ({ id, kind: 'folder' as const, name: id, path: paths[id], branch: null, hostId: 'local', ...extra })
+  const host = (storage: Record<string, unknown>) =>
+    mockHost({
+      storage: { lang: 'ko', ...storage } as never,
+      results: {
+        'workspace.readContext': null,
+        'workspace.list': { workspaces: [row('old'), row('fresh'), row('code'), row('hidden'), row('tree', { kind: 'worktree' }), row('remote', { hostId: 'runtime:gpu' })], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+  const made = async () => {
+    const out: string[] = []
+    for (const [id, path] of Object.entries(paths)) if (await fs.access(join(path, '.rnote/project.rnote')).then(() => true, () => false)) out.push(id)
+    return out
+  }
+  const pass = async (storage: Record<string, unknown>, done: () => Promise<boolean>) => {
+    const worker = await mountWorker(main, { host: host(storage) })
+    for (let i = 0; i < 100 && !(await done()); i++) await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setTimeout(r, 200)) // room for a note that should not be made
+    await worker.deactivate()
+  }
+  // the first pass ever only remembers what is there
+  await pass({}, async () => false)
+  assert.deepEqual(await made(), [])
+  await pass({ knownProjects: ['old'] }, async () => (await made()).length > 0)
+  assert.deepEqual(await made(), ['fresh'])
+  // removed by the person: it stays removed
+  await fs.rm(join(paths.fresh, '.rnote'), { recursive: true })
+  await pass({ knownProjects: ['old', 'fresh', 'code', 'hidden'] }, async () => false)
+  assert.deepEqual(await made(), [])
+})

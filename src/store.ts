@@ -110,6 +110,15 @@ export async function hasDir(root: string): Promise<boolean> {
   return exists(paths(root).base)
 }
 
+/** A folder that is there and holds nothing at all, hidden files included. */
+export async function isEmptyDir(root: string): Promise<boolean> {
+  try {
+    return (await fs.readdir(root)).length === 0
+  } catch {
+    return false
+  }
+}
+
 /** Creates .rnote/project.rnote if missing; returns true when it made it. */
 export async function ensureHub(root: string): Promise<boolean> {
   const p = paths(root)

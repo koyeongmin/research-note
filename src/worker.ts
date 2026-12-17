@@ -199,7 +199,11 @@ let hubDebounce: ReturnType<typeof setTimeout> | null = null
 const helperWatches = new Map<string, FSWatcher>()
 const helperDebounce = new Map<string, ReturnType<typeof setTimeout>>()
 let helperTimer: ReturnType<typeof setInterval> | null = null
+let seedTimer: ReturnType<typeof setInterval> | null = null
 const HELPER_RESCAN_MS = 15000
+const NEW_PROJECT_MS = 5000
+/** The folder projects on this computer already looked at once (workspace ids). */
+const KNOWN_KEY = 'knownProjects'
 /** Launches this plugin started with a model/effort, waiting for their agent.launch.before hook. */
 const pendingLaunches: { agent: AgentId; workspaceId: string; choice: ModelChoice; at: number }[] = []
 const PENDING_LAUNCH_MS = 30000
@@ -1093,8 +1097,43 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * A PC can't create files in a server's project, so a project new to this computer gets its empty
+   * note here: only a folder with nothing in it, and only the first time it is listed (a note the
+   * person removes stays removed). The first pass ever only remembers what is already there.
+   */
+  let seeding = false
+  async function seedNewProjects(): Promise<void> {
+    if (seeding) return
+    seeding = true
+    try {
+      const { workspaces, truncated } = await orca.host.call('workspace.list')
+      const here = workspaces.filter((w) => w.kind === 'folder' && w.path && (!w.hostId || w.hostId === 'local') && !isWslPath(w.path))
+      const stored = await orca.storage.get(KNOWN_KEY)
+      const known = Array.isArray(stored) ? new Set(stored.map(String)) : null
+      const fresh = here.filter((w) => !known?.has(w.id))
+      const gone = !truncated && here.length > 0 && !!known && [...known].some((id) => !here.some((w) => w.id === id))
+      if (gen !== generation || (known && !fresh.length && !gone)) return
+      await orca.storage.set(KNOWN_KEY, [...new Set([...(known && !gone ? known : []), ...here.map((w) => w.id)])])
+      let made = false
+      for (const w of known ? fresh : []) {
+        if (!(await store.isEmptyDir(w.path))) continue
+        await store.ensureHub(w.path)
+        made = true
+        log(`helper: started a note in the new project ${w.path}`)
+      }
+      if (made) await helperScan() // watched and stamped before a PC opens it
+    } catch (e) {
+      log(`new projects: ${message(e)}`)
+    } finally {
+      seeding = false
+    }
+  }
+
   void helperScan()
   helperTimer = setInterval(() => void helperScan(), HELPER_RESCAN_MS)
+  void seedNewProjects()
+  seedTimer = setInterval(() => void seedNewProjects(), NEW_PROJECT_MS)
 
   orca.events.on('workspace.changed', async () => {
     try {
@@ -1109,6 +1148,8 @@ export function deactivate(): void {
   generation++
   if (helperTimer) clearInterval(helperTimer)
   helperTimer = null
+  if (seedTimer) clearInterval(seedTimer)
+  seedTimer = null
   for (const w of helperWatches.values()) w.close()
   helperWatches.clear()
   for (const tm of helperDebounce.values()) clearTimeout(tm)

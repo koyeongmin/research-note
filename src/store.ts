@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, rnotePy } from './generated/assets'
+import { docFileName, type DesignDoc } from './docs'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
 import { cleanNoteDir, encodeNotes, normNotes, noteDirProblem, NOTES_FILE, type NoteEntry } from './notes'
@@ -695,6 +696,30 @@ export async function listNotes(projectRoot: string): Promise<NoteEntry[]> {
     const root = noteRoot(projectRoot, n.dir)
     const hub = root ? await readHub(root) : null
     if (hub) out.push({ dir: n.dir, title: hub.title.trim() || n.title, createdAt: hub.createdAt || n.createdAt })
+  }
+  return out
+}
+
+/**
+ * Writes the PDFs the note carries into .rnote/docs/ (a design document rides in the note until
+ * the machine with the project has it). Returns each written document's path, by id. A
+ * .rnote/docs that is a link is not written through.
+ */
+export async function writeDocs(root: string, docs: DesignDoc[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const todo = docs.filter((d) => d.kind === 'pdf' && d.data)
+  if (!todo.length) return out
+  const dir = join(paths(root).base, 'docs')
+  await fs.mkdir(dir, { recursive: true })
+  if ((await fs.lstat(dir)).isSymbolicLink()) return out
+  for (const d of todo) {
+    const name = docFileName(d)
+    try {
+      await fs.writeFile(join(dir, name), Buffer.from(d.data, 'base64'))
+      out.set(d.id, `.rnote/docs/${name}`)
+    } catch {
+      // left in the note: rnote.py writes it when the agent reads it
+    }
   }
   return out
 }

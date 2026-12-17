@@ -54,6 +54,7 @@ import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '
 import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMarkdown, stageSkill, type Skill } from '../src/skills'
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { noteDirProblem, noteLabel, suggestNoteDir } from '../src/notes'
+import { decodeText, DOC_OFFICE_MAX, DOC_PDF_MAX, DOC_TEXT_FILE_MAX, DOC_TEXT_MAX, docKind, docsInUse, DOCS_MAX, DOCS_TEXT_TOTAL_MAX, newDocId, officeParts, officeText, tidyText, type DesignDoc } from '../src/docs'
 import { allTasks, defaultTaskFile, fillAgent, PLACE_STAGE, stageTaskIds, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
@@ -171,6 +172,9 @@ const ui = {
   noteForm: null as null | { title: string; dir: string; error: string; busy: boolean },
   /** New notes this screen queued for the server helper: request id → folder to open once made. */
   noteWait: new Map<string, string>(),
+  /** The design documents' card: a file dragged over it, and the document shown in full. */
+  docDrag: false,
+  docOpen: '' as string,
   /** A reset waiting for "really?" (inline, since isolated frames may not show confirm()). */
   confirm: null as null | ResetKind,
   /** What a reset removed, for its Undo (Orca keeps no undo history for custom editors). */
@@ -451,9 +455,9 @@ function tasks(): SkillTask[] {
  * like a message: it already knows the conversation, so nothing is sent again; with no agent
  * waiting, the request starts the conversation's agent.
  */
-function sendTask(task: SkillTask): void {
+function sendTask(task: SkillTask, extra = ''): void {
   if (!editable()) return
-  const text = `[${fillAgent(task.title, AGENT_NAME[ui.agent])}] ${fillAgent(task.body, AGENT_NAME[ui.agent])}`
+  const text = `[${fillAgent(task.title, AGENT_NAME[ui.agent])}] ${fillAgent(task.body, AGENT_NAME[ui.agent])}${extra ? `\n\n${extra}` : ''}`
   update((d) => {
     d.design.chat.push({ id: newId('m'), role: 'me', text, createdAt: new Date().toISOString(), task: task.id, ...tabOf() })
   })
@@ -812,11 +816,14 @@ function skill(): Skill {
 
 function startScreen(): HTMLElement {
   const name = AGENT_NAME[ui.agent]
-  const begin = (talk: boolean) => {
+  const fromDocs = tasks().find((x) => x.id === 'docs' && !x.hidden)
+  const withDocs = !!fromDocs && docsInUse(hub.docs).length > 0
+  const begin = (talk: boolean | 'docs') => {
     const seed = ui.seed.trim()
     ui.seed = ''
     ui.started = true
-    if (talk) {
+    if (talk === 'docs' && fromDocs) sendTask(fromDocs, seed ? t('h.start.docsSeed', { seed }) : '')
+    else if (talk) {
       if (seed) sendChat(seed)
       else void chatTurn()
     } else {
@@ -837,10 +844,12 @@ function startScreen(): HTMLElement {
     ),
     h('label', { class: 'startlabel' }, h('span', null, t('h.start.seedLabel'))),
     textarea('seed', ui.seed, t('h.start.placeholder'), (v) => { ui.seed = v }, 4),
+    docsStrip(),
     h(
       'div',
       { class: 'startactions' },
-      button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t('h.start.meeting', { agent: name })], () => begin(true), 'btn primary', { disabled: !editable() }),
+      withDocs ? button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t('h.start.docs', { agent: name })], () => begin('docs'), 'btn primary', { disabled: !editable() }) : null,
+      button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t('h.start.meeting', { agent: name })], () => begin(true), withDocs ? 'btn' : 'btn primary', { disabled: !editable() }),
       button(t('h.start.manual'), () => begin(false), 'btn', { disabled: !editable() })
     ),
     h('p', { class: 'muted small' }, t('h.start.note', { agent: name, skill: skill().title })),
@@ -1612,6 +1621,143 @@ function legacySection(): HTMLElement | null {
  * with the selected node's details under it (left) and the conversation (right), so the design can
  * be read, edited and talked about at the same time.
  */
+// ------------------------------------------------------------------ design documents
+// Files from outside (a design brief written with another AI, an earlier proposal) the design
+// starts from. The note keeps their text; a PDF rides along until the project's machine writes it
+// into .rnote/docs/. Every request names the ones marked for the AI (prompts.ts docsBlock).
+
+/** Reads a chosen or dropped file into a design document (its text, or a PDF's bytes). */
+async function readDoc(file: File): Promise<{ doc: DesignDoc; cut: boolean }> {
+  const kind = docKind(file.name)
+  if (kind === 'old') throw new Error(t('h.docs.old'))
+  if (!kind) throw new Error(t('h.docs.badType'))
+  const doc: DesignDoc = { id: newDocId(), name: file.name.slice(0, 200), kind, size: file.size, addedAt: new Date().toISOString(), note: '', use: true, text: '', data: '', file: '' }
+  const max = kind === 'pdf' ? DOC_PDF_MAX : kind === 'text' ? DOC_TEXT_FILE_MAX : DOC_OFFICE_MAX
+  if (file.size > max) throw new Error(t('h.docs.tooBig', { mb: Math.round(max / MB) }))
+  const buf = await file.arrayBuffer()
+  if (kind === 'pdf') {
+    doc.data = toBase64(buf)
+    return { doc, cut: false }
+  }
+  let text = ''
+  if (kind === 'text') text = decodeText(new Uint8Array(buf))
+  else {
+    const limits = { maxBytes: DOC_OFFICE_MAX, entryMax: 16 * MB }
+    const parts = officeParts(kind, listZip(buf, limits).map((x) => x.path))
+    const got = await readZipTexts(buf, (p) => parts.includes(p), limits)
+    const texts = parts.map((p) => got.find((g) => g.path === p)?.text ?? '').map((x) => officeText(x, kind))
+    text = kind === 'pptx' ? texts.map((x, i) => `[${t('h.docs.slide', { n: i + 1 })}]\n${x}`).join('\n\n') : texts.join('\n\n')
+  }
+  text = tidyText(text)
+  if (!text) throw new Error(t('h.docs.empty'))
+  const cut = text.length > DOC_TEXT_MAX
+  doc.text = cut ? text.slice(0, DOC_TEXT_MAX) : text
+  return { doc, cut }
+}
+
+async function takeDocs(files: FileList | null | undefined): Promise<void> {
+  if (!files?.length || !editable()) return
+  const added: string[] = []
+  const problems: string[] = []
+  for (const file of Array.from(files)) {
+    if (hub.docs.length + added.length >= DOCS_MAX) {
+      problems.push(t('h.docs.tooMany', { max: DOCS_MAX }))
+      break
+    }
+    try {
+      const { doc, cut } = await readDoc(file)
+      const total = hub.docs.reduce((n, d) => n + d.text.length, 0)
+      if (total + doc.text.length > DOCS_TEXT_TOTAL_MAX) throw new Error(t('h.docs.full'))
+      update((d) => { d.docs.push(doc) }, false)
+      added.push(cut ? t('h.docs.cutName', { name: file.name }) : file.name)
+    } catch (e) {
+      problems.push(`${file.name}: ${message(e)}`)
+    }
+  }
+  ui.notice = problems.length
+    ? { tone: 'error', text: [added.length ? t('h.docs.added', { names: added.join(', ') }) : '', ...problems].filter(Boolean).join(' · ') }
+    : { tone: 'info', text: t('h.docs.added', { names: added.join(', ') }) }
+  render()
+}
+
+function docSize(n: number): string {
+  return n >= MB ? `${(n / MB).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+const DOC_KIND_LABEL: Record<DesignDoc['kind'], string> = { text: 'TXT', docx: 'Word', hwpx: 'HWPX', pptx: 'PPT', pdf: 'PDF' }
+
+function docRow(d: DesignDoc): HTMLElement {
+  const edit = (fn: (x: DesignDoc) => void, now = true) => update((h) => { const x = h.docs.find((y) => y.id === d.id); if (x) fn(x) }, now)
+  const open = ui.docOpen === d.id
+  const ext = /\.(md|markdown)$/i.test(d.name) ? 'MD' : DOC_KIND_LABEL[d.kind]
+  const where = d.kind === 'pdf' ? (d.file ? t('h.docs.pdfSaved', { path: d.file }) : t('h.docs.pdfWaiting')) : t('h.docs.chars', { n: d.text.length.toLocaleString() })
+  const use = h('input', { type: 'checkbox', disabled: !editable(), onchange: (e: Event) => edit((x) => { x.use = (e.target as HTMLInputElement).checked }) })
+  use.checked = d.use
+  return h(
+    'div',
+    { class: `docrow ${d.use ? '' : 'off'}` },
+    h(
+      'div',
+      { class: 'docline' },
+      h('label', { class: 'docuse', title: t('h.docs.useTip') }, use, h('span', { class: 'small' }, t('h.docs.use'))),
+      h('span', { class: 'badge' }, ext),
+      h('strong', { class: 'docname', title: d.name }, d.name),
+      h('span', { class: 'muted small' }, `${docSize(d.size)} · ${fmtDate(d.addedAt)} · ${where}`),
+      h('span', { class: 'grow' }),
+      d.kind !== 'pdf' ? button(open ? t('h.docs.hide') : t('h.docs.show'), () => { ui.docOpen = open ? '' : d.id; render() }, 'btn small ghost', { 'aria-expanded': open ? 'true' : 'false' }) : null,
+      button(t('h.docs.remove'), () => {
+        if (!confirm(t('h.docs.removeConfirm', { name: d.name }))) return
+        update((h) => { h.docs = h.docs.filter((x) => x.id !== d.id) }, true)
+        render()
+      }, 'btn small ghost', { disabled: !editable() })
+    ),
+    input(`doc:note:${d.id}`, d.note, t('h.docs.notePh'), (v) => edit((x) => { x.note = v }, false), { class: 'docnote', 'aria-label': t('h.docs.notePh') }),
+    open ? h('pre', { class: 'docpreview' }, d.text.length > 20000 ? `${d.text.slice(0, 20000)}\n…` : d.text) : null
+  )
+}
+
+function docsStrip(): HTMLElement {
+  const docs = hub.docs
+  const picker = h('input', { type: 'file', multiple: true, accept: '.md,.markdown,.txt,.text,.rst,.tex,.org,.yaml,.yml,.json,.csv,.tsv,.docx,.hwpx,.pptx,.pdf,.hwp,.doc,.ppt', class: 'hidden', onchange: (e: Event) => void takeDocs((e.target as HTMLInputElement).files) })
+  const drag = {
+    ondragover: (e: DragEvent) => {
+      e.preventDefault()
+      if (!ui.docDrag) { ui.docDrag = true; render() }
+    },
+    ondragleave: (e: DragEvent) => {
+      if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) return
+      ui.docDrag = false
+      render()
+    },
+    ondrop: (e: DragEvent) => {
+      e.preventDefault()
+      ui.docDrag = false
+      void takeDocs(e.dataTransfer?.files)
+    }
+  }
+  const pick = button(t('h.docs.pick'), () => picker.click(), 'btn small', { disabled: !editable() })
+  if (!docs.length) {
+    return h(
+      'section',
+      { class: `sec docstrip empty ${ui.docDrag ? 'over' : ''}`, id: 'sec-docs', ...drag },
+      h('div', { class: 'docline' }, h('strong', null, t('h.docs.title')), h('span', { class: 'muted small' }, t('h.docs.emptyDesc')), h('span', { class: 'grow' }), pick, picker)
+    )
+  }
+  const used = docsInUse(docs).length
+  return h(
+    'section',
+    { class: `sec docstrip ${ui.docDrag ? 'over' : ''}`, id: 'sec-docs', ...drag },
+    h(
+      'div',
+      { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.docs.title')), h('p', { class: 'muted' }, used ? t('h.docs.desc', { n: used }) : t('h.docs.noneUsed'))),
+      h('div', { class: 'actions' }, used && ui.started ? taskButton('docs', 'small') : null, pick, picker)
+    ),
+    docs.map(docRow),
+    h('p', { class: 'muted small' }, t('h.docs.foot'))
+  )
+}
+
 function designStage(): HTMLElement {
   if (!ui.started) return startScreen()
   return h(
@@ -1619,6 +1765,7 @@ function designStage(): HTMLElement {
     { class: 'stage designstage' },
     h('div', { class: 'subbar' }, h('p', { class: 'muted small' }, t('h.flow.intro', { skill: skill().title })), h('span', { class: 'grow' }), skillBar('design')),
     skillPanel('design'),
+    docsStrip(),
     ideaStrip(),
     h(
       'div',

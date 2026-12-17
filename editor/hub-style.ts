@@ -75,6 +75,16 @@ p { margin: 0; }
 .noteform .ntitle { flex: 2; min-width: 220px; font-size: 13px; padding: 4px 8px; }
 .noteform .ndir { flex: 1; min-width: 140px; padding: 4px 8px; }
 .warnline { color: var(--err); }
+.docstrip.over { outline: 2px dashed var(--primary); outline-offset: -4px; }
+.docstrip.empty { padding: 10px 16px; }
+.docstrip .docline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.docstrip .grow { flex: 1; }
+.docrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.docrow.off { opacity: 0.65; }
+.docrow .docuse { display: inline-flex; align-items: center; gap: 4px; }
+.docrow .docname { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docrow .docnote { width: 100%; font-size: 12px; padding: 3px 8px; }
+.docpreview { max-height: 320px; overflow: auto; margin: 0; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; border-radius: 6px; background: var(--card); border: 1px solid var(--border); }
 
 main { flex: 1; overflow-y: auto; }
 .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 48px; }

@@ -5685,6 +5685,183 @@ def cmd_ref(args: argparse.Namespace) -> None:
                f"Recorded the reference: {out.get('id')} {out.get('title')}" if out.get("changed") else f"Nothing changed: {out.get('id')} {out.get('title')}"))
 
 
+# ---------------------------------------------------------------------------- design documents
+#
+# Files the researcher uploaded in the Design tab (a design brief, an earlier proposal) that the
+# design starts from. The note keeps their text (a PDF as the file, until it is written here);
+# `docs` writes them into .rnote/docs/ and prints one in parts for the agent to read.
+
+DOC_PART = 20000
+_KIND_LABEL = {"text": "TEXT", "docx": "Word", "hwpx": "HWPX", "pptx": "PowerPoint", "pdf": "PDF"}
+
+
+def _doc_file_name(doc: Dict[str, Any]) -> str:
+    """The document's file name in .rnote/docs/ (docFileName in src/docs.ts)."""
+    base = re.split(r"[\\/]", str(doc.get("name") or "doc"))[-1]
+    clean = re.sub(r"[^A-Za-z0-9._()\-\uac00-\ud7a3]", "_", base)
+    clean = re.sub(r"\.{2,}", ".", clean)
+    clean = re.sub(r"^[.\s]+", "", clean)[-120:] or "doc"
+    return f"{doc.get('id')}-{clean}"
+
+
+def _docs(root: str) -> List[Dict[str, Any]]:
+    hub = _read_hub(root) or {}
+    return [d for d in (hub.get("docs") or []) if isinstance(d, dict) and re.match(r"^d-[a-z0-9]{4,16}$", str(d.get("id") or ""))]
+
+
+def _docs_dir(root: str) -> str:
+    return os.path.join(_dirs(root)["base"], "docs")
+
+
+def write_docs(root: str) -> List[Dict[str, Any]]:
+    """Writes every document into .rnote/docs/: a PDF as itself (then out of the note file), the
+    others as their text. Returns the documents with `path` (the file to read) set."""
+    docs = _docs(root)
+    if not docs:
+        return []
+    folder = _docs_dir(root)
+    os.makedirs(folder, exist_ok=True)
+    if os.path.islink(folder):
+        raise SystemExit(_say(".rnote/docs 가 링크라 쓰지 않았어요.", ".rnote/docs is a link; nothing was written."))
+    written: Dict[str, str] = {}
+    for d in docs:
+        name = _doc_file_name(d)
+        if d.get("kind") == "pdf":
+            path = os.path.join(folder, name)
+            if d.get("data"):
+                try:
+                    with open(path, "wb") as f:
+                        f.write(base64.b64decode(str(d["data"])))
+                    written[str(d["id"])] = ".rnote/docs/" + name
+                except Exception:
+                    pass
+            d["path"] = path
+        else:
+            if not re.search(r"\.(md|markdown|txt)$", name, re.I):
+                name += ".txt"
+            path = os.path.join(folder, name)
+            text = str(d.get("text") or "")
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    same = f.read() == text
+            except OSError:
+                same = False
+            if not same:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            d["path"] = path
+    if written:
+        def change(hub: Dict[str, Any]) -> bool:
+            hit = False
+            for x in hub.get("docs") or []:
+                if isinstance(x, dict) and x.get("id") in written and x.get("data"):
+                    x["file"] = written[x["id"]]
+                    x.pop("data", None)
+                    hit = True
+            return hit
+        _update_hub(root, change)
+    return docs
+
+
+def _pdf_text(path: str) -> Optional[str]:
+    """A PDF's text, by whatever this machine has (pdftotext, pypdf, PyMuPDF); cached beside it."""
+    cache = path + ".txt"
+    try:
+        if os.path.getmtime(cache) >= os.path.getmtime(path):
+            with open(cache, "r", encoding="utf-8") as f:
+                return f.read()
+    except OSError:
+        pass
+    text: Optional[str] = None
+    if shutil.which("pdftotext"):
+        try:
+            out = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"], capture_output=True, timeout=120)
+            if out.returncode == 0:
+                text = out.stdout.decode("utf-8", "replace")
+        except Exception:
+            text = None
+    if not text or not text.strip():
+        for mod in ("pypdf", "PyPDF2"):
+            try:
+                lib = __import__(mod)
+                reader = lib.PdfReader(path)
+                text = "\n\n".join((page.extract_text() or "") for page in reader.pages)
+                break
+            except Exception:
+                text = None
+    if not text or not text.strip():
+        try:
+            import fitz  # type: ignore
+
+            with fitz.open(path) as pdf:
+                text = "\n\n".join(page.get_text() for page in pdf)
+        except Exception:
+            text = None
+    if not text or not text.strip():
+        return None
+    try:
+        with open(cache, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
+    return text
+
+
+def docs_text(root: str) -> str:
+    """The design documents, one line each, with how to read them."""
+    docs = write_docs(root)
+    if not docs:
+        return _say("올린 설계 자료가 없어요. 연구자가 연구노트의 실험 설계 탭에서 올려요(설계 자료).",
+                    "No design documents uploaded. The researcher uploads them in the research note's Design tab (Design documents).")
+    used = [d for d in docs if d.get("use", True) is not False]
+    lines = [_say(f"설계 자료 {len(docs)}개 (✓ AI가 설계의 바탕으로 쓰는 자료 {len(used)}개)", f"{len(docs)} design document(s) (✓ the AI designs from {len(used)})")]
+    for d in docs:
+        mark = "✓" if d.get("use", True) is not False else " "
+        size = int(d.get("size") or 0)
+        size_s = f"{size / 1048576:.1f}MB" if size >= 1048576 else f"{max(1, round(size / 1024))}KB"
+        lines.append(f"{mark} {d['id']}  {d.get('name')}  ({_KIND_LABEL.get(str(d.get('kind')), 'TEXT')}, {size_s}, {str(d.get('addedAt') or '')[:10]})")
+        if d.get("note"):
+            lines.append("    " + _say("메모: ", "note: ") + str(d["note"]).replace("\n", " ")[:300])
+        lines.append("    " + os.path.relpath(d["path"], root).replace(os.sep, "/"))
+    lines.append(_say("읽기: python .rnote/rnote.py docs <id> (길면 --part 2, 3 ...)", "Read one: python .rnote/rnote.py docs <id> (long ones: --part 2, 3 ...)"))
+    return "\n".join(lines)
+
+
+def doc_text(root: str, doc_id: str, part: int = 1) -> str:
+    """One design document's text, a part at a time (DOC_PART characters)."""
+    docs = write_docs(root)
+    d = next((x for x in docs if x.get("id") == doc_id), None)
+    if not d:
+        raise SystemExit(_say(f"설계 자료 {doc_id}가 없어요. python .rnote/rnote.py docs 로 목록을 보세요.",
+                              f"No design document {doc_id}; list them with python .rnote/rnote.py docs."))
+    rel = os.path.relpath(d["path"], root).replace(os.sep, "/")
+    if d.get("kind") == "pdf":
+        if not os.path.exists(d["path"]):
+            raise SystemExit(_say(f"{d.get('name')} PDF가 아직 이 컴퓨터에 없어요. 연구노트를 한 번 저장한 뒤 다시 실행해 주세요.",
+                                  f"The PDF {d.get('name')} isn't on this machine yet; save the research note once and run this again."))
+        text = _pdf_text(d["path"])
+        if text is None:
+            return _say(f"# {d.get('name')} (PDF)\n이 컴퓨터에는 PDF에서 글을 뽑을 도구(pdftotext, pypdf)가 없어요. {rel} 파일을 직접 읽어 주세요.",
+                        f"# {d.get('name')} (PDF)\nThis machine has no tool to take the text out of a PDF (pdftotext, pypdf). Read {rel} yourself.")
+    else:
+        text = str(d.get("text") or "")
+    total = max(1, -(-len(text) // DOC_PART))
+    part = min(max(1, part), total)
+    head = f"# {d.get('name')} ({_KIND_LABEL.get(str(d.get('kind')), 'TEXT')}, {rel})"
+    if d.get("note"):
+        head += "\n" + _say("연구자 메모: ", "Researcher's note: ") + str(d["note"])
+    if total > 1:
+        nxt = _say(f" — 다음: python .rnote/rnote.py docs {doc_id} --part {part + 1}", f" — next: python .rnote/rnote.py docs {doc_id} --part {part + 1}") if part < total else _say(" — 끝", " — end")
+        head += "\n" + _say(f"({part}/{total}부분{nxt})", f"(part {part} of {total}{nxt})")
+    return head + "\n\n" + text[(part - 1) * DOC_PART: part * DOC_PART]
+
+
+def cmd_docs(args: argparse.Namespace) -> None:
+    """Lists the design documents (writing them into .rnote/docs/), or prints one."""
+    root = os.path.abspath(args.root)
+    print(doc_text(root, args.id, args.part) if args.id else docs_text(root))
+
+
 def cmd_skill(args: argparse.Namespace) -> None:
     """Prints the skill a tab follows (the researcher's own, else the built-in one), or lists them."""
     root = os.path.abspath(args.root)
@@ -6086,6 +6263,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--count-refs", choices=["yes", "no"], help="whether the references count toward the page limit (default no)")
     sp.add_argument("--count-appendix", choices=["yes", "no"], help="whether the appendix counts toward the page limit (default no)")
     sp.set_defaults(func=cmd_paper)
+
+    sp = sub.add_parser("docs", help="design documents the researcher uploaded (a design brief, a proposal): list them, or read one")
+    sp.add_argument("id", nargs="?", help="the document to read (d-...)")
+    sp.add_argument("--part", type=int, default=1, help="which part of a long document (%d characters each)" % 20000)
+    sp.set_defaults(func=cmd_docs)
 
     sp = sub.add_parser("note", help="the project's research notes (one per folder): list them, or start one with `note new <folder>`")
     sp.add_argument("action", nargs="?", choices=["list", "new"], default="list")

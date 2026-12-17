@@ -5,6 +5,7 @@
 // normalizeHub() turns any JSON into a complete Hub, and mergeHub() reconciles an outside write
 // (an agent, git, another editor) with unsaved edits in the tab.
 
+import { encodeDoc, normDocs, type DesignDoc } from './docs'
 import { cleanNoteDir, normNotes, type NoteEntry } from './notes'
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
@@ -605,6 +606,9 @@ export type Hub = {
   analysis: Analysis
   /** The paper tab: its template, plan and sections (the text itself is LaTeX in the project). */
   paper: Paper
+  /** Design documents brought from outside (a design brief, an earlier proposal) that the design
+   *  starts from (src/docs.ts). */
+  docs: DesignDoc[]
   /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
    *  of the project: written by the worker or server helper, which know where the file is (the
    *  note itself is only handed its text). */
@@ -924,6 +928,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     nextRun: null,
     analysis: emptyAnalysis(),
     paper: emptyPaper(),
+    docs: [],
     dir: '',
     notes: [],
     extra: {}
@@ -982,9 +987,10 @@ export function normalizeHub(input: unknown): Hub {
   hub.nextRun = normNextRun(o.nextRun)
   hub.analysis = normAnalysis(o.analysis)
   hub.paper = normPaper(o.paper)
+  hub.docs = normDocs(o.docs)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'dir', 'notes'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'dir', 'notes'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1028,6 +1034,7 @@ export function encodeHub(hub: Hub): string {
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
+  if (hub.docs.length) tail.docs = hub.docs.map(encodeDoc)
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
   // the records last: one long line agents can skip
@@ -1181,6 +1188,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
       versions: mergeNotes(base.analysis.versions, outside.analysis.versions, mine.analysis.versions) as Record<string, VersionVerdict>
     },
     paper: mergePaper(base.paper, outside.paper, mine.paper),
+    docs: mergeList(base.docs, outside.docs, mine.docs),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>

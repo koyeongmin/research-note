@@ -99,7 +99,9 @@ export async function helperPass(
     JSON.stringify(hub.helper.hparams ?? null) !== JSON.stringify(hparams) ||
     (containers !== null && JSON.stringify(hub.helper.dockerContainers ?? []) !== JSON.stringify(containers))
   const placeStale = !!place && (hub.dir !== place.dir || JSON.stringify(hub.notes) !== JSON.stringify(place.notes))
-  if (!pending.length && !stale && !placeStale) return { launched: 0, wrote: false }
+  // an uploaded PDF goes into the project, and out of the note file
+  const docsWritten = await store.writeDocs(root, hub.docs).catch(() => new Map<string, string>())
+  if (!pending.length && !stale && !placeStale && !docsWritten.size) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
   let createdNote = false
@@ -186,6 +188,12 @@ export async function helperPass(
     if (place) {
       h.dir = place.dir
       h.notes = place.notes
+    }
+    for (const d of h.docs) {
+      const file = docsWritten.get(d.id)
+      if (!file) continue
+      d.file = file
+      d.data = ''
     }
   })
   const launched = pending.filter((r) => !isNote(r) && outcomes.get(r.id)?.status === 'sent').length

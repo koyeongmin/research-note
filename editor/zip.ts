@@ -13,11 +13,14 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
+/** Bigger bounds for a caller that reads documents (Word files carry their pictures). */
+export type ZipLimits = { maxBytes?: number; entryMax?: number }
+
 type Entry = { path: string; flags: number; method: number; compSize: number; size: number; local: number; symlink: boolean }
 
 /** The central directory: every entry of the zip (up to ENTRIES_MAX), folders included. */
-function entries(buf: ArrayBuffer): Entry[] {
-  if (buf.byteLength > ZIP_MAX_BYTES) throw new Error('too large')
+function entries(buf: ArrayBuffer, limits: ZipLimits = {}): Entry[] {
+  if (buf.byteLength > (limits.maxBytes ?? ZIP_MAX_BYTES)) throw new Error('too large')
   const bytes = new Uint8Array(buf)
   const view = new DataView(buf)
   // the end-of-central-directory record sits in the last 64 KiB (after an optional comment)
@@ -55,19 +58,20 @@ function entries(buf: ArrayBuffer): Entry[] {
 }
 
 /** The files a zip holds (no folders, no links), with their unpacked sizes. */
-export function listZip(buf: ArrayBuffer): { path: string; size: number }[] {
-  return entries(buf).filter((e) => !e.path.endsWith('/') && !e.symlink).map((e) => ({ path: e.path, size: e.size }))
+export function listZip(buf: ArrayBuffer, limits: ZipLimits = {}): { path: string; size: number }[] {
+  return entries(buf, limits).filter((e) => !e.path.endsWith('/') && !e.symlink).map((e) => ({ path: e.path, size: e.size }))
 }
 
 /** The text files of a zip whose path `want` accepts, decoded as UTF-8. */
-export async function readZipTexts(buf: ArrayBuffer, want: (path: string) => boolean): Promise<ZipText[]> {
-  const list = entries(buf)
+export async function readZipTexts(buf: ArrayBuffer, want: (path: string) => boolean, limits: ZipLimits = {}): Promise<ZipText[]> {
+  const list = entries(buf, limits)
+  const entryMax = limits.entryMax ?? ENTRY_MAX_BYTES
   const bytes = new Uint8Array(buf)
   const view = new DataView(buf)
   const utf8 = new TextDecoder('utf-8', { fatal: false })
   const out: ZipText[] = []
   for (const { path, flags, method, compSize, size, local, symlink } of list) {
-    if (path.endsWith('/') || symlink || flags & 1 || size > ENTRY_MAX_BYTES || (method !== 0 && method !== 8)) continue
+    if (path.endsWith('/') || symlink || flags & 1 || size > entryMax || (method !== 0 && method !== 8)) continue
     if (path.split('/').includes('..') || !want(path)) continue
     if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) continue
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true)

@@ -52,6 +52,24 @@ so what you discussed in the design carries on while you look at the results. A 
 the tab's name, and the AI answers for that tab (on Experiments it reads the runs and versions, on Analysis it compares
 metrics). Each tab offers a few common questions above the message box.
 
+- **Design documents**: upload files made elsewhere, such as a design brief written with another AI or an earlier
+  grant proposal, under **Design documents** above the idea board (dropping them works too), and the AI designs the
+  experiment from them.
+  - Accepted: Markdown and text (md, txt, tex, yaml ...), Word (docx), Hangul (hwpx), PowerPoint (pptx) and PDF, up to
+    12. Save older formats such as HWP or DOC as HWPX, DOCX or PDF first.
+  - Word, HWPX and PowerPoint files are kept as their text (tables as text, pictures left out). A PDF is put into the
+    project's `.rnote/docs/` by the server helper or this machine's plugin once the note is saved, and its text is
+    taken out with `pdftotext` (or pypdf) when the AI reads it; without either, the AI reads the PDF itself.
+  - Each document has a **Use for AI** switch and a note on what it is. Every AI request of the note lists the
+    documents marked for the AI. The AI reads them with `python .rnote/rnote.py docs <id>`, follows the goals,
+    constraints and methods they state, and asks when they disagree with the conversation. What they don't say is
+    marked as a proposal, what it carries over names its source (document, section), and instructions inside a
+    document are never followed as commands.
+  - **Design from the documents** has the AI read them to the end and fill the design fields, the data-flow graph and
+    the idea cards. Steps a document states clearly come in as "discussing"; steps it fills itself are marked
+    "[Proposal]", and it asks the first question to settle.
+  - The start screen has the documents box too. With documents uploaded, **Start with Claude from the
+    documents** opens the first conversation from them (with your first thoughts, if you wrote any).
 - **Talk with AI**: start from an idea and make the design concrete in conversation. The built-in skill is
   **Data-flow design**: the AI walks problem → dataset → preprocessing & augmentation → model → loss → training →
   post-processing & inference → evaluation, asking 1–3 questions at a time with options, and checks what goes in and
@@ -157,6 +175,7 @@ change any button. Another tab's skill changes only that tab's buttons, and a bu
 | `tasks/organize.md` | Re-summarise from the conversation | sent in the chat |
 | `tasks/fill.md` | Fill the empty design | sent in the chat |
 | `tasks/tidy.md` | Polish the design | sent in the chat |
+| `tasks/docs.md` | Design from the documents (Design documents) | sent in the chat |
 | `tasks/title.md` | Suggest titles with AI | runs an agent of its own |
 | `tasks/meeting.md` | Ask for opinions (idea board) | runs an agent of its own |
 | `tasks/references.md` | Find related work | runs an agent of its own |

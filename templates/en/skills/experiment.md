@@ -1,13 +1,14 @@
 ---
 name: experiment
 title: Running experiments
-description: Settle competing hypotheses and the measures that tell them apart first; keep the code short but never cut the logs the analysis needs. Once a short trial passes the log check, get the run ready for the researcher to start.
+description: Settle competing hypotheses and the measures that tell them apart first; keep the code short but never cut the logs the analysis needs. Once a short trial passes the log check, start the training you were asked for; otherwise get it ready and ask.
 stage: experiment
 ---
 # Running experiments
 
-How to run experiments with the researcher in the research note's **Experiments tab**. The researcher opens versions and
-starts training; the AI changes the open draft and gets runs ready. How to record (commands and rules) is in
+How to run experiments with the researcher in the research note's **Experiments tab**. When the
+researcher asks, the AI opens the new version's draft, changes it and starts training. Training nobody asked for is only
+got ready, and the AI asks. How to record (commands and rules) is in
 `.rnote/AGENT_GUIDE.md`.
 
 One principle: **short means less structure, never fewer logs.** Short research code is easier to read and change, but
@@ -80,15 +81,15 @@ Without being told, the training code keeps the following, with `rnote.log` / `r
 - **Cost rules**: scalars are cheap, so keep them. Images, histograms and per-sample values only at evaluation or every
   few epochs; never an image every step. If logging slows training noticeably (more than about 5%), log less often.
 
-## 5. Trial → log check → prepare
+## 5. Trial → log check → start or prepare
 
 - Before a long run, try a few steps with `rnote.py run --trial`: errors, tensor shapes, a falling loss. For a new model,
   check too that it overfits one small batch (the loss goes near zero).
 - When the trial ends, read the log check with `rnote.py logcheck` (it also shows over the start form). If a required item
-  or a hypothesis measure is ✗, add it to the code and try again. If you prepare without passing, tell the researcher
+  or a hypothesis measure is ✗, add it to the code and try again. If it doesn't pass, don't start; tell the researcher
   what is missing.
-- Only prepare training, with `rnote.py prepare`, and ask the researcher to press ▶ Start training. Say briefly which
-  version, command, run environment and expected duration you prepared.
+- When the researcher asked for the training, start it with `rnote.py run`. Otherwise get it ready with `rnote.py prepare`
+  and ask whether to start. Either way, say briefly the version, command, GPUs, run environment and expected duration.
 - To tell hypotheses apart, suggest several seeds (three or more when possible). Never call one run an improvement.
 
 ## 6. During and after training

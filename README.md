@@ -363,16 +363,16 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   an older version also puts the project's code back as it was for that version (your current code is kept in git
   first, at `refs/rnote/backup/<time>`; branches and commits are untouched). Only one draft is open at a time.
 - A draft is the version you change: its title and idea, its data-flow graph, its hyperparameters, and the code, by
-  hand or by asking the AI in the conversation. The AI changes only the open draft; when there is none, it asks before
-  opening one. What the conversation settles goes into the draft's **Overview** (title, idea, summary, changed files):
+  hand or by asking the AI in the conversation. The AI changes only the open draft; when there is none, it opens one
+  for the experiment you asked for. What the conversation settles goes into the draft's **Overview** (title, idea, summary, changed files):
   the AI writes it there with `rnote.py update`, so you can read what you are about to start.
-- **Opening versions and starting training are yours.** The AI prepares the run (`rnote.py prepare`): the command,
-  title and GPUs fill the start form under a "✦ Run prepared by …" notice, and you check them with the run environment
-  and the hyperparameters, then press **▶ Start training**. Every change you ask for goes into the open draft until you
-  start it; with no draft open, the AI changes nothing and asks you to press **New version**. `rnote.py` enforces this:
-  `run`, `draft` and `new` called from Claude or Codex (seen from their environment or processes) are refused, and
-  training code an agent runs by hand records nothing. The research note's buttons and your own terminal work as usual.
-  A research automation mode that lets the AI do these will come later.
+- **You can also ask the AI in the conversation.** Say "lower the lr and run it as a new version": the AI opens the draft
+  (`rnote.py draft`), changes the code, does a short trial and the log check, and starts training (`rnote.py run`). That
+  locks the version and shows in the runs just like pressing **▶ Start training**. If you didn't ask for training, it
+  only gets the run ready (`rnote.py prepare`) and asks whether to start. The command, title and GPUs then fill the
+  start form under a "✦ Run prepared by …" notice, so you can also check them and start it yourself.
+- Discarding a draft is yours alone: `draft --discard` and `new` called from Claude or Codex (seen from their environment
+  or processes) are refused. Training code an agent runs without `rnote.py run` records nothing.
 - **Your own edits reach the code through the AI**: the data-flow graph of a draft is a plan, so editing it doesn't change
   the code. Press **✦ Have the AI apply my edits to code** (in the draft's header and above its graph): the AI reads what
   you changed with `rnote.py draft --diff` (nodes added, changed and removed against the version it came from, the title

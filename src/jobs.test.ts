@@ -293,7 +293,7 @@ test('one conversation for every tab: messages keep their tab, and the agent is 
     execFile('python3', ['.rnote/agent/chat_wait.py', '--chat', 'c-tabs01', '--agent', 'claude', '--lang', 'ko', '--after', 'm-1', '--minutes', '0.02'], { cwd: root, timeout: 20000 }, (_e, stdout, stderr) => resolve(stdout + stderr))
   })
   assert.ok(out.includes('[실험 탭] how did the run go?'), out)
-  assert.ok(out.includes('rnote.py prepare'), out)
+  assert.ok(out.includes('rnote.py run --title') && out.includes('prepare'), out)
   assert.ok(out.includes('python .rnote/rnote.py skill experiment'), out)
 })
 

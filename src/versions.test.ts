@@ -222,32 +222,36 @@ function asAgent(root: string, args: string[], extraEnv: Record<string, string> 
   })
 }
 
-test('an agent prepares and tries, but never opens a version or starts training (outside automation)', async () => {
+test('an agent opens a draft and starts training as itself, but never discards a draft', async () => {
   const root = await project()
-  const run = await asAgent(root, ['run', '--', 'python3', 'train.py'])
-  assert.notEqual(run.code, 0)
-  assert.match(run.out, /Agents don't start training/)
-  await assert.rejects(fs.access(join(root, '.rnote/versions/v001.json'))) // nothing made
+  assert.match((await asAgent(root, ['draft'])).out, /no draft is needed/)
   assert.equal((await asAgent(root, ['prepare', '--', 'python3', 'train.py'])).code, 0)
   assert.equal((await asAgent(root, ['run', '--trial', '--', 'python3', 'train.py'])).code, 0)
-  // training code an agent runs by hand records nothing either
+  // training code an agent runs by hand records nothing
   await fs.writeFile(join(root, 'check.py'), 'import sys; sys.path.insert(0, ".rnote"); import rnote\nr = rnote.log(hparams={"a": 1}); r.log(step=0, loss=1); r.finish()\n')
   await new Promise<void>((resolve) => execFile('python3', ['check.py'], { cwd: root, env: { ...process.env, CLAUDECODE: '1' } }, () => resolve()))
   assert.deepEqual((await fs.readdir(join(root, '.rnote/runs')).catch(() => [])).filter((f) => f.endsWith('.json')), [])
 
-  await runToEnd(root, ['--', 'python3', 'train.py']) // the person
+  await fs.copyFile(join(root, 'check.py'), join(root, 'train.py'))
+  // the run it starts makes v001 and is recorded like the button's, under its name
+  const run = await asAgent(root, ['run', '--title', 'baseline', '--', 'python3', 'train.py'])
+  assert.equal(run.code, 0, run.out)
   await settled(root, 'v001', (v) => v.status === 'done')
-  const draft = await asAgent(root, ['draft'])
-  assert.notEqual(draft.code, 0)
-  assert.match(draft.out, /New version/)
+  assert.deepEqual((await readHub(root)).jobs.filter((j) => j.version === 'v001').map((j) => j.author), ['claude'])
+  assert.equal((await fs.readdir(join(root, '.rnote/runs'))).filter((f) => f.endsWith('.json')).length, 1)
+
+  // the next version: a draft it opens, which only the person throws away
+  assert.match((await asAgent(root, ['new', '--title', 'x'])).out, /draft --title/)
+  const draft = await asAgent(root, ['draft', '--title', 'lower lr'])
+  assert.equal(draft.code, 0, draft.out)
+  const v2 = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v002.json'), 'utf8'))
+  assert.deepEqual([v2.title, v2.author, v2.status, v2.parent], ['lower lr', 'claude', 'draft', 'v001'])
+  const discard = await asAgent(root, ['draft', '--discard', 'v002'])
+  assert.notEqual(discard.code, 0)
+  assert.match(discard.out, /researcher's/)
+  await fs.access(join(root, '.rnote/versions/v002.json'))
+  assert.equal((await rnote(root, ['draft', '--discard', 'v002', '--person'])).code, 0)
   await assert.rejects(fs.access(join(root, '.rnote/versions/v002.json')))
-  assert.notEqual((await asAgent(root, ['new', '--title', 'x'])).code, 0)
-  assert.equal((await asAgent(root, ['draft', '--show'])).code, 0)
-  // in research automation mode, it may
-  const hub = await readHub(root)
-  hub.extra.automation = true
-  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
-  assert.equal((await asAgent(root, ['draft'])).code, 0)
 })
 
 test('draft --diff lists the graph nodes, hyperparameters and code changed since the version it came from', async () => {

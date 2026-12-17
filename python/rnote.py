@@ -535,9 +535,10 @@ def _git_env(root: str, env: Dict[str, str], *args: str) -> Optional[str]:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-# Opening, discarding and starting versions is the person's (the research note's buttons, or a
-# terminal of their own); agents prepare (draft --diff, update, prepare, run --trial). Outside the
-# research automation mode (project.rnote "automation": true), a call from an agent is refused.
+# An agent opens a draft and starts training when the researcher asks for it in the conversation
+# (the agent guide says when). Throwing a draft away stays the person's (the research note's button,
+# or a terminal of their own), unless the project is in research automation mode (project.rnote
+# "automation": true).
 _AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID")
 
 
@@ -571,28 +572,18 @@ def _automation(root: str) -> bool:
 
 
 def _person_only(root: str, person: bool, what: str) -> None:
-    """Refuses an agent `what` (open a version, start training) unless the person asked through
-    the note (`person`) or the project is in research automation mode."""
-    if person:
+    """Refuses an agent `what` (new: a version made outside the draft flow, discard: throwing a
+    draft away) unless the person asked through the note (`person`) or the project is in research
+    automation mode."""
+    if person or not _agent_caller() or _automation(root):
         return
-    agent = _agent_caller()
-    if not agent or _automation(root):
-        return
-    if what == "run":
+    if what == "new":
         raise SystemExit(_say(
-            "에이전트는 학습을 시작하지 않아요(연구 자동화 모드가 아니에요). python .rnote/rnote.py prepare --title \"...\" -- <학습 명령> 으로 준비하고, "
-            "연구자에게 연구노트 실험 탭에서 설정을 확인하고 ▶ 학습 시작을 눌러 달라고 하세요. 짧은 시험은 run --trial 로 할 수 있어요.",
-            "Agents don't start training (the project is not in research automation mode). Prepare it with "
-            "python .rnote/rnote.py prepare --title \"...\" -- <training command>, and ask the researcher to check the settings and press "
-            "▶ Start training in the research note's Experiments tab. Smoke tests can use run --trial."))
-    if not list_versions(root):
-        raise SystemExit(_say("아직 버전이 없어서 초안이 필요 없어요. 설계대로 코드를 바로 준비하세요. 첫 학습을 시작하면 v001이 생겨요.",
-                              "No versions yet, so no draft is needed: get the code ready as designed. Starting the first training creates v001."))
+            "에이전트는 new 대신 python .rnote/rnote.py draft --title \"...\" 로 새 버전의 초안을 여세요. 버전이 하나도 없으면 초안 없이 코드를 준비하면 돼요.",
+            "Agents open a new version as a draft instead: python .rnote/rnote.py draft --title \"...\". With no versions at all, get the code ready without one."))
     raise SystemExit(_say(
-        "에이전트는 버전을 열거나 버리지 않아요(연구 자동화 모드가 아니에요). 연구자에게 연구노트 실험 탭의 '새 버전 개발'로 초안을 열어 달라고 하세요. "
-        "열린 초안이 없으면 코드는 고치지 말고 기다리세요.",
-        "Agents don't open or discard versions (the project is not in research automation mode). Ask the researcher to open a draft "
-        "with 'New version' in the research note's Experiments tab, and don't change the code until one is open."))
+        "초안을 버리는 일은 연구자가 해요. 연구노트 실험 탭에서 그 초안의 '초안 버리기'를 눌러 달라고 하세요.",
+        "Discarding a draft is the researcher's: ask them to press the draft's discard button in the research note's Experiments tab."))
 
 
 def is_locked(rec: Dict[str, Any]) -> bool:
@@ -3026,8 +3017,8 @@ def new_draft(root: str, source: Optional[str] = None, title: str = "", author: 
                               f"Draft {draft['id']} is already open. Change that one, or discard it first (rnote.py draft --discard {draft['id']})."))
     versions = list_versions(root)
     if not versions:
-        raise SystemExit(_say("아직 버전이 없어요. 첫 학습을 시작하면 v001이 생겨요.",
-                              "No versions yet. Starting the first training creates v001."))
+        raise SystemExit(_say("아직 버전이 없어서 초안이 필요 없어요. 설계대로 코드를 바로 준비하세요. 첫 학습을 시작하면 v001이 생겨요.",
+                              "No versions yet, so no draft is needed: get the code ready as designed. Starting the first training creates v001."))
     src = get_version(source, root) if source else versions[-1]
     restored: Dict[str, Any] = {}
     if src["id"] != versions[-1]["id"] and not keep_code:
@@ -3090,12 +3081,12 @@ def _version_for_run(root: str, vid: Optional[str], title: str) -> Optional[str]
             raise SystemExit(_say(f"{rec['id']}은 버린 버전이에요.", f"{rec['id']} was discarded."))
         if rec["id"] != newest or (draft and draft["id"] != rec["id"]):
             raise SystemExit(_say(
-                f"{rec['id']}은 학습을 시작한 버전이고 지금 코드는 그때와 달라요. 다시 돌리려면 연구노트에서 '새 버전 개발'로 {rec['id']}을 복사하세요 (rnote.py draft --from {rec['id']}).",
-                f"{rec['id']} has started training and the code has changed since. To run it again, copy it with 'New version' in the research note (rnote.py draft --from {rec['id']})."))
+                f"{rec['id']}은 학습을 시작한 버전이고 지금 코드는 그때와 달라요. 다시 돌리려면 {rec['id']}을 복사해 새 버전을 여세요 (rnote.py draft --from {rec['id']}, 연구노트의 '새 버전 개발').",
+                f"{rec['id']} has started training and the code has changed since. To run it again, copy it into a new version (rnote.py draft --from {rec['id']}, or 'New version' in the research note)."))
         if code_changed_since(root, rec):
             raise SystemExit(_say(
-                f"코드가 {rec['id']}을 학습할 때와 달라졌어요. 확정된 버전은 바꿀 수 없어서, 바뀐 코드는 새 버전으로 돌려야 해요. 연구노트의 '새 버전 개발'(rnote.py draft)로 초안을 연 뒤 실행하세요.",
-                f"The code has changed since {rec['id']} was trained. A locked version can't change, so changed code runs as a new version: open a draft with 'New version' in the research note (rnote.py draft), then run."))
+                f"코드가 {rec['id']}을 학습할 때와 달라졌어요. 확정된 버전은 바꿀 수 없어서, 바뀐 코드는 새 버전으로 돌려야 해요. 초안을 연 뒤(rnote.py draft, 연구노트의 '새 버전 개발') 실행하세요.",
+                f"The code has changed since {rec['id']} was trained. A locked version can't change, so changed code runs as a new version: open a draft (rnote.py draft, or 'New version' in the research note), then run."))
         return rec["id"]
     return rec["id"]
 
@@ -5827,8 +5818,6 @@ def start_job(
     a docker image or run script is given, or (unless `host`) when the research note's run settings
     say so (project.rnote "runner"), so an agent's runs use the same environment as the button's."""
     root = root or find_root()
-    if not trial:
-        _person_only(root, person, "run")
     d = _ensure(root)
     os.makedirs(d["jobs"], exist_ok=True)
     _jobs_gitignore(d["jobs"])
@@ -5864,7 +5853,7 @@ def start_job(
         "status": "starting",
         "version": vid,
         "title": (title or "").strip()[:200],
-        "author": (author or "").strip()[:40],
+        "author": (author or ("" if person else _agent_caller())).strip()[:40],
         "command": command,
         "shell": shell,
         "commandLine": line,
@@ -6315,7 +6304,7 @@ def _version_fields(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_new(args: argparse.Namespace) -> None:
-    _person_only(args.root, args.person, "draft")
+    _person_only(args.root, args.person, "new")
     fields = _version_fields(args)
     if not fields.get("title"):
         raise SystemExit("rnote: --title is required")
@@ -6716,8 +6705,8 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     print(_say(f"실행을 준비했어요 (아직 시작하지 않았어요): {nxt['version']}", f"Run prepared (not started): {nxt['version']}"))
     print(f"  {nxt['command']}" + (f"  [GPU {nxt['gpu']}]" if nxt["gpu"] else ""))
     print("  " + _runner_line(note_runner(args.root)))
-    print(_say("연구노트 실험 탭의 학습 시작 칸에 채워졌어요. 사람이 확인하고 ▶ 학습 시작을 눌러요.",
-               "It fills the start form in the research note's Experiments tab; the person checks it and presses ▶ Start training."))
+    print(_say("연구노트 실험 탭의 학습 시작 칸에 채워졌어요. 연구자가 ▶ 학습 시작을 누르거나, 대화에서 시작해 달라고 하면 rnote.py run 으로 시작해요.",
+               "It fills the start form in the research note's Experiments tab. The researcher presses ▶ Start training, or asks for it in the conversation and you start it with rnote.py run."))
     # what the last trial logged, as the start form shows it
     try:
         probe = _read_json(os.path.join(_dirs(args.root)["base"], TRIAL_FILE))
@@ -6766,9 +6755,8 @@ def cmd_draft(args: argparse.Namespace) -> None:
     if args.diff:
         print(draft_changes(root))
         return
-    if not args.show:
-        _person_only(root, args.person, "draft")
     if args.discard:
+        _person_only(root, args.person, "discard")
         what = discard_draft(root, normalize_id(args.discard))
         vid = normalize_id(args.discard)
         print(_say(f"초안 {vid}을 {'버렸어요' if what == 'removed' else '버린 버전으로 남겼어요(실행 기록이 있어서)'}. 코드는 그대로예요.",
@@ -6780,7 +6768,7 @@ def cmd_draft(args: argparse.Namespace) -> None:
               _say("아직 버전이 없어요. 초안 없이 코드를 준비하세요. 첫 학습을 시작하면 v001이 생겨요.",
                    "No versions yet. Get the code ready without a draft: starting the first training creates v001."))
         return
-    rec = new_draft(root, normalize_id(args.source) if args.source else None, args.title or "", args.author or "user", args.keep_code)
+    rec = new_draft(root, normalize_id(args.source) if args.source else None, args.title or "", args.author or ("" if args.person else _agent_caller()) or "user", args.keep_code)
     restored = rec.get("restored") or {}
     print(_say(f"초안 {rec['id']}을 열었어요 ({rec['parent']}에서 복사).", f"Opened draft {rec['id']} (copied from {rec['parent']})."))
     if restored:
@@ -7338,7 +7326,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("draft", help="open the next version as a draft (copied from a version; its code too), or discard one")
     sp.add_argument("--from", dest="source", help="the version to copy (default: the newest); an older one's code is restored")
     sp.add_argument("--title", default="")
-    sp.add_argument("--author", default="user")
+    sp.add_argument("--author", help="claude, codex, user ... (default: the agent calling, else user)")
     sp.add_argument("--keep-code", action="store_true", help="copy only the records, leave the code as it is")
     sp.add_argument("--discard", metavar="ID", help="discard this open draft")
     sp.add_argument("--show", action="store_true", help="print the open draft's id")

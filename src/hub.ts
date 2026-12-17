@@ -424,8 +424,10 @@ export type AgentRequest = {
    *  `hparams`: change values in the config file, `prompt` being its path;
    *  `version`: open a draft ("New version") or discard one, `prompt` being 'new' or 'discard';
    *  `note`: start a new note in a folder of the project, `prompt` being its folder;
-   *  `artifact`: make a figure or table from the records (rnote.py figure / table). */
-  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note' | 'artifact'
+   *  `artifact`: make a figure or table from the records (rnote.py figure / table);
+   *  `setup`: get the project ready for experiments (tools, agent rules, git), `prompt` being the
+   *  language of the guides. */
+  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note' | 'artifact' | 'setup'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
@@ -574,6 +576,8 @@ export type HelperInfo = {
   hparams?: HpFile
   /** The containers on the server, so the PC can pick one to run in. */
   dockerContainers?: DockerContainer[]
+  /** The project is in no git repository, so versions can't keep their code. */
+  noGit?: true
 }
 
 export type Hub = {
@@ -767,6 +771,7 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     const spec = cleanSpec(o.artifact)
     if (spec) r.artifact = spec
   }
+  if (o.kind === 'setup') r.kind = 'setup'
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
 }
@@ -862,6 +867,7 @@ function normHelper(v: unknown): HelperInfo | null {
   if (containers.length) info.dockerContainers = containers
   const hp = normHpFile(o.hparams)
   if (hp) info.hparams = hp
+  if (o.noGit === true) info.noGit = true
   return info
 }
 

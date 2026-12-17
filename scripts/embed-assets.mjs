@@ -1,4 +1,4 @@
-// Copies python/rnote.py, templates/*.md and templates/*/skills/*.md into src/generated/assets.ts, so the worker can
+// Copies python/rnote.py, templates/ into src/generated/assets.ts, so the worker can
 // write them into a project without depending on where Orca keeps the plugin's files.
 // Run after editing either: `node scripts/embed-assets.mjs`. src/assets.test.ts fails when stale.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -11,6 +11,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8')
 export function render() {
   const assets = {
     rnotePy: read('python/rnote.py'),
+    projectGitignore: read('templates/project.gitignore'),
     agentGuideKo: read('templates/ko/AGENT_GUIDE.md'),
     agentRulesKo: read('templates/ko/agent-rules.md'),
     paperGuideKo: read('templates/ko/PAPER_GUIDE.md'),

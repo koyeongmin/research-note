@@ -186,7 +186,9 @@ textarea:disabled, input:disabled { opacity: .7; }
 .note { border-radius: 6px; padding: 8px 10px; background: var(--muted); margin-bottom: 12px; }
 .note.error { background: var(--err-bg); color: var(--fg); }
 .empty { padding: 6px 0; }
-.setup { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.prepcard { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; border-color: var(--primary); }
+.prepcard .grow { flex: 1; min-width: 240px; }
+.prepcard p { margin: 4px 0 0; }
 .vlist, .adoptedlist { margin: 6px 0 0; padding-left: 18px; }
 .runform { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 10px; }
 .runform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); min-width: 0; }

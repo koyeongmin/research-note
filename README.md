@@ -255,16 +255,23 @@ with your usual permission settings.
 
 ## Start recording in a project
 
-- **A project on this computer**: press **Start recording** in the panel.
-- **A project on another computer (server)** — when your Orca is connected to a remote Orca server: run once in the
-  project folder, in a server terminal:
+Press **Get ready for experiments →** once in the research note. It shows in the Design tab once the design has begun, and
+in the Experiments tab. It adds the recording tools and the agent rules, starts a git repository if there is none
+(`git init`), and takes you to the Experiments tab. From there, the AI button that prepares training writes the code from
+the design, and starting the first training creates v001.
+
+- **A project on a server** uses the same button: the server helper does it there (once the request is saved).
+- **Git** keeps each version's code, so you can go back to it. A project already in a repository is left alone, and nothing
+  is committed. Only a new repository gets a `.gitignore` for data and checkpoints (an existing one stays).
+- For a project on this computer, **Start recording** in the panel does it too.
+- **Without a server helper**, run this once in the project folder, in a server terminal (`--no-git` to leave git out):
 
   ```bash
   git clone https://github.com/koyeongmin/research-note ~/research-note   # once
   python3 ~/research-note/python/rnote.py install . --lang en
   ```
 
-Both create the `.rnote/` folder, the agent guide, rules in `CLAUDE.md` and `AGENTS.md` (a marked section only). The guide and rules are written in the chosen language (`--lang ko|en`; from the panel, the current UI
+All of these create the `.rnote/` folder, the agent guide, rules in `CLAUDE.md` and `AGENTS.md` (a marked section only). The guide and rules are written in the chosen language (`--lang ko|en`; from the panel, the current UI
 language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is moved to `.rnote/` with its records.
 
 ## Several notes in one project (several papers)

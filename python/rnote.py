@@ -6157,9 +6157,38 @@ def with_rules(existing: Optional[str], block: str) -> str:
     return existing.rstrip() + "\n\n" + block + "\n"
 
 
-def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> List[str]:
+def _in_git(root: str) -> bool:
+    """Whether a git repository holds `root`. Looks for .git itself: git also fails in a repository
+    it doesn't trust, and that one must not get another inside."""
+    d = os.path.realpath(root)
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+def start_git(root: str, ignore: str = "") -> bool:
+    """Starts a git repository in a project without one, since every version keeps its code there,
+    with a .gitignore for data and outputs (the file `ignore`) when it has none. Commits nothing."""
+    real = os.path.realpath(root)
+    if _in_git(real) or real in (os.path.dirname(real), os.path.realpath(os.path.expanduser("~"))):
+        return False
+    if _git(real, "init", "-q") is None:
+        return False
+    target = os.path.join(real, ".gitignore")
+    if os.path.exists(ignore) and not os.path.exists(target):
+        with open(ignore, "r", encoding="utf-8") as f, open(target, "w", encoding="utf-8") as g:
+            g.write(f.read())
+    return True
+
+
+def install(root: str, agent_files: bool = True, lang: Optional[str] = None, git: bool = True) -> List[str]:
     """Sets a project up: .rnote/ with this helper, the agent guide, the records in the note and,
-    optionally, the rules block in CLAUDE.md and AGENTS.md. Never touches existing records."""
+    optionally, the rules block in CLAUDE.md and AGENTS.md and a git repository when there is none.
+    Never touches existing records."""
     root = os.path.abspath(root)
     done = []
     legacy = os.path.join(root, "." + LEGACY_NAME)
@@ -6227,12 +6256,14 @@ def install(root: str, agent_files: bool = True, lang: Optional[str] = None) -> 
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(new)
                 done.append(name)
+    if git and start_git(root, os.path.join(repo, "templates", "project.gitignore")):
+        done.append("git init")
     write_bundle(root)
     return done
 
 
 def cmd_install(args: argparse.Namespace) -> None:
-    done = install(args.project, agent_files=not args.no_agent_files, lang=args.lang)
+    done = install(args.project, agent_files=not args.no_agent_files, lang=args.lang, git=not args.no_git)
     print(f"Research Note set up in {os.path.abspath(args.project)}:")
     for item in done:
         print(f"  - {item}")
@@ -6446,7 +6477,9 @@ def cmd_draft(args: argparse.Namespace) -> None:
         return
     if args.show:
         d = open_draft(root)
-        print(d["id"] if d else _say("열린 초안이 없어요.", "No open draft."))
+        print(d["id"] if d else _say("열린 초안이 없어요.", "No open draft.") if list_versions(root) else
+              _say("아직 버전이 없어요. 초안 없이 코드를 준비하세요. 첫 학습을 시작하면 v001이 생겨요.",
+                   "No versions yet. Get the code ready without a draft: starting the first training creates v001."))
         return
     rec = new_draft(root, normalize_id(args.source) if args.source else None, args.title or "", args.author or "user", args.keep_code)
     restored = rec.get("restored") or {}
@@ -7221,6 +7254,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, records)")
     sp.add_argument("project", nargs="?", default=".")
     sp.add_argument("--no-agent-files", action="store_true", help="leave CLAUDE.md / AGENTS.md alone")
+    sp.add_argument("--no-git", action="store_true", help="don't start a git repository in a project without one")
     sp.add_argument("--lang", choices=LANGS, help="language of the agent guide and rules (default: from the locale)")
     sp.set_defaults(func=cmd_install)
 

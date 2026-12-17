@@ -38,6 +38,7 @@ const fresh: HubOverview = {
 const tracked: ProjectState = {
   ...base,
   initialized: true,
+  git: true,
   overview,
   versions: [
     {
@@ -58,8 +59,8 @@ const tracked: ProjectState = {
 
 export default defineCheck({
   noWorkspace: { requests: { 'project.state': () => ({ kind: 'no-workspace' }) } },
-  noNote: { requests: { 'project.state': () => ({ ...base, initialized: false, versions: [], overview: null }) } },
-  emptyNote: { requests: { 'project.state': () => ({ ...base, initialized: true, versions: [], overview: fresh }) } },
+  noNote: { requests: { 'project.state': () => ({ ...base, initialized: false, git: false, versions: [], overview: null }) } },
+  emptyNote: { requests: { 'project.state': () => ({ ...base, initialized: true, git: true, versions: [], overview: fresh }) } },
   remoteFresh: {
     requests: { 'project.state': () => ({ kind: 'remote', name: 'gpu-project', workspaceId: 'w2', versions: null, reportedAt: null, overview: null, dir: '', notes: [] }) }
   },
@@ -90,7 +91,7 @@ export default defineCheck({
     }
   },
   noNoteEnglish: {
-    requests: { 'project.state': () => ({ ...base, initialized: false, versions: [], overview: null }) },
+    requests: { 'project.state': () => ({ ...base, initialized: false, git: false, versions: [], overview: null }) },
     storage: { lang: 'en' }
   }
 })

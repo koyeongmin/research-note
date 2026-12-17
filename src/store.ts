@@ -4,8 +4,9 @@ import { artifactArgs, type ArtifactSpec } from './artifacts'
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
-import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, rnotePy } from './generated/assets'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, projectGitignore, rnotePy } from './generated/assets'
 import { docFileName, type DesignDoc } from './docs'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
@@ -346,6 +347,63 @@ export async function setup(root: string, opts: { agentFiles: boolean; lang?: La
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)
   if (opts.agentFiles) await writeRules(root, lang)
+}
+
+/** A git repository holds `root` (its own, or one above it). Looks for .git itself: git also fails
+ *  in a repository it doesn't trust, and that one must not get another inside. */
+export async function hasGit(root: string): Promise<boolean> {
+  let dir: string
+  try {
+    dir = await fs.realpath(root)
+  } catch {
+    dir = root
+  }
+  for (;;) {
+    if (await exists(join(dir, '.git'))) return true
+    const up = dirname(dir)
+    if (up === dir) return false
+    dir = up
+  }
+}
+
+/** Every version keeps its code in git: starts a repository in a project without one, with a
+ *  .gitignore for data and outputs when it has none. Commits nothing. True when it made one. */
+export async function ensureGit(root: string): Promise<boolean> {
+  if (await hasGit(root)) return false
+  const real = await fs.realpath(root)
+  if (real === dirname(real) || real === (await fs.realpath(homedir()).catch(() => homedir()))) throw new GitInitError('home')
+  await new Promise<void>((resolve, reject) => {
+    execFile('git', ['init', '-q'], { cwd: real, timeout: 30000, windowsHide: true }, (err, _out, stderr) => {
+      if (!err) return resolve()
+      reject(new GitInitError((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'no-git' : 'failed', String(stderr || err.message).trim().slice(-500)))
+    })
+  })
+  try {
+    await fs.writeFile(join(real, '.gitignore'), projectGitignore, { flag: 'wx' })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  }
+  return true
+}
+
+/** The tools are installed, but the project has no git repository and none could be made. */
+export class GitInitError extends Error {
+  constructor(
+    readonly code: 'home' | 'no-git' | 'failed',
+    detail = ''
+  ) {
+    super(detail || code)
+  }
+}
+
+/**
+ * Everything an experiment needs before its first run, in one go: the note's tools in `root`, the
+ * agent rules at the top of the project, and git. Keeps what is there, so it can run again.
+ */
+export async function prepareProject(projectRoot: string, root: string, lang: Lang): Promise<void> {
+  await setup(root, { agentFiles: root === projectRoot, lang })
+  if (root !== projectRoot) await writeRules(projectRoot, lang)
+  await ensureGit(projectRoot)
 }
 
 /** Puts the rules block into the project's CLAUDE.md and AGENTS.md (made when missing). */

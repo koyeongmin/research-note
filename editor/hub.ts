@@ -110,6 +110,8 @@ const ui = {
   /** The new figure or table being set up in the analysis tab. */
   artForm: null as null | { kind: ArtifactKind; versions: string[]; metrics: string[]; name: string; title: string },
   artBusy: false,
+  /** Getting the project ready for experiments: asked for and not done yet. */
+  prepBusy: false,
   /** The References tab's sub-tab, and its search. */
   libTab: 'research' as LibTab,
   libQuery: '',
@@ -187,7 +189,7 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean; artifact?: boolean }>(),
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean; artifact?: boolean; setup?: boolean }>(),
   /** The training start form, filled from the newest run (again when a newer one shows up, until edited). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
   /** The run the form was filled from, and whether the person has typed in it since. */
@@ -291,6 +293,12 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     }
     if (mine.artifact) {
       ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.art.made') } : { tone: 'error', text: t('h.art.failed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
+    if (mine.setup) {
+      prepared(r.status === 'sent' ? null : r.status === 'failed' ? r.error : t('h.run.expired'))
       ui.queued.delete(r.id)
       told = true
       continue
@@ -1777,6 +1785,7 @@ function designStage(): HTMLElement {
     h('div', { class: 'subbar' }, h('p', { class: 'muted small' }, t('h.flow.intro', { skill: skill().title })), h('span', { class: 'grow' }), skillBar('design')),
     skillPanel('design'),
     docsStrip(),
+    hub.design.flow.length ? prepareCard() : null,
     ideaStrip(),
     h(
       'div',
@@ -1807,6 +1816,88 @@ function designStage(): HTMLElement {
         )
       : null
   )
+}
+
+// ------------------------------------------------------------------ getting ready for experiments
+
+/** What the project still lacks before its first run: the recording tools (and git with them), or
+ *  only git. Records in the note mean the tools are there, whatever workspace is focused. */
+function prepareNeeds(): 'tools' | 'git' | null {
+  const p = ui.project
+  if (hub.records) return hub.helper ? (hub.helper.noGit ? 'git' : null) : p?.kind === 'ok' && !p.git ? 'git' : null
+  if (p?.kind === 'ok') return !p.initialized ? 'tools' : !p.git ? 'git' : null
+  return p?.kind === 'remote' ? 'tools' : null
+}
+
+/** The end of getting ready: `reason` when something failed. */
+function prepared(reason: string | null): void {
+  ui.prepBusy = false
+  ui.notice = reason === null
+    ? { tone: 'info', text: versionList().length ? t('h.prep.done') : t('h.prep.doneFirst', { task: fillAgent(tasks().find((x) => x.id === 'train')?.title ?? '', AGENT_NAME[ui.agent]) }) }
+    : { tone: 'error', text: t('h.prep.failed', { reason }) }
+  void loadProject()
+}
+
+/** Installs the tools and rules and starts git, here or through the server helper, and moves on
+ *  to the experiment tab. */
+async function prepareProject(): Promise<void> {
+  if (ui.prepBusy || !editable()) return
+  ui.prepBusy = true
+  ui.notice = null
+  ui.stage = 'experiment'
+  render()
+  try {
+    await session?.flush().catch(() => {})
+    const lang = getLang()
+    const r = await orca.plugin.request('project.prepare', { lang, note: hub.createdAt, dir: hub.dir })
+    if (r.ok || !r.remote) return prepared(r.ok ? null : r.reason ?? '')
+    if (!helperReady()) return prepared(t('h.run.noHelper'))
+    const id = newId('q')
+    update((d) => {
+      d.requests.push({ id, agent: 'setup', prompt: lang, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'setup' })
+    })
+    ui.queued.set(id, { agent: ui.agent, prompt: '', setup: true })
+    ui.notice = { tone: 'info', text: t('h.prep.queued') }
+    render()
+    setTimeout(() => {
+      if (hub.requests.find((x) => x.id === id)?.status !== 'pending' || !ui.queued.delete(id)) return
+      prepared(t('h.prep.stale'))
+    }, STALE_AFTER_MS)
+  } catch (e) {
+    prepared(message(e))
+  }
+}
+
+/** One button for everything the first run needs; nothing to show once the project has it. */
+function prepareCard(): HTMLElement | null {
+  askProject()
+  const needs = prepareNeeds()
+  if (!needs) return null
+  // a server project whose Orca has no helper: an agent (or a person, in a terminal) does it
+  const byHand = ui.project?.kind === 'remote' && !helperReady()
+  return h(
+    'section',
+    { class: 'sec prepcard' },
+    h(
+      'div',
+      { class: 'grow' },
+      h('strong', null, t(needs === 'git' ? 'h.prep.gitTitle' : 'h.prep.title')),
+      h('p', { class: 'muted small' }, t(needs === 'git' ? 'h.prep.gitDesc' : 'h.prep.desc')),
+      byHand ? h('p', { class: 'small' }, t('h.run.noHelper')) : null
+    ),
+    byHand
+      ? aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' })
+      : button(t(ui.prepBusy ? 'h.prep.busy' : needs === 'git' ? 'h.prep.gitButton' : 'h.prep.button'), () => void prepareProject(), 'btn primary prep-go', { disabled: ui.prepBusy || !editable() })
+  )
+}
+
+let projectAsked = false
+
+/** Reads the project once when a tab needs it and nothing has (a tab shown without a click). */
+function askProject(): void {
+  if (ui.project || projectAsked) return
+  projectAsked = true
+  queueMicrotask(() => void loadProject())
 }
 
 async function loadProject(): Promise<void> {
@@ -1982,7 +2073,6 @@ function versionBoard(recording: boolean): HTMLElement {
     h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ver.title')), h('p', { class: 'muted small' }, t('h.ver.desc')))),
     h('div', { class: 'vcards', dataset: { scroll: 'vcards' } }, cards),
     ui.newVer ? newVersionForm() : null,
-    !recording ? h('div', { class: 'setup' }, h('p', null, t('h.exp.setupDesc')), aiButton(t('h.exp.setup', { agent: AGENT_NAME[ui.agent] }), { kind: 'setupRecording' })) : null,
     ui.projectError ? h('p', { class: 'note error' }, ui.projectError) : null
   )
 }
@@ -2079,7 +2169,7 @@ function baseStage(notSetUp: boolean): HTMLElement[] {
       envBlock(),
       notSetUp ? h('p', { class: 'note' }, t('h.run.notSetUp')) : null,
       first
-        ? h('div', { class: 'row' }, startButton(t('h.base.firstStart'), '', notSetUp), h('span', { class: 'muted small' }, t('h.run.or')), taskButton('train'), ...addedButtons('experiment'))
+        ? h('div', { class: 'row' }, startButton(t('h.base.firstStart'), '', notSetUp), ...(notSetUp ? [] : [h('span', { class: 'muted small' }, t('h.run.or')), taskButton('train'), ...addedButtons('experiment')]))
         : h('p', { class: 'muted small' }, t('h.base.startInVersion')),
       runManualBox()
     ),
@@ -2232,21 +2322,11 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
   else body = [overviewTab(ctx, [h('h2', null, t('h.hyp.title')), hypothesesBlock(id, false), h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns'))])]
   return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
 }
-
-let projectAsked = false
-
 function experimentStage(): HTMLElement {
-  // the tab may open as the first one shown (restored), without the click that reads the project
-  if (!ui.project && !projectAsked) {
-    projectAsked = true
-    queueMicrotask(() => void loadProject())
-  }
-  const p = ui.project
-  // records in the note mean the project records versions, whatever the focused workspace is
-  const recording = !!records() || (p?.kind === 'ok' ? p.initialized : p?.kind === 'remote')
-  const notSetUp = p?.kind === 'ok' && !p.initialized
+  const card = prepareCard()
+  const notSetUp = prepareNeeds() === 'tools'
   const cur = picked()
-  return withChat(versionBoard(recording), ...(cur === 'base' || !records() ? baseStage(notSetUp) : versionStage(cur, notSetUp)))
+  return withChat(card, versionBoard(!notSetUp), ...(cur === 'base' || !records() ? baseStage(notSetUp) : versionStage(cur, notSetUp)))
 }
 
 // ------------------------------------------------------------------ starting a run

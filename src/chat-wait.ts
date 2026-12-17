@@ -60,7 +60,7 @@ TEXT = {
         'updated': '[연구노트 대화] 이 대기 스크립트가 새 버전으로 바뀌었어요. 같은 명령을 다시 실행해 계속 기다려 주세요:',
         'tab': {'experiment': '실험 탭', 'analysis': '결과 분석 탭', 'paper': '논문 작성 탭', 'library': '참고문헌 탭'},
         'tabhint': {
-            'experiment': '(연구자가 실험 탭을 보며 보낸 메시지예요. 버전과 학습 기록은 python .rnote/rnote.py list, show, jobs, job <id>, runs로 확인해요. 변경은 열린 초안(python .rnote/rnote.py draft --show)에 넣고, 학습은 시작하지 말고 python .rnote/rnote.py prepare 로 준비만 해요. 학습이 끝날 때까지 기다리지 말아요.)',
+            'experiment': '(연구자가 실험 탭을 보며 보낸 메시지예요. 버전과 학습 기록은 python .rnote/rnote.py list, show, jobs, job <id>, runs로 확인해요. 변경은 열린 초안(python .rnote/rnote.py draft --show)에 넣고(버전이 하나도 없으면 초안 없이 바로), 학습은 시작하지 말고 python .rnote/rnote.py prepare 로 준비만 해요. 학습이 끝날 때까지 기다리지 말아요.)',
             'analysis': '(연구자가 결과 분석 탭을 보며 보낸 메시지예요. python .rnote/rnote.py analysis, show, runs로 지표를 모아 비교·해석하고, 판정과 해석은 python .rnote/rnote.py analysis --version <id> --verdict ... --note "..."로 적어요. 설계를 바꾸기로 하면 design.flow와 아이디어에 반영해요.)',
             'paper': '(연구자가 논문 작성 탭을 보며 보낸 메시지예요. 설계, 결과, 참고자료를 바탕으로 논문 구성과 문장을 함께 다듬어요. 수치는 기록에서 확인한 것만 써요.)',
             'library': '(연구자가 참고문헌 탭을 보며 보낸 메시지예요. 문헌은 python .rnote/rnote.py ref (--research / --paper)로 보고, python .rnote/rnote.py cite 로 확인한 뒤 ref add / ref use 로 용도와 함께 남겨요.)',
@@ -85,7 +85,7 @@ TEXT = {
         'updated': '[Research Note chat] This wait script was updated. Run the same command again to keep waiting:',
         'tab': {'experiment': 'Experiments tab', 'analysis': 'Analysis tab', 'paper': 'Paper tab', 'library': 'References tab'},
         'tabhint': {
-            'experiment': "(Sent while looking at the Experiments tab. Read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. Put changes into the open draft (python .rnote/rnote.py draft --show); don't start training, only get it ready with python .rnote/rnote.py prepare. Don't wait for training to finish.)",
+            'experiment': "(Sent while looking at the Experiments tab. Read versions and runs with python .rnote/rnote.py list, show, jobs, job <id> and runs. Put changes into the open draft (python .rnote/rnote.py draft --show), or just make them when there are no versions yet; don't start training, only get it ready with python .rnote/rnote.py prepare. Don't wait for training to finish.)",
             'analysis': '(Sent while looking at the Analysis tab. Gather metrics with python .rnote/rnote.py analysis, show and runs, compare and interpret them, and write verdicts and readings with python .rnote/rnote.py analysis --version <id> --verdict ... --note "...". When a design change is decided, carry it into design.flow and the ideas.)',
             'paper': '(Sent while looking at the Paper tab. Shape the paper\'s structure and sentences from the design, results and references. Use only numbers confirmed in the records.)',
             'library': '(Sent while looking at the References tab. See the literature with python .rnote/rnote.py ref (--research / --paper), check works with python .rnote/rnote.py cite and record them with their purpose with ref add / ref use.)',

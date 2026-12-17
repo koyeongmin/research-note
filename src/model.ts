@@ -202,6 +202,8 @@ export type ProjectState =
       root: string
       workspaceId: string
       initialized: boolean
+      /** The project is in a git repository (versions keep their code there). */
+      git: boolean
       helperOutdated: boolean
       agentFiles: { claude: boolean; agents: boolean }
       versions: VersionSummary[]

@@ -150,6 +150,7 @@ export async function projectState(project: Project, report?: Report | null, dir
     root,
     workspaceId: project.workspaceId,
     initialized,
+    git: await store.hasGit(root),
     helperOutdated: initialized && (await store.helperOutdated(root)),
     // the agent rules live at the top of the project, for every note
     agentFiles: {
@@ -700,6 +701,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
+  orca.panels.handle('project.prepare', async ({ lang, note, dir }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
+    try {
+      await store.prepareProject(project.root, at.root, lang === 'en' ? 'en' : 'ko')
+      startWatch(at.root, true)
+      await refreshStatusBar(project)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, reason: setupError(e) }
+    }
+  })
+
   orca.panels.handle('artifact.make', async ({ spec, note, dir }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
@@ -764,6 +781,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // the agent rules go at the top of the project, whichever note is set up
     await store.setup(root, { agentFiles: agentFiles && root === project.root, lang: getLang() })
     if (agentFiles && root !== project.root) await store.writeRules(project.root, getLang())
+    await store.ensureGit(project.root).catch((e: unknown) => log(`git init: ${setupError(e)}`)) // the note says so
     startWatch(root, true)
     await refreshStatusBar(project)
     return stateOf(project)
@@ -932,8 +950,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('rnote.setup', async () => {
     const project = await requireLocal()
     const root = await noteDirOf(project)
-    await store.setup(root, { agentFiles: root === project.root, lang: getLang() })
-    if (root !== project.root) await store.writeRules(project.root, getLang())
+    try {
+      await store.prepareProject(project.root, root, getLang())
+    } catch (e) {
+      throw new Error(setupError(e))
+    }
     startWatch(root, true)
     await refreshStatusBar(project)
     return t('w.setupDone', { name: project.name })
@@ -983,6 +1004,14 @@ export default function activate(orca: OrcaWorkerApi): void {
               dir: at.dir,
               // a lone note in .rnote/ has no list to show
               notes: notes.length > 1 || at.dir ? notes : [],
+              prepare: async (lang) => {
+                try {
+                  await store.prepareProject(at.base, root, lang)
+                  log(`helper: set up ${root}`)
+                } catch (e) {
+                  throw new Error(setupError(e))
+                }
+              },
               create: async (note) => {
                 await store.createNote(at.base, note, (await store.toolsLang(at.base)) ?? getLang())
                 log(`helper: started note ${note.dir} in ${at.base}`)
@@ -1001,6 +1030,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function hparamsError(e: unknown): string {
     if (e instanceof store.HparamsError) return t(`w.hp.${e.code}` as MessageKey, { file: e.message })
+    return message(e)
+  }
+
+  function setupError(e: unknown): string {
+    if (e instanceof store.GitInitError) return t(`w.git.${e.code}` as MessageKey, { error: e.message })
     return message(e)
   }
 

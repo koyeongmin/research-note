@@ -12,6 +12,7 @@ import { cleanSpec } from './artifacts'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
 import type { HpFile } from './hparams'
+import type { Lang } from './i18n'
 import { parseDockerContainers, type DockerImage } from './runner'
 import type { NoteEntry } from './notes'
 import { promises as fs } from 'node:fs'
@@ -22,14 +23,21 @@ export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Pr
 /** Starts a training run (rnote.py run) in the project; resolves to its job id. */
 export type StartJob = (command: string, job: JobStart) => Promise<string>
 /** Where this note is in the project and what notes the project has (stamped into the file), and
- *  how to start a new one there (a `note` request). */
-export type NotePlace = { dir: string; notes: NoteEntry[]; create?: (note: { dir: string; title: string }) => Promise<void> }
+ *  how to start a new one or set this one up there (`note` and `setup` requests). */
+export type NotePlace = {
+  dir: string
+  notes: NoteEntry[]
+  create?: (note: { dir: string; title: string }) => Promise<void>
+  /** Gets the project ready for experiments (a `setup` request). */
+  prepare?: (lang: Lang) => Promise<void>
+}
 
 const isJob = (r: AgentRequest) => r.kind === 'job'
 const isHparams = (r: AgentRequest) => r.kind === 'hparams'
 const isVersion = (r: AgentRequest) => r.kind === 'version'
 const isNote = (r: AgentRequest) => r.kind === 'note'
 const isArtifact = (r: AgentRequest) => r.kind === 'artifact'
+const isSetup = (r: AgentRequest) => r.kind === 'setup'
 
 /** The config the note names (or one found), as the helper stamps it; null when there is none. */
 async function hparamsStamp(root: string, file: string): Promise<HpFile | null> {
@@ -91,7 +99,9 @@ export async function helperPass(
     // keep the path as given
   }
   const containers = dockerPs === null ? null : parseDockerContainers(dockerPs, realRoot)
+  let noGit = !(await store.hasGit(root))
   const stale =
+    (hub.helper?.noGit ?? false) !== noGit ||
     !hub.helper ||
     hub.helper.protocol !== HELPER_PROTOCOL ||
     hub.helper.version !== version ||
@@ -109,7 +119,7 @@ export async function helperPass(
   let createdNote = false
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : isArtifact(r) ? !!cleanSpec(r.artifact) : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : isArtifact(r) ? !!cleanSpec(r.artifact) : isSetup(r) ? (r.prompt === 'ko' || r.prompt === 'en') && !!place?.prepare : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
       continue
@@ -153,6 +163,15 @@ export async function helperPass(
       }
       continue
     }
+    if (isSetup(r)) {
+      try {
+        await place!.prepare!(r.prompt as Lang)
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
+      }
+      continue
+    }
     if (isJob(r)) {
       try {
         await startJob!(r.prompt, r.job!)
@@ -169,6 +188,7 @@ export async function helperPass(
       outcomes.set(r.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) })
     }
   }
+  if (outcomes.size) noGit = !(await store.hasGit(root))
   const used = [...outcomes.values()].some((o) => o.status === 'sent' || o.status === 'failed')
   const at = new Date(now()).toISOString()
   const wrote = await store.updateHub(root, (h) => {
@@ -194,6 +214,7 @@ export async function helperPass(
     }
     if (images.length) h.helper.dockerImages = images
     if (hparams) h.helper.hparams = hparams
+    if (noGit) h.helper.noGit = true
     const ctrs = containers ?? prevContainers
     if (ctrs.length) h.helper.dockerContainers = ctrs
     if (place) {
@@ -207,6 +228,6 @@ export async function helperPass(
       d.data = ''
     }
   })
-  const launched = pending.filter((r) => !isNote(r) && !isArtifact(r) && outcomes.get(r.id)?.status === 'sent').length
+  const launched = pending.filter((r) => !isNote(r) && !isArtifact(r) && !isSetup(r) && outcomes.get(r.id)?.status === 'sent').length
   return { launched, wrote, ...(createdNote ? { notes: true } : {}) }
 }

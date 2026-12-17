@@ -1,0 +1,28 @@
+# Made by Research Note when it started git here, so each version's code is kept.
+# Data and outputs stay out of git; code and configs inside data folders stay in. Edit freely.
+/data/**
+!/data/**/
+!/data/**/*.py
+!/data/**/*.yaml
+!/data/**/*.yml
+/datasets/**
+!/datasets/**/
+!/datasets/**/*.py
+!/datasets/**/*.yaml
+!/datasets/**/*.yml
+/checkpoints/
+/outputs/
+/runs/
+/wandb/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npy
+*.npz
+*.h5
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env

@@ -44,7 +44,7 @@ A version is one round of "idea → change → experiment". It opens as a **draf
   ▶ Start training. Outside the research automation mode, `rnote.py` refuses `draft` (open/discard), `new` and `run` from an agent.
 - `python .rnote/rnote.py draft --show` prints the open draft. Every change the conversation asks for (model, data processing,
   loss, training code, config) goes into this draft, one request after another, until the person starts training.
-  **With no open draft, don't change the code**: say so and ask the person to open one with "New version".
+  **With versions but no open draft, don't change the code**: say so and ask the person to open one with "New version".
 - **The person edits the draft too**: its data-flow graph, its hyperparameters and its title and idea, in the research note.
   Before changing code, and whenever they ask you to apply their edits, read them with `python .rnote/rnote.py draft --diff`
   (the graph's nodes added, changed and removed against the version it came from, the config, the code) and make the code match.
@@ -63,7 +63,8 @@ A version is one round of "idea → change → experiment". It opens as a **draf
 - Training is started by the person (▶ Start training in the research note), after checking the settings. Starting it keeps the code as it is in git
   (`refs/rnote/<version>`; branches and commits are untouched) and locks the version.
   Don't change a locked version's code or settings. If its runs all fail or are stopped and none finished, it opens again as a draft.
-- With no versions yet, the first training run creates v001 and locks it.
+- **With no versions yet, no draft is needed** ("New version" copies an earlier version, so it can't be pressed yet). Don't ask
+  for one: get the code ready as designed. The first training run creates v001 and locks it.
 
 ```bash
 python .rnote/rnote.py update v004 --author claude \
@@ -348,7 +349,7 @@ python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what 
 ## Don't
 
 - Start training or open a version. Prepare it with `rnote.py prepare`; the person starts it, and opens versions with "New version".
-- Change the code while no draft is open.
+- Change the code while there are versions but no open draft.
 - Start training with `nohup`, `&` or a background command. Use `rnote.py run`, so it is recorded and can be stopped from the note.
 - Delete `.rnote/versions/*.json`, `.rnote/runs/*.json` or `.rnote/jobs/`, or overwrite past versions.
 - Change a locked version's code and run it again as that version. Even small fixes go into the open draft, noted with `update <draft> --change ...`.

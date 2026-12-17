@@ -1,5 +1,6 @@
 // Reads and writes <project>/.rnote/ on disk. Pure Node: no Orca calls, so tests run it on a
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
+import { artifactArgs, type ArtifactSpec } from './artifacts'
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -599,6 +600,18 @@ async function rnote(root: string, args: string[], timeout = 60000): Promise<{ o
     return { ok: r.code === 0, out: r.out.trim() }
   }
   return { ok: false, out: 'python not found' }
+}
+
+export class ArtifactError extends Error {}
+
+/** Makes (or remakes) a figure or table from the records (rnote.py figure / table); resolves to
+ *  what rnote.py printed. Only a checked spec reaches the command line. */
+export async function makeArtifact(root: string, spec: ArtifactSpec): Promise<string> {
+  if (!(await exists(paths(root).helper))) throw new ArtifactError('not set up')
+  await refreshTools(root) // an older rnote.py has no `figure`
+  const r = await rnote(root, artifactArgs(spec), 180000)
+  if (!r.ok) throw new ArtifactError(r.out.slice(-1500))
+  return r.out
 }
 
 export class DraftError extends Error {}

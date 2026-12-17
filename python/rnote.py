@@ -1542,6 +1542,8 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
             raise SystemExit(_say(f"섹션 상태는 {', '.join(PAPER_SECTION_STATUSES)} 중 하나예요.", f"A section status is one of {', '.join(PAPER_SECTION_STATUSES)}."))
         if "refs" in raw and not isinstance(raw["refs"], list):
             raise SystemExit(_say("refs는 참고문헌 id나 BibTeX 키의 목록이에요.", "refs is a list of reference ids or BibTeX keys."))
+        if "figs" in raw and (not isinstance(raw["figs"], list) or not all(isinstance(x, str) and ARTIFACT_ID_RE.match(x) for x in raw["figs"])):
+            raise SystemExit(_say("figs는 결과물 id(f-..., t-...)의 목록이에요 (목록: rnote.py artifacts).", "figs is a list of artifact ids (f-..., t-...; list: rnote.py artifacts)."))
         if "pages" in raw:
             raw["pages"] = _page_number(raw["pages"], _say("섹션 분량(pages)", "A section's pages"))
         clean.append(raw)
@@ -1562,6 +1564,11 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
             if ref["id"] not in ids:
                 ids.append(ref["id"])
         raw["refs"] = ids[:40]
+    have = {x["id"] for x in _artifacts(hub0)}
+    for raw in clean:
+        missing = [x for x in raw.get("figs") or [] if x not in have]
+        if missing:
+            raise SystemExit(_say(f"결과물 {', '.join(missing)}이(가) 없어요 (목록: rnote.py artifacts).", f"No artifact {', '.join(missing)} (list: rnote.py artifacts)."))
 
     def change(hub: Dict[str, Any]) -> bool:
         p = dict(_paper(hub))
@@ -1586,6 +1593,8 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
                 sec["points"] = (have + [x for x in _clean_points(raw["add_points"]) if x not in have])[:60]
             if "refs" in raw:
                 sec["refs"] = raw["refs"]
+            if "figs" in raw:
+                sec["figs"] = list(dict.fromkeys(raw["figs"]))[:20]
             if "status" in raw:
                 sec["status"] = raw["status"]
             if "pages" in raw:
@@ -1777,6 +1786,8 @@ def paper_text(root: str) -> str:
     lines += ["", _say("논문 구성", "Plan") + (f" ({p['planBy']})" if p.get("planBy") else "") + ":", str(p.get("plan") or _say("(아직 없음)", "(none yet)")), "",
               _say("초안 구성 (섹션 순서, 섹션마다 꼭 넣을 내용과 넣을 참고문헌):", "Outline (section order, what each section must say, and what it should cite):")]
     refs = {r.get("id"): r for r in ((hub or {}).get("design") or {}).get("references") or [] if isinstance(r, dict)}
+    arts = {a["id"]: a for a in _artifacts(hub or {})}
+    runs = list_runs(root) if arts else []
     n = 0
     for sec in p.get("sections") or []:
         if not isinstance(sec, dict):
@@ -1791,6 +1802,14 @@ def paper_text(root: str) -> str:
             r = refs.get(rid)
             if r:
                 lines.append(_say("   [인용] ", "   [cite] ") + f"{rid}" + (f" ({r['key']})" if r.get("key") else "") + f": {r.get('title') or r.get('url') or ''}")
+        for aid in sec.get("figs") or []:
+            a = arts.get(aid)
+            if a:
+                kind = ARTIFACT_KINDS.get(a.get("kind"), "figure")
+                use = f"\\includegraphics{{figures/auto/{aid}.pdf}}" if kind == "figure" else f"\\input{{tables/auto/{aid}.tex}}"
+                lines.append(_say("   [결과물] ", "   [artifact] ") + f"{aid} {_say(*_ART_KIND_NAME.get(a.get('kind'), ('', '')))}"
+                             + (f" \"{a['title']}\"" if a.get("title") else "") + f" ({', '.join(a.get('versions') or [])}) → {use}"
+                             + (_say(" [새 실행이 있어요: rnote.py artifacts --refresh]", " [new runs: rnote.py artifacts --refresh]") if artifact_stale(a, runs) else ""))
         if sec.get("note"):
             lines.append(_say("   메모: ", "   note: ") + str(sec["note"]))
     if not n:
@@ -4483,6 +4502,467 @@ def cmd_hypo(args: argparse.Namespace) -> None:
     print(hypotheses_text(root, version))
 
 
+# ---------------------------------------------------------------------------- figures and tables
+#
+# Results for the paper, made from the records rather than drawn by hand each time: learning
+# curves, a comparison of the versions' results, prediction samples (figures, with matplotlib),
+# and the results and hyperparameter tables (LaTeX, no extra package). Each goes into the paper
+# folder (figures/auto/, tables/auto/) and into the note's "artifacts" with what it was made from,
+# so the note can say when a new run makes it out of date, show it, and put it in a section.
+
+ARTIFACT_KINDS = {"curves": "figure", "compare": "figure", "samples": "figure", "results": "table", "hparams": "table"}
+ARTIFACT_ID_RE = re.compile(r"^[ft]-[0-9a-f]{6}$")
+ARTIFACTS_MAX = 40
+_ART_METRIC_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,79}$")
+_ART_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$")
+# Okabe–Ito: tells colours apart for colour-blind readers and in print
+_ART_COLORS = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"]
+_ART_THUMB_MAX = 120_000  # base64 characters of the preview kept in the note
+
+
+def _artifacts(hub: Dict[str, Any]) -> List[Dict[str, Any]]:
+    a = hub.get("artifacts")
+    return [x for x in a if isinstance(x, dict) and ARTIFACT_ID_RE.match(str(x.get("id") or ""))] if isinstance(a, list) else []
+
+
+def _finished(runs: List[Dict[str, Any]], vid: str) -> List[Dict[str, Any]]:
+    return [r for r in runs if r.get("version") == vid and r.get("status") == "finished"]
+
+
+_ART_AXES = ("step", "epoch", "iter", "iteration", "global_step")
+
+
+def _series(run: Dict[str, Any], metric: str) -> List[tuple]:
+    """(x, value) of one metric in a run: x is the point's step, else its epoch, else its index."""
+    out = []
+    for i, p in enumerate(run.get("metrics") or []):
+        if isinstance(p, dict) and _num(p.get(metric)) is not None:
+            x = p.get("step") if isinstance(p.get("step"), int) else p.get("epoch") if _num(p.get("epoch")) is not None else i
+            out.append((x, float(p[metric])))
+    return out
+
+
+def _x_label(runs: List[Dict[str, Any]]) -> str:
+    pts = [p for r in runs for p in (r.get("metrics") or [])[:5] if isinstance(p, dict)]
+    return "step" if any(isinstance(p.get("step"), int) for p in pts) else "epoch" if any(_num(p.get("epoch")) is not None for p in pts) else "point"
+
+
+def _run_value(run: Dict[str, Any], metric: str) -> Optional[float]:
+    """A run's result for a metric: its final value, else the series' last."""
+    v = _num((run.get("final") or {}).get(metric))
+    if v is not None:
+        return v
+    s = _series(run, metric)
+    return s[-1][1] if s else None
+
+
+def _values_of(v: Dict[str, Any], runs: List[Dict[str, Any]], metric: str) -> Dict[str, Any]:
+    """A version's result: mean, std and n over its finished runs (one run per seed), else the
+    version's own recorded metric."""
+    vals = [x for x in (_run_value(r, metric) for r in _finished(runs, v["id"])) if x is not None]
+    if vals:
+        mean = sum(vals) / len(vals)
+        std = (sum((x - mean) ** 2 for x in vals) / (len(vals) - 1)) ** 0.5 if len(vals) > 1 else None
+        return {"mean": mean, "std": std, "n": len(vals)}
+    mv = _metric_of(v.get("metrics") or {}, metric)
+    return {"mean": mv["value"], "std": mv.get("std"), "n": 0} if mv else {}
+
+
+def _art_versions(root: str, want: List[str]) -> List[Dict[str, Any]]:
+    versions = list_versions(root)
+    if not want:
+        return [v for v in versions if v.get("status") != "draft"][-8:]
+    by = {v["id"]: v for v in versions}
+    out = []
+    for x in want:
+        vid = normalize_id(x)
+        if vid not in by:
+            raise SystemExit(_say(f"버전 {vid}이(가) 없어요.", f"There is no version {vid}."))
+        if by[vid] not in out:
+            out.append(by[vid])
+    return out[:12]
+
+
+def _art_basis(versions: List[Dict[str, Any]], runs: List[Dict[str, Any]]) -> List[str]:
+    """The finished runs it was made from: a new one (or one gone) makes it out of date."""
+    ids = {v["id"] for v in versions}
+    return sorted(str(r.get("id")) for r in runs if r.get("version") in ids and r.get("status") == "finished")[:200]
+
+
+def _fmt_cell(d: Dict[str, Any], digits: int = 3) -> str:
+    if not d:
+        return "--"
+    s = f"{d['mean']:.{digits}f}"
+    if d.get("std") is not None:
+        s += f" $\\pm$ {d['std']:.{digits}f}"
+    return s
+
+
+def _tex(s: Any) -> str:
+    """Text made safe for LaTeX."""
+    out = str(s).replace("\\", "\x00")
+    for a, b in (("&", "\\&"), ("%", "\\%"), ("$", "\\$"), ("#", "\\#"), ("_", "\\_"), ("{", "\\{"), ("}", "\\}"), ("~", "\\textasciitilde{}"), ("^", "\\textasciicircum{}")):
+        out = out.replace(a, b)
+    return out.replace("\x00", "\\textbackslash{}")
+
+
+def _vlabel(v: Dict[str, Any]) -> str:
+    t = str(v.get("title") or "").strip()
+    return f"{v['id']} {t}"[:48] if t else v["id"]
+
+
+def _plt():
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        raise SystemExit(_say("그림을 만들려면 matplotlib이 필요해요. 학습 환경에 설치해 주세요: pip install matplotlib (표는 없어도 만들 수 있어요).",
+                              "Figures need matplotlib; install it where training runs: pip install matplotlib (tables need nothing)."))
+    plt.rcParams.update({"font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8, "legend.fontsize": 7, "xtick.labelsize": 7,
+                         "ytick.labelsize": 7, "axes.spines.top": False, "axes.spines.right": False, "pdf.fonttype": 42})
+    return plt
+
+
+def _figure_curves(plt, versions, runs, metrics):
+    fig, axes = plt.subplots(1, len(metrics), figsize=(3.4 * len(metrics), 2.4), squeeze=False)
+    drawn = False
+    for ax, metric in zip(axes[0], metrics):
+        for i, v in enumerate(versions):
+            series = [dict(_series(r, metric)) for r in _finished(runs, v["id"])]
+            series = [s for s in series if s]
+            if not series:
+                continue
+            steps = sorted(set.intersection(*[set(s) for s in series])) if len(series) > 1 else sorted(series[0])
+            if not steps:
+                continue
+            mean = [sum(s[k] for s in series) / len(series) for k in steps]
+            c = _ART_COLORS[i % len(_ART_COLORS)]
+            ax.plot(steps, mean, color=c, lw=1.2, label=v["id"] + (f" (n={len(series)})" if len(series) > 1 else ""))
+            if len(series) > 1:
+                std = [(sum((s[k] - m) ** 2 for s in series) / (len(series) - 1)) ** 0.5 for k, m in zip(steps, mean)]
+                ax.fill_between(steps, [m - d for m, d in zip(mean, std)], [m + d for m, d in zip(mean, std)], color=c, alpha=0.2, lw=0)
+            drawn = True
+        ax.set_xlabel(_x_label(runs))
+        ax.set_ylabel(metric)
+        ax.grid(alpha=0.3, lw=0.5)
+    if not drawn:
+        raise SystemExit(_say(f"그릴 학습 곡선이 없어요: 끝난 실행에 {', '.join(metrics)} 기록이 없어요.",
+                              f"No learning curve to draw: no finished run logged {', '.join(metrics)}."))
+    axes[0][0].legend(frameon=False)
+    return fig
+
+
+def _figure_compare(plt, versions, runs, metrics):
+    metric = metrics[0]
+    rows = [(v, _values_of(v, runs, metric)) for v in versions]
+    rows = [(v, d) for v, d in rows if d]
+    if not rows:
+        raise SystemExit(_say(f"비교할 값이 없어요: {metric} 결과가 있는 버전이 없어요.", f"Nothing to compare: no version has a {metric} result."))
+    fig, ax = plt.subplots(figsize=(max(3.4, 0.45 * len(rows) + 1.2), 2.4))
+    xs = list(range(len(rows)))
+    for x, (v, d) in zip(xs, rows):
+        ax.errorbar([x], [d["mean"]], yerr=[d["std"]] if d.get("std") is not None else None, fmt="o", color=_ART_COLORS[0], ms=4, capsize=3, lw=1)
+    ax.set_xlim(-0.6, len(rows) - 0.4)
+    ax.set_xticks(xs)
+    ax.set_xticklabels([v["id"] for v, _ in rows], rotation=0 if len(rows) <= 8 else 45)
+    ax.set_ylabel(metric + (" (↑)" if _higher_is_better(metric) else " (↓)"))
+    ax.grid(axis="y", alpha=0.3, lw=0.5)
+    return fig
+
+
+def _figure_samples(plt, root, versions, runs, name):
+    picks = []
+    for v in versions:
+        for r in reversed([x for x in runs if x.get("version") == v["id"]]):
+            imgs = [m for m in r.get("media") or [] if isinstance(m, dict) and m.get("name") == name and m.get("kind") == "image"]
+            if imgs:
+                picks.append((v, max(imgs, key=lambda m: m.get("step") or 0)))
+                break
+    if not picks:
+        raise SystemExit(_say(f"'{name}' 그림이 기록된 실행이 없어요 (run.log_image(\"{name}\", ...)).", f"No run kept '{name}' pictures (run.log_image(\"{name}\", ...))."))
+    fig, axes = plt.subplots(1, len(picks), figsize=(min(7.0, 2.2 * len(picks)), 2.4), squeeze=False)
+    for ax, (v, m) in zip(axes[0], picks):
+        rel = str(m["path"])
+        if not rel.startswith(".rnote/media/") or ".." in rel.split("/"):
+            raise SystemExit(_say(f"그림 경로가 .rnote/media/ 밖이에요: {rel}", f"A picture outside .rnote/media/: {rel}"))
+        path = os.path.join(root, *rel.split("/"))
+        try:
+            try:
+                from PIL import Image
+                img = Image.open(path).convert("RGB")
+            except ImportError:
+                img = plt.imread(path)
+        except Exception as exc:
+            raise SystemExit(_say(f"그림을 열지 못했어요: {m['path']} ({exc})", f"Could not open {m['path']} ({exc})"))
+        ax.imshow(img)
+        ax.set_axis_off()
+        ax.set_title(f"{v['id']} · step {m.get('step')}")
+    return fig
+
+
+def _table_results(versions, runs, metrics):
+    if not metrics:
+        metrics = [m for m in _metric_bases([_headline(v, [r for r in runs if r.get("version") == v["id"]]) for v in versions]) if m not in _ART_AXES][:4]
+    if not metrics:
+        raise SystemExit(_say("표에 넣을 지표가 없어요.", "No metric to put in the table."))
+    # the LaTeX stays plain ASCII (version ids, English head): the paper's own words go around it
+    head = ["Version"] + metrics + ["n"]
+    rows = []
+    for v in versions:
+        cells = [_values_of(v, runs, m) for m in metrics]
+        n = max((c.get("n") or 0 for c in cells), default=0)
+        rows.append([v["id"]] + [_fmt_cell(c) for c in cells] + [str(n) if n else "--"])
+    best = {}
+    for j, m in enumerate(metrics):
+        vals = [(i, _values_of(v, runs, m).get("mean")) for i, v in enumerate(versions)]
+        vals = [(i, x) for i, x in vals if x is not None]
+        if vals:
+            best[j] = (max if _higher_is_better(m) else min)(vals, key=lambda t: t[1])[0]
+    tex_rows = []
+    for i, r in enumerate(rows):
+        cells = [_tex(r[0])] + [(f"\\textbf{{{c}}}" if best.get(j) == i else c) for j, c in enumerate(r[1:-1])] + [r[-1]]
+        tex_rows.append(" & ".join(cells) + r" \\")
+    cols = "l" + "c" * (len(head) - 1)
+    def arrow(h: str) -> str:
+        return ("" if h not in metrics else " ($\\uparrow$)" if _higher_is_better(h) else " ($\\downarrow$)")
+    tex = "\n".join([f"\\begin{{tabular}}{{{cols}}}", "\\hline", " & ".join(_tex(h) + arrow(h) for h in head) + r" \\", "\\hline", *tex_rows, "\\hline", "\\end{tabular}"])
+    plain = [head] + [[_vlabel(versions[i])] + [c.replace(" $\\pm$ ", " ± ") for c in r[1:]] for i, r in enumerate(rows)]
+    return tex, plain, metrics
+
+
+def _table_hparams(versions, runs):
+    from_runs = {}
+    for v in versions:
+        hp = dict(v.get("hparams") or {})
+        # what the newest run read wins over the version's record
+        for r in runs:
+            if r.get("version") == v["id"] and r.get("hparams"):
+                hp = {**_flat(hp), **_flat(r["hparams"])}
+        from_runs[v["id"]] = {k: x for k, x in _flat(hp).items() if not isinstance(x, (dict, list))}
+    keys = sorted({k for hp in from_runs.values() for k in hp})
+    differ = [k for k in keys if len({json.dumps(from_runs[v["id"]].get(k), sort_keys=True) for v in versions}) > 1] or keys
+    differ = differ[:12]
+    if not differ:
+        raise SystemExit(_say("표에 넣을 하이퍼파라미터가 없어요.", "No hyperparameters to put in the table."))
+    head = ["Version"] + differ
+    rows = [[v["id"]] + [("--" if from_runs[v["id"]].get(k) is None else str(from_runs[v["id"]][k]))[:24] for k in differ] for v in versions]
+    tex = "\n".join([f"\\begin{{tabular}}{{l{'c' * len(differ)}}}", "\\hline", " & ".join(_tex(h) for h in head) + r" \\", "\\hline",
+                     *[" & ".join(_tex(c) for c in r) + r" \\" for r in rows], "\\hline", "\\end{tabular}"])
+    return tex, [head] + [[_vlabel(versions[i])] + r[1:] for i, r in enumerate(rows)]
+
+
+def _flat(d: Any, prefix: str = "") -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if not isinstance(d, dict):
+        return out
+    for k, x in d.items():
+        key = f"{prefix}{k}"
+        if isinstance(x, dict):
+            out.update(_flat(x, key + "."))
+        else:
+            out[key] = x
+    return out
+
+
+def make_artifact(root: str, kind: str, versions: Optional[List[str]] = None, metrics: Optional[List[str]] = None, name: str = "",
+                  title: str = "", art_id: Optional[str] = None) -> Dict[str, Any]:
+    """Makes (or remakes, with `art_id`) a figure or table from the records, writes it into the
+    paper folder and records it in the note."""
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요.", "There is no research note (.rnote/project.rnote)."))
+    hub = _read_hub(root) or {}
+    old = None
+    if art_id:
+        old = next((a for a in _artifacts(hub) if a["id"] == art_id), None)
+        if not old:
+            raise SystemExit(_say(f"결과물 {art_id}이(가) 없어요 (목록: rnote.py artifacts).", f"No artifact {art_id} (list: rnote.py artifacts)."))
+        kind = old.get("kind") or kind
+        versions = versions or old.get("versions") or []
+        metrics = metrics or old.get("metrics") or []
+        name = name or old.get("name") or ""
+        title = title or old.get("title") or ""
+    if kind not in ARTIFACT_KINDS:
+        raise SystemExit(_say(f"결과물 종류는 {', '.join(ARTIFACT_KINDS)} 중 하나예요.", f"An artifact is one of {', '.join(ARTIFACT_KINDS)}."))
+    metrics = [m.strip() for m in (metrics or []) if m and m.strip()][:6]
+    for m in metrics:
+        if not _ART_METRIC_RE.match(m):
+            raise SystemExit(_say(f"지표 이름이 올바르지 않아요: {m}", f"Not a metric name: {m}"))
+    if name and not _ART_NAME_RE.match(name):
+        raise SystemExit(_say(f"그림 이름이 올바르지 않아요: {name}", f"Not a picture name: {name}"))
+    vs = _art_versions(root, list(versions or []))
+    if not vs:
+        raise SystemExit(_say("결과물에 넣을 버전이 없어요 (학습을 마친 버전).", "No version to put in it (trained versions)."))
+    runs = list_runs(root)
+    group = ARTIFACT_KINDS[kind]
+    if kind in ("curves", "compare") and not metrics:
+        metrics = ([m for m in _metric_bases([_headline(v, [r for r in runs if r.get("version") == v["id"]]) for v in vs]) if m not in _ART_AXES] or [""])[:1]
+        if not metrics[0]:
+            raise SystemExit(_say("어떤 지표를 그릴지 --metric 으로 정해 주세요.", "Say which metric to draw with --metric."))
+    if kind == "samples" and not name:
+        raise SystemExit(_say("어떤 그림을 모을지 --name 으로 정해 주세요 (run.log_image의 이름).", "Say which pictures with --name (the run.log_image name)."))
+    aid = art_id or f"{group[0]}-{uuid.uuid4().hex[:6]}"
+    pdir = _paper_dir(root, _paper(hub))
+    sub = "figures" if group == "figure" else "tables"
+    out_dir = os.path.join(pdir, sub, "auto")
+    os.makedirs(out_dir, exist_ok=True)
+    rec: Dict[str, Any] = {"id": aid, "kind": kind, "title": (title or "").strip()[:200], "versions": [v["id"] for v in vs], "metrics": metrics,
+                           "basis": _art_basis(vs, runs), "at": _now()}
+    if name:
+        rec["name"] = name
+    if group == "figure":
+        plt = _plt()
+        fig = (_figure_curves(plt, vs, runs, metrics) if kind == "curves" else _figure_compare(plt, vs, runs, metrics) if kind == "compare"
+               else _figure_samples(plt, root, vs, runs, name))
+        fig.tight_layout()
+        path = os.path.join(out_dir, f"{aid}.pdf")
+        fig.savefig(path)
+        import io
+        for dpi in (110, 80, 55):
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=dpi)
+            thumb = base64.b64encode(buf.getvalue()).decode("ascii")
+            if len(thumb) <= _ART_THUMB_MAX:
+                rec["thumb"] = thumb
+                break
+        plt.close(fig)
+    else:
+        if kind == "results":
+            tex, plain, metrics = _table_results(vs, runs, metrics)
+            rec["metrics"] = metrics
+        else:
+            tex, plain = _table_hparams(vs, runs)
+        path = os.path.join(out_dir, f"{aid}.tex")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"% {aid}: made by rnote.py from the research note's records ({_now()}); remade with rnote.py artifacts --refresh {aid}\n{tex}\n")
+        rec["rows"] = [[str(c)[:60] for c in r[:13]] for r in plain[:31]]
+    rec["file"] = os.path.relpath(path, root).replace(os.sep, "/")
+    by = _agent_caller()
+    if by:
+        rec["by"] = by
+
+    def change(h: Dict[str, Any]) -> bool:
+        arts = _artifacts(h)
+        at = next((i for i, a in enumerate(arts) if a["id"] == aid), None)
+        if at is None:
+            arts.append(rec)
+        else:
+            arts[at] = rec
+        h["artifacts"] = arts[-ARTIFACTS_MAX:]
+        return True
+
+    _update_hub(root, change)
+    return rec
+
+
+def remove_artifact(root: str, art_id: str) -> bool:
+    """Takes an artifact out of the note and out of the paper sections (its file stays)."""
+    def change(h: Dict[str, Any]) -> bool:
+        arts = _artifacts(h)
+        keep = [a for a in arts if a["id"] != art_id]
+        if len(keep) == len(arts):
+            return False
+        h["artifacts"] = keep
+        for sec in (_paper(h).get("sections") or []):
+            if isinstance(sec, dict) and art_id in (sec.get("figs") or []):
+                sec["figs"] = [x for x in sec["figs"] if x != art_id]
+        return True
+    return _update_hub(root, change)
+
+
+def artifact_stale(a: Dict[str, Any], runs: List[Dict[str, Any]]) -> bool:
+    ids = set(a.get("versions") or [])
+    now = sorted(str(r.get("id")) for r in runs if r.get("version") in ids and r.get("status") == "finished")[:200]
+    return now != list(a.get("basis") or [])
+
+
+_ART_KIND_NAME = {"curves": ("학습 곡선", "learning curves"), "compare": ("결과 비교", "result comparison"), "samples": ("예측 샘플", "prediction samples"),
+                  "results": ("결과표", "results table"), "hparams": ("하이퍼파라미터 표", "hyperparameter table")}
+
+
+def artifacts_text(root: str) -> str:
+    hub = _read_hub(root) or {}
+    arts = _artifacts(hub)
+    if not arts:
+        return _say("아직 결과물이 없어요. 예: python .rnote/rnote.py figure curves --metric val_acc --versions v008,v010 / table results",
+                    "No artifacts yet. E.g. python .rnote/rnote.py figure curves --metric val_acc --versions v008,v010 / table results")
+    runs = list_runs(root)
+    where = {}
+    for sec in (_paper(hub).get("sections") or []):
+        if isinstance(sec, dict):
+            for x in sec.get("figs") or []:
+                where.setdefault(x, []).append(str(sec.get("id")))
+    lines = [_say(f"결과물 {len(arts)}개", f"{len(arts)} artifact(s)")]
+    for a in arts:
+        ko, en = _ART_KIND_NAME.get(a.get("kind"), (a.get("kind"), a.get("kind")))
+        stale = _say(" [새 실행이 있어요: --refresh]", " [new runs: --refresh]") if artifact_stale(a, runs) else ""
+        lines.append(f"{a['id']}  {_say(ko, en)}  {a.get('file')}{stale}")
+        bits = [", ".join(a.get("versions") or [])]
+        if a.get("metrics"):
+            bits.append(", ".join(a["metrics"]))
+        if a.get("name"):
+            bits.append(a["name"])
+        lines.append("    " + " | ".join(b for b in bits if b) + (f" — {a['title']}" if a.get("title") else ""))
+        lines.append(_say("    논문 섹션: ", "    paper sections: ") + (", ".join(where[a["id"]]) if a["id"] in where else _say("(아직 없음)", "(none yet)")))
+    return "\n".join(lines)
+
+
+def cmd_figure(args: argparse.Namespace) -> None:
+    """A figure from the records into the paper folder: curves, compare or samples."""
+    _make_and_say(args, args.kind)
+
+
+def cmd_table(args: argparse.Namespace) -> None:
+    """A LaTeX table from the records into the paper folder: results or hparams."""
+    _make_and_say(args, args.kind)
+
+
+def _split(values: Optional[List[str]]) -> List[str]:
+    return [x.strip() for v in values or [] for x in str(v).split(",") if x.strip()]
+
+
+def _make_and_say(args: argparse.Namespace, kind: str) -> None:
+    root = os.path.abspath(args.root)
+    rec = make_artifact(root, kind, _split(args.versions), _split(args.metric), (args.name or "").strip(), args.title or "", args.id)
+    ko, en = _ART_KIND_NAME[rec["kind"]]
+    print(_say(f"만들었어요: {ko} {rec['file']} ({rec['id']}, {', '.join(rec['versions'])})",
+               f"Made the {en}: {rec['file']} ({rec['id']}, {', '.join(rec['versions'])})"))
+    if ARTIFACT_KINDS[rec["kind"]] == "figure":
+        print(_say(f"논문에서: \\includegraphics[width=\\linewidth]{{figures/auto/{rec['id']}.pdf}}", f"In the paper: \\includegraphics[width=\\linewidth]{{figures/auto/{rec['id']}.pdf}}"))
+    else:
+        print(_say(f"논문에서: \\input{{tables/auto/{rec['id']}.tex}} (table 환경 안에, 캡션은 직접)", f"In the paper: \\input{{tables/auto/{rec['id']}.tex}} (inside a table environment, with your caption)"))
+        for r in rec.get("rows") or []:
+            print("  " + " | ".join(r))
+
+
+def cmd_artifacts(args: argparse.Namespace) -> None:
+    """The figures and tables made from the records: list, remake (--refresh), take out (--remove)."""
+    root = os.path.abspath(args.root)
+    if args.remove:
+        if not ARTIFACT_ID_RE.match(args.remove):
+            raise SystemExit(_say(f"결과물 id가 올바르지 않아요: {args.remove}", f"Not an artifact id: {args.remove}"))
+        if not remove_artifact(root, args.remove):
+            raise SystemExit(_say(f"결과물 {args.remove}이(가) 없어요.", f"No artifact {args.remove}."))
+        print(_say(f"{args.remove}을(를) 연구노트에서 뺐어요 (파일은 남아 있어요).", f"Took {args.remove} out of the note (its file stays)."))
+    if args.refresh is not None:
+        hub = _read_hub(root) or {}
+        runs = list_runs(root)
+        want = _split(args.refresh)
+        for w in want:
+            if not ARTIFACT_ID_RE.match(w):
+                raise SystemExit(_say(f"결과물 id가 올바르지 않아요: {w}", f"Not an artifact id: {w}"))
+        targets = [a for a in _artifacts(hub) if (a["id"] in want if want else artifact_stale(a, runs))]
+        if not targets:
+            print(_say("다시 만들 결과물이 없어요.", "Nothing to remake."))
+        for a in targets:
+            try:
+                rec = make_artifact(root, a.get("kind", ""), art_id=a["id"])
+                print(_say(f"다시 만들었어요: {rec['id']} {rec['file']}", f"Remade {rec['id']} {rec['file']}"))
+            except SystemExit as exc:
+                print(_say(f"{a['id']}을(를) 다시 만들지 못했어요: {exc}", f"Could not remake {a['id']}: {exc}"), file=sys.stderr)
+    print(artifacts_text(root))
+
+
 def log(
     model: Any = None,
     hparams: Any = None,
@@ -6577,6 +7057,22 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--note", help="the evidence for the verdict (numbers from the records)")
     sp.add_argument("--remove", nargs="?", const="@", metavar="H<n>", help="remove a hypothesis (the one named before, or this one)")
     sp.set_defaults(func=cmd_hypo)
+
+    for name, kinds, what in (("figure", ["curves", "compare", "samples"], "a figure from the records into the paper folder (needs matplotlib)"),
+                              ("table", ["results", "hparams"], "a LaTeX table from the records into the paper folder")):
+        sp = sub.add_parser(name, help=what)
+        sp.add_argument("kind", choices=kinds)
+        sp.add_argument("--versions", action="append", metavar="v1,v2", help="the versions (default: the newest trained ones)")
+        sp.add_argument("--metric", action="append", metavar="NAME", help="the metric(s) (default: the main one)")
+        sp.add_argument("--name", help="samples: the picture name given to run.log_image")
+        sp.add_argument("--title", help="a short title for the note")
+        sp.add_argument("--id", help="remake this artifact (f-... / t-...) in place")
+        sp.set_defaults(func=cmd_figure if name == "figure" else cmd_table)
+
+    sp = sub.add_parser("artifacts", help="figures and tables made from the records: list, remake out-of-date ones (--refresh [id ...]), take one out (--remove id)")
+    sp.add_argument("--refresh", nargs="*", metavar="ID", help="remake these (none: every one a new run made out of date)")
+    sp.add_argument("--remove", metavar="ID", help="take it out of the note and its paper sections (the file stays)")
+    sp.set_defaults(func=cmd_artifacts)
 
     sp = sub.add_parser("docs", help="design documents the researcher uploaded (a design brief, a proposal): list them, or read one")
     sp.add_argument("id", nargs="?", help="the document to read (d-...)")

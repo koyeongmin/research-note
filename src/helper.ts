@@ -8,6 +8,7 @@
 // current nonce, which changes after every use. The agent runs in an ordinary Orca terminal, with
 // the person's own permission settings, where its work is visible.
 import { HELPER_PROTOCOL, KEEP_REQUESTS, newNonce, requestRunnable, type AgentRequest, type Hub, type JobStart } from './hub'
+import { cleanSpec } from './artifacts'
 import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from './models'
 import { AGENTS, type AgentId } from './prompts'
 import type { HpFile } from './hparams'
@@ -28,6 +29,7 @@ const isJob = (r: AgentRequest) => r.kind === 'job'
 const isHparams = (r: AgentRequest) => r.kind === 'hparams'
 const isVersion = (r: AgentRequest) => r.kind === 'version'
 const isNote = (r: AgentRequest) => r.kind === 'note'
+const isArtifact = (r: AgentRequest) => r.kind === 'artifact'
 
 /** The config the note names (or one found), as the helper stamps it; null when there is none. */
 async function hparamsStamp(root: string, file: string): Promise<HpFile | null> {
@@ -107,7 +109,7 @@ export async function helperPass(
   let createdNote = false
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : isArtifact(r) ? !!cleanSpec(r.artifact) : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
       continue
@@ -139,6 +141,15 @@ export async function helperPass(
         outcomes.set(r.id, { status: 'sent', error: '' })
       } catch (e) {
         outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
+      }
+      continue
+    }
+    if (isArtifact(r)) {
+      try {
+        await store.makeArtifact(root, cleanSpec(r.artifact)!)
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 1500) })
       }
       continue
     }
@@ -196,6 +207,6 @@ export async function helperPass(
       d.data = ''
     }
   })
-  const launched = pending.filter((r) => !isNote(r) && outcomes.get(r.id)?.status === 'sent').length
+  const launched = pending.filter((r) => !isNote(r) && !isArtifact(r) && outcomes.get(r.id)?.status === 'sent').length
   return { launched, wrote, ...(createdNote ? { notes: true } : {}) }
 }

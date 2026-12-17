@@ -6,6 +6,7 @@
 // (an agent, git, another editor) with unsaved edits in the tab.
 
 import { encodeDoc, normDocs, type DesignDoc } from './docs'
+import { ARTIFACT_ID_RE, cleanSpec, encodeArtifact, normArtifacts, type Artifact, type ArtifactSpec } from './artifacts'
 import { encodeHypothesis, encodeLogCheck, normHypotheses, normLogCheck, type Hypothesis, type LogCheck } from './hypotheses'
 import { cleanNoteDir, normNotes, type NoteEntry } from './notes'
 import { encodeModelList, normModelList, type ModelOption } from './models'
@@ -110,7 +111,7 @@ export type PaperSectionStatus = (typeof PAPER_SECTION_STATUSES)[number]
  * (`points`, one bullet each) and what it should cite (`refs`, ids in design.references); the
  * writing sub-tab follows them. `note`: where the writing stands (what is missing, what to fix).
  */
-export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; points: string[]; refs: string[]; by?: string; /** A loose length target, in pages. */ pages?: number }
+export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; points: string[]; refs: string[]; by?: string; /** A loose length target, in pages. */ pages?: number; /** The figures and tables (artifact ids, src/artifacts.ts) it shows. */ figs?: string[] }
 export const PAPER_POINTS_MAX = 60
 export const PAPER_POINT_MAX = 1000
 export const PAPER_SECTION_REFS_MAX = 40
@@ -274,6 +275,8 @@ function normPaper(v: unknown): Paper {
     const sec: PaperSection = { id, title, status: PAPER_SECTION_STATUSES.includes(x.status as PaperSectionStatus) ? (x.status as PaperSectionStatus) : 'todo', note: str(x.note).slice(0, 4000), points: (Array.isArray(x.points) ? x.points : []).map((pt) => str(pt).slice(0, PAPER_POINT_MAX)).slice(0, PAPER_POINTS_MAX), refs }
     if (AGENT_BY_RE.test(str(x.by))) sec.by = str(x.by)
     if (pageNumber(x.pages)) sec.pages = pageNumber(x.pages)
+    const figs = [...new Set((Array.isArray(x.figs) ? x.figs : []).map(str).filter((f) => ARTIFACT_ID_RE.test(f)))].slice(0, 20)
+    if (figs.length) sec.figs = figs
     p.sections.push(sec)
     if (p.sections.length >= 40) break
   }
@@ -420,8 +423,9 @@ export type AgentRequest = {
    *  `job`: start a training run, `prompt` being its command (no agent involved);
    *  `hparams`: change values in the config file, `prompt` being its path;
    *  `version`: open a draft ("New version") or discard one, `prompt` being 'new' or 'discard';
-   *  `note`: start a new note in a folder of the project, `prompt` being its folder. */
-  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note'
+   *  `note`: start a new note in a folder of the project, `prompt` being its folder;
+   *  `artifact`: make a figure or table from the records (rnote.py figure / table). */
+  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note' | 'artifact'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
@@ -431,6 +435,8 @@ export type AgentRequest = {
   version?: VersionAction
   /** For note: the new note's folder and title. */
   note?: { dir: string; title: string }
+  /** For artifact: what to make (checked again before it reaches rnote.py). */
+  artifact?: ArtifactSpec
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -614,6 +620,8 @@ export type Hub = {
   hypotheses: Record<string, Hypothesis[]>
   /** What the training code logs, as rnote.py last checked it (a trial run or a recorded run). */
   logCheck: LogCheck | null
+  /** Figures and tables made from the records (src/artifacts.ts); rnote.py figure / table write them. */
+  artifacts: Artifact[]
   /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
    *  of the project: written by the worker or server helper, which know where the file is (the
    *  note itself is only handed its text). */
@@ -753,6 +761,11 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     const n = obj(o.note)
     const dir = cleanNoteDir(n.dir)
     if (dir) r.note = { dir, title: str(n.title).trim().slice(0, 200) }
+  }
+  if (o.kind === 'artifact') {
+    r.kind = 'artifact'
+    const spec = cleanSpec(o.artifact)
+    if (spec) r.artifact = spec
   }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
@@ -936,6 +949,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     docs: [],
     hypotheses: {},
     logCheck: null,
+    artifacts: [],
     dir: '',
     notes: [],
     extra: {}
@@ -997,9 +1011,10 @@ export function normalizeHub(input: unknown): Hub {
   hub.docs = normDocs(o.docs)
   hub.hypotheses = normHypotheses(o.hypotheses)
   hub.logCheck = normLogCheck(o.logCheck)
+  hub.artifacts = normArtifacts(o.artifacts)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'dir', 'notes'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'dir', 'notes'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1045,6 +1060,7 @@ export function encodeHub(hub: Hub): string {
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
   if (Object.keys(hub.hypotheses).length) tail.hypotheses = Object.fromEntries(Object.entries(hub.hypotheses).map(([k, v]) => [k, v.map(encodeHypothesis)]))
   if (hub.logCheck) tail.logCheck = encodeLogCheck(hub.logCheck)
+  if (hub.artifacts.length) tail.artifacts = hub.artifacts.map(encodeArtifact)
   if (hub.docs.length) tail.docs = hub.docs.map(encodeDoc)
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
@@ -1202,6 +1218,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     docs: mergeList(base.docs, outside.docs, mine.docs),
     hypotheses: mergeHypotheses(base.hypotheses, outside.hypotheses, mine.hypotheses),
     logCheck: pick(base.logCheck, outside.logCheck, mine.logCheck),
+    artifacts: mergeList(base.artifacts, outside.artifacts, mine.artifacts),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>

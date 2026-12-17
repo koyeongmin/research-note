@@ -402,7 +402,7 @@ test('a tab skill changes only its own tab\'s AI buttons, and can add one there'
   const lang = 'en'
   const base = allTasks({}, lang)
   assert.deepEqual(base.map((x) => x.id), [...BUILTIN_TASKS])
-  assert.deepEqual(stageTaskIds('analysis'), ['analyze'])
+  assert.deepEqual(stageTaskIds('analysis'), ['analyze', 'figures'])
   assert.ok(stageTaskIds('paper').includes('paper-plan') && !stageTaskIds('paper').includes('ref-check'))
   const analysis = parseSkill('---\nname: a\n---\nbody', [
     { path: 'tasks/analyze.md', text: '---\ntitle: Compare seeds\n---\nCompare every seed.' },

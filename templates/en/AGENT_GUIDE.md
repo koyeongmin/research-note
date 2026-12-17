@@ -257,6 +257,26 @@ python .rnote/rnote.py analysis --summary "Key findings ... next experiments ...
 - Use only numbers from the records. Leave verdicts and readings the researcher wrote (shown as 'researcher').
 - When a version has hypotheses, judge them with `rnote.py hypo <version> <H1> --verdict ... --note "the numbers"` (see "The log check and hypotheses" above).
 
+## The paper's figures and tables come from the records
+
+Result figures and tables are made from the records, never drawn by hand. They go into the paper folder's `figures/auto/` and
+`tables/auto/`, and into "Artifacts" in the research note's Analysis tab with a preview. A new finished run marks them out of date.
+
+```bash
+python .rnote/rnote.py figure curves --versions v008,v010 --metric val_acc --metric train_loss --title "Learning curves"
+python .rnote/rnote.py figure compare --metric best_val_acc          # each version's result (mean ± std over seeds)
+python .rnote/rnote.py figure samples --name samples --versions v008,v010   # pictures kept with run.log_image("samples", ...)
+python .rnote/rnote.py table results --versions v005,v008,v010 --metric best_val_acc
+python .rnote/rnote.py table hparams --versions v008,v010             # the hyperparameters that differ between versions
+python .rnote/rnote.py artifacts                     # the list, what is out of date, the sections using each
+python .rnote/rnote.py artifacts --refresh           # remake what new runs made out of date (--refresh f-1a2b3c for one)
+python .rnote/rnote.py paper --section '{"id": "experiments", "figs": ["t-1a2b3c", "f-4d5e6f"]}'   # put in a section (the whole list)
+```
+
+- Figures need matplotlib (without it, rnote.py says what to install). Tables need nothing.
+- A version's value is the mean ± std of its finished runs' final values (one run per seed), else the metric on the version.
+- The LaTeX holds only version ids and metric names (titles stay in the note). Write captions and the text around them when writing the paper.
+
 ## Record the literature you consult, with its purpose
 
 When you consult a paper, document or resource while designing, changing experiments or interpreting results (mentioned in

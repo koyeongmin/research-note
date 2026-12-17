@@ -84,6 +84,10 @@ python .rnote/rnote.py paper --pages    # 지난 컴파일의 분량: 최대 페
 - 차이가 seed 간 표준편차 안이면 "개선"이라고 쓰지 않는다. 통계 검정을 하지 않았으면 "significantly"를 쓰지 않는다.
 - 동사는 근거보다 세지 않게: 한 데이터셋의 결과로 "일반화된다", "입증한다"고 쓰지 않는다.
 - 기록에 없는 실험이 필요하면 쓰지 말고 연구자에게 어떤 실험이 더 필요한지 말한다.
+- 결과 그림과 표는 손으로 그리거나 숫자를 옮겨 적지 않는다. `rnote.py figure <curves|compare|samples>` / `table <results|hparams>`가
+  기록에서 만든 결과물(`figures/auto/`, `tables/auto/`)을 쓴다. 섹션에 적힌 결과물은 그림이면 `figure` 환경에
+  `\includegraphics`, 표면 `table` 환경에 `\input`으로 넣고, 캡션과 `\label`은 기록을 보고 직접 쓴다. 자동 표는 `\hline`만
+  쓰므로 패키지가 더 필요 없고, 굵은 값은 지표별 최고값이다. "갱신 필요"인 결과물은 `rnote.py artifacts --refresh`로 먼저 다시 만든다.
 
 ## 6. 인용은 실제로 있는 것만, 출판된 형태로
 

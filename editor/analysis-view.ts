@@ -86,6 +86,30 @@ export const analysisCss = `
 .ana .arow select { width: auto; font-size: 12.5px; }
 .ana .arow textarea { margin-top: 6px; width: 100%; box-sizing: border-box; font-size: 13px; }
 .ana .arow .by { font-size: 11px; }
+.ana .artform { display: flex; flex-direction: column; gap: 8px; border: 1px dashed var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; background: var(--bg); }
+.ana .artform label, .ana .artform .arow2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ana .artform label > span:first-child, .ana .artform .arow2 > span:first-child { min-width: 92px; }
+.ana .artform select { width: auto; }
+.ana .artform input { flex: 1 1 260px; }
+.ana .artform .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.ana .artform .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ana .arts-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 10px; }
+.ana .art { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--card); }
+.ana .art.stale { border-color: var(--chg); }
+.ana .art .aprev { background: #fff; border-radius: 6px; overflow: auto; max-height: 260px; display: flex; justify-content: center; }
+.ana .art .aprev img { max-width: 100%; height: auto; display: block; }
+.ana .art .atable { color: #222; padding: 6px; }
+.ana .art .atable table { border-collapse: collapse; font-size: 12px; }
+.ana .art .atable th, .ana .art .atable td { padding: 3px 8px; border-bottom: 1px solid #ddd; text-align: right; white-space: nowrap; }
+.ana .art .atable th:first-child, .ana .art .atable td:first-child { text-align: left; }
+.ana .art .atable thead th { border-bottom: 1.5px solid #555; }
+.ana .art .ameta { display: flex; flex-direction: column; gap: 4px; }
+.ana .art .ameta p { margin: 0; }
+.ana .art .atop { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ana .art .afile { word-break: break-all; }
+.ana .art .asecs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ana .art .asecs select { width: auto; font-size: 12.5px; }
+.ana .art .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .ana h2.sub { font-size: 15px; margin: 0 0 2px; }
 .ana .asum textarea { width: 100%; box-sizing: border-box; min-height: 7em; }
 `

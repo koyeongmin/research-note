@@ -89,6 +89,11 @@ Per section:
 - Do not call a difference within the seed standard deviation an "improvement". Do not write "significantly" without a statistical test.
 - Keep verbs no stronger than the evidence: one dataset does not "demonstrate" or "generalize".
 - If the story needs an experiment that is not in the records, do not write it; tell the researcher which experiment is missing.
+- Never draw result figures or copy numbers into tables by hand. Use the artifacts `rnote.py figure <curves|compare|samples>` /
+  `table <results|hparams>` made from the records (`figures/auto/`, `tables/auto/`). Put a section's artifacts in it: a figure
+  with `\includegraphics` in a `figure` environment, a table with `\input` in a `table` environment, with a caption and `\label`
+  you write from the records. The tables use only `\hline`, so they need no package; bold marks each metric's best value.
+  Remake an artifact listed as out of date with `rnote.py artifacts --refresh` first.
 
 ## 6. Cite only what exists, in its published form
 

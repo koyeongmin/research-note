@@ -5,6 +5,7 @@
 // current, Orca hands the file to the research note, and the note reports its versions back here
 // for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
+import { cleanSpec } from './artifacts'
 import { watch, type FSWatcher } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -694,6 +695,21 @@ export default function activate(orca: OrcaWorkerApi): void {
       const id = await store.draftVersion(at.root, { ...action, author: 'user' })
       await store.writeBundle(at.root)
       return { ok: true, id }
+    } catch (e) {
+      return { ok: false, reason: message(e) }
+    }
+  })
+
+  orca.panels.handle('artifact.make', async ({ spec, note, dir }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
+    const clean = cleanSpec(spec)
+    if (!clean) return { ok: false, reason: 'bad artifact spec' }
+    try {
+      return { ok: true, out: await store.makeArtifact(at.root, clean) }
     } catch (e) {
       return { ok: false, reason: message(e) }
     }

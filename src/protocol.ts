@@ -1,5 +1,6 @@
 // The panel/editor <-> worker contract, declared once: the worker, the sidebar panel and the
 // dashboard editor all read it.
+import type { ArtifactSpec } from './artifacts'
 import type { ProjectState, VersionDetail, VersionStatus, VersionSummary } from './model'
 import type { HubOverview } from './overview'
 import type { NoteEntry } from './notes'
@@ -43,6 +44,8 @@ declare module 'orca' {
      *  this computer (`remote`: the server helper stamps it into project.rnote instead). */
     /** "New version" (`from`: the version to copy) or discarding the draft `discard`, here. */
     'version.draft': { input: { from?: string; discard?: string; note?: string; dir?: string }; output: { ok: boolean; remote?: boolean; id?: string; reason?: string } }
+    /** Makes a figure or table from the records here (rnote.py figure / table). */
+    'artifact.make': { input: { spec: ArtifactSpec; note?: string; dir?: string }; output: { ok: boolean; remote?: boolean; out?: string; reason?: string } }
     'hparams.read': { input: { file?: string; note?: string; dir?: string }; output: { ok: boolean; remote?: boolean; hparams?: HpFile; reason?: string } }
     /** Writes values into the config, if it is still as read (`changed` when it isn't). */
     'hparams.write': {

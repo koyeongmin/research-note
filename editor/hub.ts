@@ -55,6 +55,7 @@ import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMark
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { noteDirProblem, noteLabel, suggestNoteDir } from '../src/notes'
 import { decodeText, DOC_OFFICE_MAX, DOC_PDF_MAX, DOC_TEXT_FILE_MAX, DOC_TEXT_MAX, docKind, docsInUse, DOCS_MAX, DOCS_TEXT_TOTAL_MAX, newDocId, officeParts, officeText, tidyText, type DesignDoc } from '../src/docs'
+import { ARTIFACT_KINDS, artifactStale, isFigure, type Artifact, type ArtifactKind, type ArtifactSpec } from '../src/artifacts'
 import { HYP_VERDICTS, missingItems, type CheckKey, type Hypothesis, type HypVerdict, type LogCheckItem } from '../src/hypotheses'
 import { allTasks, defaultTaskFile, fillAgent, PLACE_STAGE, stageTaskIds, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
@@ -106,6 +107,9 @@ const ui = {
   status: 'loading' as 'loading' | 'ok' | 'bad' | 'none',
   /** The analysis tab shows only versions with this verdict ('' for all). */
   anaFilter: '' as Judged | '',
+  /** The new figure or table being set up in the analysis tab. */
+  artForm: null as null | { kind: ArtifactKind; versions: string[]; metrics: string[]; name: string; title: string },
+  artBusy: false,
   /** The References tab's sub-tab, and its search. */
   libTab: 'research' as LibTab,
   libQuery: '',
@@ -183,7 +187,7 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean }>(),
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean; artifact?: boolean }>(),
   /** The training start form, filled from the newest run (again when a newer one shows up, until edited). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
   /** The run the form was filled from, and whether the person has typed in it since. */
@@ -281,6 +285,12 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     if (!mine || r.status === 'pending' || was?.status === r.status) continue
     if (mine.hparams) {
       ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.hp.saved') } : { tone: 'error', text: t('h.hp.saveFailed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
+    if (mine.artifact) {
+      ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.art.made') } : { tone: 'error', text: t('h.art.failed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
       ui.queued.delete(r.id)
       told = true
       continue
@@ -3054,6 +3064,150 @@ function hypothesesBlock(vid: string, judge: boolean): HTMLElement | null {
   )
 }
 
+// ------------------------------------------------------------------ figures and tables
+//
+// Made from the records by rnote.py (figure / table) into the paper folder: here (or through the
+// server helper) when the person asks, or by the agent. The note shows each one's preview, says
+// when a new run makes it out of date, and puts it in paper sections.
+
+const ART_KIND_KEY: Record<ArtifactKind, MessageKey> = { curves: 'h.art.k.curves', compare: 'h.art.k.compare', samples: 'h.art.k.samples', results: 'h.art.k.results', hparams: 'h.art.k.hparams' }
+/** How many metrics each kind takes (0: none). */
+const ART_METRICS: Record<ArtifactKind, number> = { curves: 3, compare: 1, samples: 0, results: 4, hparams: 0 }
+
+function artLabel(a: Artifact): string {
+  return `${a.title || t(ART_KIND_KEY[a.kind])} (${a.id})`
+}
+
+async function requestArtifact(spec: ArtifactSpec): Promise<void> {
+  if (ui.artBusy || !editable()) return
+  ui.artBusy = true
+  ui.notice = null
+  render()
+  try {
+    const r = await orca.plugin.request('artifact.make', { spec, note: hub.createdAt, dir: hub.dir })
+    if (r.ok) {
+      ui.artForm = null
+      ui.notice = { tone: 'info', text: t('h.art.made') }
+    } else if (r.remote && helperReady()) {
+      const id = newId('q')
+      update((d) => {
+        d.requests.push({ id, agent: 'artifact', prompt: spec.kind, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'artifact', artifact: spec })
+      })
+      ui.queued.set(id, { agent: ui.agent, prompt: '', artifact: true })
+      ui.artForm = null
+      ui.notice = { tone: 'info', text: t('h.art.queued') }
+    } else {
+      ui.notice = { tone: 'error', text: t('h.art.failed', { reason: r.remote ? t('h.run.noHelper') : r.reason ?? '' }) }
+    }
+  } catch (e) {
+    ui.notice = { tone: 'error', text: t('h.art.failed', { reason: message(e) }) }
+  } finally {
+    ui.artBusy = false
+    render()
+  }
+}
+
+/** The metrics the records have: logged series for curves, results for the rest. */
+function artMetricOptions(kind: ArtifactKind, rec: NonNullable<ReturnType<typeof records>>, versions: string[]): string[] {
+  const want = new Set(versions.length ? versions : rec.summaries.map((s) => s.id))
+  const runs = rec.bundle.runs.filter((r) => want.has(r.version))
+  const out = new Set<string>()
+  if (kind === 'curves') {
+    for (const r of runs) for (const p of r.metrics ?? []) for (const [k, v] of Object.entries(p)) if (!['t', 'step', 'epoch', 'iter', 'iteration', 'global_step'].includes(k) && typeof v === 'number') out.add(k)
+  } else {
+    for (const b of metricBases(rec.summaries.filter((s) => want.has(s.id)))) out.add(b)
+    for (const r of runs) for (const [k, v] of Object.entries(r.final ?? {})) if (typeof v === 'number') out.add(k)
+  }
+  return [...out].filter((m) => /^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,79}$/.test(m)).slice(0, 60)
+}
+
+function artForm(rec: NonNullable<ReturnType<typeof records>>): HTMLElement {
+  const f = ui.artForm!
+  const trained = rec.summaries.filter((s) => s.status !== 'draft').map((s) => s.id)
+  const set = (fn: (x: NonNullable<typeof ui.artForm>) => void) => { fn(ui.artForm!); render() }
+  const maxM = ART_METRICS[f.kind]
+  const metrics = maxM ? artMetricOptions(f.kind, rec, f.versions) : []
+  const names = f.kind === 'samples'
+    ? [...new Set(rec.bundle.runs.filter((r) => !f.versions.length || f.versions.includes(r.version)).flatMap((r) => (r.media ?? []).filter((m) => m.kind === 'image').map((m) => m.name)))].filter((n) => /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/.test(n))
+    : []
+  const ready = f.kind !== 'samples' || !!f.name
+  return h(
+    'div',
+    { class: 'artform' },
+    h('label', null, h('span', { class: 'muted small' }, t('h.art.kind')),
+      select('art:kind', f.kind, ARTIFACT_KINDS.map((k): [string, string] => [k, t(ART_KIND_KEY[k])]), (v) => set((x) => { x.kind = v as ArtifactKind; x.metrics = []; x.name = '' }), t('h.art.kind'))),
+    h('div', { class: 'arow2' }, h('span', { class: 'muted small' }, t('h.art.versions')),
+      h('div', { class: 'chips' }, trained.map((id) => button(id, () => set((x) => { x.versions = x.versions.includes(id) ? x.versions.filter((y) => y !== id) : [...x.versions, id].slice(0, 12) }), `chip ${f.versions.includes(id) ? 'on' : ''}`, { 'aria-pressed': f.versions.includes(id) ? 'true' : 'false' }))),
+      h('span', { class: 'muted small' }, f.versions.length ? '' : t('h.art.versionsAuto'))),
+    maxM
+      ? h('div', { class: 'arow2' }, h('span', { class: 'muted small' }, t('h.art.metrics', { n: maxM })),
+          metrics.length
+            ? h('div', { class: 'chips' }, metrics.map((m) => button(m, () => set((x) => { x.metrics = x.metrics.includes(m) ? x.metrics.filter((y) => y !== m) : [...x.metrics, m].slice(-maxM) }), `chip ${f.metrics.includes(m) ? 'on' : ''}`, { 'aria-pressed': f.metrics.includes(m) ? 'true' : 'false' })))
+            : h('span', { class: 'muted small' }, t('h.art.noMetrics')),
+          h('span', { class: 'muted small' }, f.metrics.length ? '' : t('h.art.metricsAuto')))
+      : null,
+    f.kind === 'samples'
+      ? h('label', null, h('span', { class: 'muted small' }, t('h.art.name')),
+          names.length ? select('art:name', f.name, [['', t('h.art.namePick')], ...names.map((n): [string, string] => [n, n])], (v) => set((x) => { x.name = v }), t('h.art.name')) : h('span', { class: 'muted small' }, t('h.art.noNames')))
+      : null,
+    h('label', null, h('span', { class: 'muted small' }, t('h.art.title2')), input('art:title', f.title, t('h.art.titlePh'), (v) => { ui.artForm!.title = v })),
+    h('div', { class: 'row' },
+      button(ui.artBusy ? t('h.art.making') : t('h.art.make'), () => void requestArtifact({ kind: f.kind, versions: f.versions, metrics: f.metrics, ...(f.name ? { name: f.name } : {}), ...(f.title.trim() ? { title: f.title.trim() } : {}) }), 'btn small primary', { disabled: ui.artBusy || !ready || !editable() }),
+      button(t('h.reset.no'), () => { ui.artForm = null; render() }, 'btn small ghost'),
+      isFigure(f.kind) ? h('span', { class: 'muted small' }, t('h.art.needsMpl')) : null)
+  )
+}
+
+function artCard(a: Artifact, runs: NonNullable<ReturnType<typeof records>>['bundle']['runs']): HTMLElement {
+  const stale = artifactStale(a, runs)
+  const secs = hub.paper.sections.filter((s) => (s.figs ?? []).includes(a.id))
+  const free = hub.paper.sections.filter((s) => !(s.figs ?? []).includes(a.id))
+  const preview = isFigure(a.kind)
+    ? a.thumb ? h('img', { src: `data:image/png;base64,${a.thumb}`, alt: artLabel(a) }) : h('div', { class: 'muted small' }, t('h.art.noPreview'))
+    : a.rows.length
+      ? h('div', { class: 'atable' }, h('table', null, h('thead', null, h('tr', null, a.rows[0].map((c) => h('th', null, c)))), h('tbody', null, a.rows.slice(1).map((r) => h('tr', null, r.map((c) => h('td', null, c)))))))
+      : h('div', { class: 'muted small' }, t('h.art.noPreview'))
+  const what = [t(ART_KIND_KEY[a.kind]), a.versions.join(', '), a.metrics.join(', '), a.name].filter(Boolean).join(' · ')
+  return h(
+    'div',
+    { class: `art ${stale ? 'stale' : ''}` },
+    h('div', { class: 'aprev' }, preview),
+    h(
+      'div',
+      { class: 'ameta' },
+      h('div', { class: 'atop' }, h('strong', null, a.title || t(ART_KIND_KEY[a.kind])), h('span', { class: 'muted small mono' }, a.id), a.by ? h('span', { class: 'badge ai' }, agentLabel(a.by)) : null, stale ? h('span', { class: 'badge pending' }, t('h.art.stale')) : null),
+      h('p', { class: 'muted small' }, what),
+      h('p', { class: 'small mono afile' }, a.file, a.at ? h('span', { class: 'muted' }, ` · ${fmtDate(a.at)}`) : null),
+      h('div', { class: 'asecs' },
+        h('span', { class: 'muted small' }, t('h.art.inPaper')),
+        secs.length ? secs.map((s) => h('span', { class: 'chip static' }, s.title, button('×', () => editSec(s.id, (x) => { x.figs = (x.figs ?? []).filter((y) => y !== a.id) }, true), 'icon', { title: t('h.paper.figUnlink'), 'aria-label': t('h.paper.figUnlink'), disabled: !editable() }))) : h('span', { class: 'muted small' }, t('h.art.notInPaper')),
+        free.length ? select(`art:sec:${a.id}`, '', [['', t('h.art.toSection')], ...free.map((s): [string, string] => [s.id, s.title])], (v) => { if (v) editSec(v, (x) => { x.figs = [...new Set([...(x.figs ?? []), a.id])] }, true) }, t('h.art.toSection')) : null),
+      h('div', { class: 'row' },
+        button(stale ? t('h.art.remakeStale') : t('h.art.remake'), () => void requestArtifact({ kind: a.kind, versions: [], metrics: [], id: a.id }), `btn small ${stale ? 'primary' : ''}`, { disabled: ui.artBusy || !editable() }),
+        button(t('h.art.remove'), () => update((d) => {
+          d.artifacts = d.artifacts.filter((x) => x.id !== a.id)
+          for (const s of d.paper.sections) if (s.figs?.includes(a.id)) s.figs = s.figs.filter((y) => y !== a.id)
+        }, true), 'btn small ghost', { disabled: !editable(), title: t('h.art.removeTip') }))
+    )
+  )
+}
+
+/** The analysis tab's figures and tables: what was made, and a form to make another. */
+function artifactsSection(rec: NonNullable<ReturnType<typeof records>>): HTMLElement {
+  const arts = [...hub.artifacts].reverse()
+  return h(
+    'section',
+    { class: 'sec ana arts vview' },
+    h('div', { class: 'sechead' },
+      h('div', null, h('h2', null, t('h.art.title')), h('p', { class: 'muted small' }, t('h.art.help'))),
+      h('div', { class: 'actions' },
+        ui.artForm ? null : button(`+ ${t('h.art.new')}`, () => { ui.artForm = { kind: 'curves', versions: [], metrics: [], name: '', title: '' }; render() }, 'btn small', { disabled: !editable() }),
+        taskButton('figures', 'small'))),
+    ui.artForm ? artForm(rec) : null,
+    arts.length ? h('div', { class: 'arts-list' }, arts.map((a) => artCard(a, rec.bundle.runs))) : h('p', { class: 'muted empty' }, t('h.art.none'))
+  )
+}
+
 function analysisStage(): HTMLElement {
   const rec = records()
   const intro = h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.title')), h('p', { class: 'muted small' }, t('h.ana.desc'))), h('div', { class: 'actions' }, taskButton('analyze', 'small'), ...addedButtons('analysis', 'small')))
@@ -3151,6 +3305,7 @@ function analysisStage(): HTMLElement {
   return withChat(
     h('section', { class: 'sec ana vview' }, intro, head, chart ? [h('p', { class: 'muted small' }, t('h.ana.chartHelp')), chart] : null),
     summary,
+    artifactsSection(rec),
     h('section', { class: 'sec ana vview' }, h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.list')), h('p', { class: 'muted small' }, t('h.ana.listHelp')))), h('div', { class: 'alist' }, list))
   )
 }
@@ -3441,7 +3596,30 @@ function outlineCard(sec: PaperSection, i: number, count: number): HTMLElement {
     ),
     h('div', { class: 'opoints' }, sec.points.map((_, j) => pointRow(sec, j))),
     button(`+ ${t('h.paper.addPoint')}`, addPoint, 'btn small ghost', { disabled: !editable() }),
-    sectionRefs(sec)
+    sectionRefs(sec),
+    sectionFigs(sec)
+  )
+}
+
+/** The figures and tables (made in the analysis tab) a section shows. */
+function sectionFigs(sec: PaperSection): HTMLElement | null {
+  const all = hub.artifacts
+  if (!all.length) return null
+  const mine = (sec.figs ?? []).map((id) => all.find((a) => a.id === id)).filter((a): a is Artifact => !!a)
+  const rest = all.filter((a) => !(sec.figs ?? []).includes(a.id))
+  return h(
+    'div',
+    { class: 'orefs ofigs' },
+    h('span', { class: 'muted small' }, t('h.paper.figsLabel')),
+    mine.map((a) =>
+      h('span', { class: 'chip static oref', title: a.file }, artLabel(a),
+        button('×', () => editSec(sec.id, (x) => { x.figs = (x.figs ?? []).filter((y) => y !== a.id) }, true), 'icon', { title: t('h.paper.figUnlink'), 'aria-label': t('h.paper.figUnlink'), disabled: !editable() }))
+    ),
+    rest.length
+      ? select(`pf:${sec.id}:pick`, '', [['', t('h.paper.figPick', { n: rest.length })], ...rest.map((a): [string, string] => [a.id, artLabel(a)])], (v) => {
+          if (v) editSec(sec.id, (x) => { x.figs = [...new Set([...(x.figs ?? []), v])] }, true)
+        }, t('h.paper.figPickLabel'))
+      : null
   )
 }
 

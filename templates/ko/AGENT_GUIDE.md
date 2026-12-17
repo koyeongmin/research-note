@@ -242,6 +242,26 @@ python .rnote/rnote.py analysis --summary "핵심 발견 ... 다음 실험 ..." 
 - 숫자는 기록에 있는 것만 쓴다. 연구자가 쓴 판정·해석(이름이 '연구자'로 나오는 것)은 바꾸지 않는다.
 - 버전마다 가설이 있으면 `rnote.py hypo <버전> <H1> --verdict ... --note "근거 수치"`로 판정한다(위의 "기록 점검과 가설").
 
+## 논문용 그림과 표는 기록에서 만든다
+
+결과 그림과 표는 손으로 그리지 않고 기록에서 만든다. 논문 폴더의 `figures/auto/`, `tables/auto/`에 저장되고, 연구노트의 결과 분석 탭
+"결과물"에 미리보기와 함께 남는다. 새 실행이 끝나면 "갱신 필요"가 붙는다.
+
+```bash
+python .rnote/rnote.py figure curves --versions v008,v010 --metric val_acc --metric train_loss --title "학습 곡선"
+python .rnote/rnote.py figure compare --metric best_val_acc          # 버전별 결과(여러 seed면 평균 ± 표준편차)
+python .rnote/rnote.py figure samples --name samples --versions v008,v010   # run.log_image("samples", ...)로 남긴 그림
+python .rnote/rnote.py table results --versions v005,v008,v010 --metric best_val_acc
+python .rnote/rnote.py table hparams --versions v008,v010             # 버전 사이에 다른 하이퍼파라미터
+python .rnote/rnote.py artifacts                     # 목록, 갱신 필요 표시, 넣은 섹션
+python .rnote/rnote.py artifacts --refresh           # 새 실행으로 갱신 필요해진 것을 다시 만든다 (--refresh f-1a2b3c 로 하나만)
+python .rnote/rnote.py paper --section '{"id": "experiments", "figs": ["t-1a2b3c", "f-4d5e6f"]}'   # 섹션에 넣기 (목록 전체)
+```
+
+- 그림은 matplotlib이 필요하다(없으면 설치를 안내한다). 표는 패키지 없이 된다.
+- 값은 버전마다 끝난 실행(seed마다 하나)의 최종값을 평균 ± 표준편차로, 실행이 없으면 버전에 적힌 지표로 쓴다.
+- LaTeX 안에는 버전 id와 지표 이름만 쓴다(한글 제목은 노트에만). 캡션과 본문의 설명은 논문을 쓸 때 직접 쓴다.
+
 ## 참고한 문헌은 용도와 함께 남긴다
 
 연구 설계, 실험 수정, 결과 해석 중에 논문·문서·자료를 참고했으면(대화에서 언급했거나 찾아 읽었으면) 연구노트의

@@ -414,6 +414,16 @@ The **Analysis** tab gathers every version that finished training (drafts are le
   **Refuted**, **Inconclusive**) with the evidence. The AI judges them from the logs
   (`rnote.py hypo v004 H2 --verdict refuted --note "..."`) and adds new ones for results no hypothesis explains; pick a
   verdict or write the evidence yourself and it is yours.
+- **Artifacts (figures and tables)**: made from the training records into the paper folder, never drawn by hand. Kinds:
+  **learning curves** (versions overlaid, the seeds' mean with a ± std band), **result comparison** (each version's
+  result with its seed spread), **prediction samples** (pictures kept with `run.log_image`), the **results table**
+  (mean ± std and the number of seeds, the best per metric in bold) and the **hyperparameter table** (what differs
+  between versions). **+ New artifact** picks the kind, versions and metrics and makes it (on the server through the
+  helper when you use it from a PC); each shows its preview, the file (`paper/figures/auto/f-….pdf`,
+  `paper/tables/auto/t-….tex`) and the paper sections using it. A new finished run marks it **Out of date**: **Remake**.
+  **✦ Have the AI make figures and tables** picks the ones each claim needs and puts them in sections. Figures need
+  matplotlib where training runs; tables need nothing. From the command line: `rnote.py figure curves|compare|samples`,
+  `rnote.py table results|hparams`, `rnote.py artifacts [--refresh] [--remove <id>]`.
 
 ## Paper tab
 
@@ -432,6 +442,8 @@ right and it puts it here.
   advanced quickly", "our method solves …", "good results on … benchmarks".
 - **References to cite**: pick from the References tab, or type a title or link to add a new one. The writing cites them
   in that section.
+- **Figures and tables**: pick artifacts made in the Analysis tab. The writing puts them in that section as they are
+  (`\includegraphics` / `\input`, with a caption it writes) instead of drawing new ones, remaking out-of-date ones first.
 - **Length**: the **page limit** (by default the references and appendix don't count; tick *references count* or
   *appendix counts* if the venue counts them) and, beside each section, a rough page target (it may stay empty). The
   AI never goes over the page limit: when it has written the paper it compiles, measures and cuts until it fits, without

@@ -107,8 +107,8 @@ https://github.com/koyeongmin/research-note
 | 탭 | 기본 스킬 |
 |---|---|
 | 실험 설계 | **데이터 흐름 설계** ([`skills/data-flow/`](skills/data-flow/)): 대화 방식, 설계 정리 단계, 연결도 |
-| 실험 | **실험 진행** ([`templates/ko/skills/experiment.md`](templates/ko/skills/experiment.md)): 버전마다 바꾸는 것 하나, 가설, 시험 실행 먼저, 준비까지만 |
-| 결과 분석 | **결과 분석** ([`templates/ko/skills/analysis.md`](templates/ko/skills/analysis.md)): 공정한 비교, seed 간 변동, 관찰과 해석 구분 |
+| 실험 | **실험 진행** ([`templates/ko/skills/experiment.md`](templates/ko/skills/experiment.md)): 경쟁 가설과 그것을 가를 지표, 기록은 줄이지 않는 간결한 코드([Ponytail](https://github.com/DietrichGebert/ponytail)의 규칙을 고쳐 씀, MIT, [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)), 기록 계약, 시험 실행과 기록 점검, 준비까지만 |
+| 결과 분석 | **결과 분석** ([`templates/ko/skills/analysis.md`](templates/ko/skills/analysis.md)): 공정한 비교, seed 간 변동, 가설마다 판정, 예상 밖 결과에 새 가설, 가르는 가설과 비용으로 정한 다음 실험 |
 | 논문 작성 | **논문 작성 안내** ([`templates/ko/PAPER_GUIDE.md`](templates/ko/PAPER_GUIDE.md)) |
 | 참고문헌 | **문헌 정리** ([`templates/ko/skills/library.md`](templates/ko/skills/library.md)): `cite`로 확인, 정식 출판본, 문헌마다 용도 |
 
@@ -326,6 +326,12 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
   추가·변경·삭제, 직접 적은 제목·아이디어, config, 코드)을 읽고 코드를 맞춘 뒤, 개요를 적고, 짧게 시험하고, 학습 실행을 준비해요.
   표에서 저장한 하이퍼파라미터는 이미 config 파일에 들어가 있어요. AI의 짧은 시험은 `rnote.py run --trial`로 돌아서 버전에 붙지 않고, 확정하지 않고, 학습 기록도 남기지
   않아요(실행 기록에 **시험**으로 보여요).
+- **기록 점검**: 간결한 코드가 빠진 기록이 되면 안 돼요. 시험 실행이 끝나면 초안의 학습 시작 칸 위에 학습 코드가 무엇을 기록하는지가
+  나와요. 필수 항목(학습 손실, 검증 지표, 학습률, seed, 가설마다 정한 판정 지표)은 ✓ 또는 ✗, 권장 항목(데이터 크기, 최고·최종 값,
+  예측 샘플)은 ·로 보여요. 빠진 것이 있으면 **✦ AI에게 빠진 기록 넣어 달라기**로 코드를 고치게 해요. 그래도 학습은 시작할 수 있지만,
+  기록되지 않은 것은 나중에 분석할 수 없어요. 명령줄: `rnote.py logcheck`(`--run <id>`는 기록된 실행 점검), `prepare`도 결과를 출력해요.
+- **가설**: AI가 초안이 시험할 가설을 경쟁하는 여럿(주 가설, 대안 가설, 귀무 가설)으로, 각각의 예측과 판정 지표와 함께 남겨요
+  (`rnote.py hypo v004 --add '{"text": "...", "predict": "...", "measure": ["val_acc"]}'`). 버전의 개요에 보이고, 결과 분석 탭에서 판정해요.
 - **연결도는 코드를 따라가요.** 초안의 연결도에서 고친 노드는 AI가 코드에 넣고 실제 코드가 하는 일로 고쳐 적을 때까지
   (`rnote.py flow --node '<JSON>'`) **반영 전**(점선 테두리)으로 표시돼요. 그래서 "mse 쓰기" 같은 대강의 메모가 실제 구현 설명으로
   바뀌어요. AI가 대화로 코드를 바꿀 때도 초안 연결도를 같이 고쳐요. 반영 전 노드가 남은 채 ▶ 학습 시작을 누르면 먼저 물어보고(반영하기
@@ -355,6 +361,9 @@ GPU 서버에 Orca를 두고 PC의 Orca로 접속해 쓰는 경우예요. 이때
 - **✦ AI에게 분류·해석 맡기기**를 누르면 AI가 `rnote.py analysis`로 결과를 읽고, 숫자로 낸 판정이 맞지 않는 버전을 고치고, 버전별
   해석과 전체 해석을 적어요(`rnote.py analysis --version v005 --verdict baseline --note "..."`, `--vs v008`, `--summary "..."`).
   AI가 쓴 것에는 이름이 붙고, 직접 쓰거나 고친 것은 연구자의 것으로 남아 AI가 바꾸지 않아요.
+- 버전마다 **가설**: 예측과 판정 지표, 그리고 판정(**지지됨**, **기각됨**, **판단 보류**)과 근거가 보여요. AI가 기록을 보고 판정하고
+  (`rnote.py hypo v004 H2 --verdict refuted --note "..."`), 어느 가설로도 설명되지 않는 결과에는 새 가설을 더해요. 판정을 고르거나
+  근거를 직접 쓰면 연구자의 것이 돼요.
 
 ## 논문 작성 탭
 

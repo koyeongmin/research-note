@@ -191,6 +191,31 @@ textarea:disabled, input:disabled { opacity: .7; }
 .runform { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 10px; }
 .runform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted-fg); min-width: 0; }
 .runform label.wide { grid-column: 1 / -1; }
+.logcheck { border: 1px solid var(--border); border-left: 4px solid var(--lcc, var(--border)); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--card); display: flex; flex-direction: column; gap: 6px; }
+.logcheck.ok { --lcc: var(--add); }
+.logcheck.bad { --lcc: var(--del); }
+.logcheck.none { color: var(--muted-fg); border-style: dashed; }
+.logcheck .fhead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; justify-content: space-between; }
+.logcheck .lcitems { display: flex; flex-wrap: wrap; gap: 6px; }
+.logcheck .lci { font-size: 12px; padding: 1px 9px; border-radius: 99px; border: 1px solid var(--border); white-space: nowrap; }
+.logcheck .lci.ok b { color: var(--add); }
+.logcheck .lci.miss { border-color: var(--del); color: var(--del); }
+.logcheck .lci.adv { color: var(--muted-fg); border-style: dashed; }
+.logcheck .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.hyps { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
+.hyps.judge { margin: 8px 0 0; padding-top: 6px; border-top: 1px dashed var(--border); }
+.hyp { border-left: 3px solid var(--hc, var(--border)); padding: 2px 0 2px 10px; }
+.hyp.supported { --hc: var(--add); }
+.hyp.refuted { --hc: var(--del); }
+.hyp.inconclusive { --hc: var(--chg); }
+.hyp .hhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hyp .hid { font-family: var(--mono); font-weight: 600; font-size: 12.5px; }
+.hyp .htext { flex: 1 1 240px; min-width: 0; }
+.hyp .hchip { font-size: 11.5px; padding: 0 8px; border-radius: 99px; border: 1px solid var(--hc, var(--border)); white-space: nowrap; }
+.hyp p { margin: 2px 0 0; }
+.hyp code { font-family: var(--mono); font-size: 12px; margin-right: 6px; }
+.hyp select { width: auto; font-size: 12.5px; }
+.hyp textarea { margin-top: 4px; width: 100%; box-sizing: border-box; font-size: 12.5px; }
 .runform .notice.prepared { grid-column: 1 / -1; margin: 0; flex-direction: column; align-items: stretch; gap: 4px; }
 .runform .notice.prepared p { margin: 0; color: var(--muted-fg); }
 .runform .notice.prepared .fhead { display: flex; align-items: center; gap: 10px; justify-content: space-between; }

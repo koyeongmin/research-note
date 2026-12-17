@@ -55,6 +55,7 @@ import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMark
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
 import { noteDirProblem, noteLabel, suggestNoteDir } from '../src/notes'
 import { decodeText, DOC_OFFICE_MAX, DOC_PDF_MAX, DOC_TEXT_FILE_MAX, DOC_TEXT_MAX, docKind, docsInUse, DOCS_MAX, DOCS_TEXT_TOTAL_MAX, newDocId, officeParts, officeText, tidyText, type DesignDoc } from '../src/docs'
+import { HYP_VERDICTS, missingItems, type CheckKey, type Hypothesis, type HypVerdict, type LogCheckItem } from '../src/hypotheses'
 import { allTasks, defaultTaskFile, fillAgent, PLACE_STAGE, stageTaskIds, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
@@ -2182,6 +2183,7 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
             h('label', { class: 'wide' }, h('span', null, t('h.ver.ideaLabel')), textarea(`ver:idea:${id}`, note.idea ?? v.idea ?? '', t('h.ver.ideaPh'), (x) => update((d) => { d.versionNotes[id] = { ...d.versionNotes[id], idea: x } }), 2))
           ),
           v.restored?.backup ? h('p', { class: 'muted small' }, t('h.ver.restored', { from: v.parent ?? '', ref: v.restored.backup })) : null,
+          logCheckBox(id),
           h('div', { class: 'runbar' }, runFields(false)),
           h(
             'div',
@@ -2217,7 +2219,7 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
   } else if (ui.vtab === 'flow') body = versionFlowTab(v, ctx)
   else if (ui.vtab === 'hparams') body = open ? [hparamsBlock(id), h('h3', { class: 'subhead' }, t('h.ver.hpAcross')), hparamsAcrossTab(ctx)] : [hparamsAcrossTab(ctx)]
   else if (ui.vtab === 'metrics') body = [metricsTab(ctx)]
-  else body = [overviewTab(ctx, [h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns'))])]
+  else body = [overviewTab(ctx, [h('h2', null, t('h.hyp.title')), hypothesesBlock(id, false), h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns'))])]
   return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
 }
 
@@ -2967,6 +2969,91 @@ function agentLabel(by: string): string {
   return (AGENT_NAME as Record<string, string>)[by] ?? by
 }
 
+// ------------------------------------------------------------------ log check and hypotheses
+//
+// What rnote.py found the training code logs (the last trial run, or a recorded run), shown over
+// the start form, and the hypotheses each version tests: proposed in the experiment tab, judged
+// in the analysis tab, by the agent (rnote.py hypo) or the person here.
+
+const CHECK_LABEL: Record<CheckKey, MessageKey> = {
+  loss: 'h.lc.loss', val: 'h.lc.val', lr: 'h.lc.lr', seed: 'h.lc.seed', data: 'h.lc.data', final: 'h.lc.final', media: 'h.lc.media', hyp: 'h.lc.hyp'
+}
+
+function checkLabel(i: LogCheckItem): string {
+  if (i.key === 'hyp') return i.name || t('h.lc.hyp')
+  return t(CHECK_LABEL[i.key]) + (i.name ? ` (${i.name})` : '')
+}
+
+/** The log check of a version, over its start form: what is logged, what is missing. */
+function logCheckBox(id: string): HTMLElement {
+  const c = hub.logCheck
+  if (!c || (c.version && c.version !== id)) {
+    return h('div', { class: 'logcheck none' }, h('span', { class: 'small' }, t('h.lc.none')))
+  }
+  const miss = missingItems(c)
+  const src = c.source === 'run' ? t('h.lc.fromRun', { run: c.run }) : t('h.lc.fromTrial')
+  return h(
+    'div',
+    { class: `logcheck ${c.ok ? 'ok' : 'bad'}`, role: 'status' },
+    h('div', { class: 'fhead' },
+      h('strong', null, t(c.ok ? 'h.lc.ok' : 'h.lc.bad')),
+      h('span', { class: 'muted small' }, [src, c.at ? fmtDate(c.at) : ''].filter(Boolean).join(' · '))),
+    h(
+      'div',
+      { class: 'lcitems' },
+      c.items.map((i) =>
+        h('span', { class: `lci ${i.ok ? 'ok' : i.must ? 'miss' : 'adv'}`, title: i.found ? t('h.lc.found', { found: i.found }) : t(i.must ? 'h.lc.must' : 'h.lc.advised') },
+          h('b', { 'aria-hidden': 'true' }, i.ok ? '✓' : i.must ? '✗' : '·'), ' ', checkLabel(i)))
+    ),
+    miss.length
+      ? h('div', { class: 'row' },
+          button([h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦'), t('h.lc.fix', { agent: AGENT_NAME[ui.agent] })],
+            () => sendChat(t('h.lc.fixMsg', { id, items: miss.map(checkLabel).join(', ') })), 'btn small ai', { disabled: !editable() }),
+          h('span', { class: 'muted small' }, t('h.lc.fixNote')))
+      : null
+  )
+}
+
+const HYP_VERDICT_KEY: Record<HypVerdict, MessageKey> = { supported: 'h.hyp.v.supported', refuted: 'h.hyp.v.refuted', inconclusive: 'h.hyp.v.inconclusive' }
+
+/** A version's hypotheses: read-only in the experiment tab, judged (verdict and note) in the analysis tab. */
+function hypothesesBlock(vid: string, judge: boolean): HTMLElement | null {
+  const list = hub.hypotheses[vid] ?? []
+  if (!list.length) return judge ? null : h('p', { class: 'muted small' }, t('h.hyp.none', { agent: AGENT_NAME[ui.agent] }))
+  const setHyp = (hid: string, fn: (x: Hypothesis) => void, rerender = false) =>
+    update((d) => {
+      const hs = d.hypotheses[vid]
+      const x = hs?.find((y) => y.id === hid)
+      if (!x) return
+      fn(x)
+      // what the person changes is theirs
+      x.by = ''
+      x.at = new Date().toISOString()
+    }, rerender)
+  return h(
+    'div',
+    { class: `hyps ${judge ? 'judge' : ''}` },
+    list.map((x) =>
+      h(
+        'div',
+        { class: `hyp ${x.verdict || 'open'}` },
+        h('div', { class: 'hhead' },
+          h('span', { class: 'hid' }, x.id),
+          h('span', { class: 'htext' }, x.text),
+          judge
+            ? select(`hyp:v:${vid}:${x.id}`, x.verdict, [['', t('h.hyp.v.open')], ...HYP_VERDICTS.map((k): [string, string] => [k, t(HYP_VERDICT_KEY[k])])], (v) => setHyp(x.id, (y) => { y.verdict = v as HypVerdict | '' }, true), t('h.hyp.verdict'))
+            : h('span', { class: 'hchip' }, x.verdict ? t(HYP_VERDICT_KEY[x.verdict]) : t('h.hyp.v.open')),
+          x.by ? h('span', { class: 'badge ai by' }, agentLabel(x.by)) : null),
+        x.predict ? h('p', { class: 'small' }, h('span', { class: 'muted' }, t('h.hyp.predict')), ' ', x.predict) : null,
+        x.measure.length ? h('p', { class: 'small' }, h('span', { class: 'muted' }, t('h.hyp.measure')), ' ', x.measure.map((m) => h('code', null, m))) : null,
+        judge
+          ? textarea(`hyp:n:${vid}:${x.id}`, x.note, t('h.hyp.notePh'), (v) => setHyp(x.id, (y) => { y.note = v }))
+          : x.note ? h('p', { class: 'small' }, h('span', { class: 'muted' }, t('h.hyp.note')), ' ', x.note) : null
+      )
+    )
+  )
+}
+
 function analysisStage(): HTMLElement {
   const rec = records()
   const intro = h('div', { class: 'sechead' }, h('div', null, h('h2', null, t('h.ana.title')), h('p', { class: 'muted small' }, t('h.ana.desc'))), h('div', { class: 'actions' }, taskButton('analyze', 'small'), ...addedButtons('analysis', 'small')))
@@ -3051,7 +3138,8 @@ function analysisStage(): HTMLElement {
         select(`ana:v:${r.id}`, mark.verdict ?? 'auto', opts, (x) => setMark((m) => { if (x === 'auto') delete m.verdict; else m.verdict = x as Verdict }, true), t('h.ana.verdict')),
         mark.by ? h('span', { class: 'badge ai by' }, t('h.ana.by', { agent: agentLabel(mark.by) })) : null
       ),
-      textarea(`ana:n:${r.id}`, mark.note ?? '', v?.result?.trim() || t('h.ana.notePh'), (x) => setMark((m) => { if (x.trim()) m.note = x; else delete m.note }))
+      textarea(`ana:n:${r.id}`, mark.note ?? '', v?.result?.trim() || t('h.ana.notePh'), (x) => setMark((m) => { if (x.trim()) m.note = x; else delete m.note })),
+      hypothesesBlock(r.id, true)
     )
   })
   const summary = h(

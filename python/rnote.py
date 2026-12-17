@@ -1150,6 +1150,10 @@ def analysis_text(root: str) -> str:
             verdict = _verdict_name(mark["verdict"]) + (f" ({mark['by']})" if mark.get("by") else _say(" (연구자)", " (researcher)")) + f" · {verdict}"
         lines.append(f"{r['id']} [{v.get('status')}] {v.get('title') or ''}")
         lines.append(f"    {_fmt_mv(r['value'])} | {vs} | {verdict}")
+        for hy in _hypotheses(hub or {}, r["id"]):
+            hv = hy.get("verdict")
+            lines.append(f"    {hy['id']} [{_say(*_HYP_NAME[hv]) if hv in _HYP_NAME else _say('판정 전', 'not judged')}] {hy['text'][:160]}"
+                         + (_say(" — 측정: ", " — measured by: ") + ", ".join(hy["measure"]) if hy.get("measure") else ""))
         if mark.get("note"):
             lines.append(_say("    해석", "    reading") + (f" ({mark['by']})" if mark.get("by") else _say(" (연구자)", " (researcher)")) + f": {mark['note']}")
         elif v.get("result"):
@@ -4115,6 +4119,10 @@ class Run:
     def _media(self, kind: str, name: str, value: Any, step: Optional[int], caption: str,
                fps: Optional[float]) -> Optional[Dict[str, Any]]:
         if self.dry:
+            # not kept, but the log check sees that the code logs it
+            tried = self.record.setdefault("mediaTried", [])
+            if str(name) not in tried and len(tried) < 50:
+                tried.append(str(name))
             return None
         name = str(name)
         try:
@@ -4169,6 +4177,7 @@ class Run:
 
     def flush(self, force: bool = False) -> None:
         if self.dry:
+            self._probe(force)
             return
         now = time.time()
         if not force and now - self._last_flush < self._flush_every:
@@ -4182,6 +4191,22 @@ class Run:
                 print(f"rnote: could not write {self.path}: {exc}", file=sys.stderr)
         _refresh_bundle(self.root, force=force)
 
+    def _probe(self, force: bool) -> None:
+        """A trial keeps no record, only what it logged (.rnote/trial.json) for the log check;
+        when it ends the check is written into the research note."""
+        now = time.time()
+        if not force and now - self._last_flush < self._flush_every:
+            return
+        self._last_flush = now
+        try:
+            with self._lock:
+                probe = trial_probe(self.record)
+            _write_json(os.path.join(_dirs(self.root)["base"], TRIAL_FILE), probe)
+            if self._done:
+                store_log_check(self.root, log_check(self.root, probe))
+        except Exception as exc:
+            print(f"rnote: log check not written ({exc})", file=sys.stderr)
+
     def _excepthook(self, exc_type, exc, tb) -> None:
         if not self._done and not issubclass(exc_type, KeyboardInterrupt):
             self.record["error"] = f"{exc_type.__name__}: {exc}"[:2000]
@@ -4193,6 +4218,269 @@ class Run:
     def _at_exit(self) -> None:
         if not self._done:
             self.finish(status="finished" if self.record["metrics"] else "unknown")
+
+
+# ---------------------------------------------------------------------------- log check
+#
+# Research code is kept short, but never by leaving out what the analysis needs. A trial run
+# (run --trial) keeps no record; it leaves what it logged in .rnote/trial.json, and the check below
+# says whether the training code logs what every run must (loss, the main validation metric,
+# learning rate, seed) and what each hypothesis of the open draft is judged by. The result goes
+# into the research note (logCheck), shown over the start form.
+
+TRIAL_FILE = "trial.json"
+_VAL_RE = re.compile(r"(^|[_/.])(val|valid|validation|eval|test|dev)([_/.]|$)", re.I)
+_LR_RE = re.compile(r"(^|[_/.])(lr|learning_rate)$", re.I)
+_SEED_RE = re.compile(r"(^|[._])seed$", re.I)
+_DATA_RE = re.compile(r"(^|[._])(size|n_train|train_size|num_train|dataset_size|train_samples|n_samples|num_samples)$", re.I)
+
+
+def trial_probe(record: Dict[str, Any]) -> Dict[str, Any]:
+    """What a run logged, in short: each metric's name and how many points it has, the final
+    values' names, the hyperparameters, the pictures and videos it logged."""
+    counts: Dict[str, int] = {}
+    for point in record.get("metrics") or []:
+        if isinstance(point, dict):
+            for k in point:
+                if k not in ("t", "step"):
+                    counts[k] = counts.get(k, 0) + 1
+    media = record.get("mediaTried") or sorted({str(m.get("name")) for m in record.get("media") or [] if isinstance(m, dict)})
+    return {"schema": "rnote.trial/1", "at": _now(), "run": record.get("id"), "version": record.get("version"),
+            "status": record.get("status"), "command": record.get("command", ""), "job": record.get("job"),
+            "metrics": counts, "final": sorted((record.get("final") or {}).keys()),
+            "hparams": record.get("hparams") or {}, "media": list(media)[:50], "error": record.get("error")}
+
+
+def log_check(root: str, probe: Dict[str, Any], version: Optional[str] = None) -> Dict[str, Any]:
+    """Whether a run logged what the analysis needs. Each item: key, ok, must (required or
+    advised), name (the metric looked for) and found (what was there)."""
+    counts: Dict[str, int] = probe.get("metrics") or {}
+    names = set(counts) | set(probe.get("final") or [])
+    hp: Dict[str, Any] = probe.get("hparams") or {}
+    hub = _read_hub(root) or {}
+    main = str((_analysis_of(hub) or {}).get("metric") or "").strip()
+    items: List[Dict[str, Any]] = []
+
+    def add(key: str, ok: bool, must: bool, name: str = "", found: str = "") -> None:
+        items.append({"key": key, "ok": bool(ok), "must": must, **({"name": name} if name else {}), **({"found": found[:200]} if found else {})})
+
+    losses = [n for n in counts if "loss" in n.lower() and not _VAL_RE.search(n)]
+    add("loss", any(counts[n] >= 2 for n in losses), True, found=", ".join(losses[:4]))
+    vals = [n for n in names if _VAL_RE.search(n)]
+    if main:
+        add("val", main in names, True, name=main, found=", ".join(sorted(vals)[:4]))
+    else:
+        add("val", bool(vals), True, found=", ".join(sorted(vals)[:4]))
+    lr_logged = [n for n in counts if _LR_RE.search(n)]
+    lr_hp = [k for k in hp if _LR_RE.search(k)]
+    scheduled = any("scheduler" in k.lower() for k in hp)
+    add("lr", bool(lr_logged) or (bool(lr_hp) and not scheduled), True, found=", ".join((lr_logged or lr_hp)[:2]))
+    seeds = [k for k in hp if _SEED_RE.search(k)]
+    add("seed", bool(seeds), True, found=", ".join(f"{k}={hp[k]}" for k in seeds[:2]))
+    data = [k for k in list(hp) + list(names) if _DATA_RE.search(k)]
+    add("data", bool(data), False, found=", ".join(data[:3]))
+    add("final", bool(probe.get("final")), False, found=", ".join((probe.get("final") or [])[:4]))
+    add("media", bool(probe.get("media")), False, found=", ".join((probe.get("media") or [])[:4]))
+    vid = version or (probe.get("version") or "") or ((open_draft(root) or {}).get("id") or "")
+    for hy in _hypotheses(hub, vid):
+        for m in hy.get("measure") or []:
+            add("hyp", m in names, True, name=f"{hy['id']}:{m}")
+    return {"at": _now(), "version": vid, "source": "run" if probe.get("version") else "trial", "run": probe.get("run") or "",
+            "ok": all(i["ok"] for i in items if i["must"]), "items": items}
+
+
+def store_log_check(root: str, check: Dict[str, Any]) -> bool:
+    return _update_hub(root, lambda hub: hub.update(logCheck=check) or True)
+
+
+_CHECK_LABEL = {
+    "loss": ("학습 손실 (N step마다)", "training loss (every N steps)"),
+    "val": ("검증 지표 (평가마다)", "validation metric (every evaluation)"),
+    "lr": ("학습률 (스케줄러가 있으면 step마다)", "learning rate (every step with a scheduler)"),
+    "seed": ("seed (hparams)", "seed (hparams)"),
+    "data": ("데이터 크기 (권장)", "data size (advised)"),
+    "final": ("최고·최종 값 run.finish(...) (권장)", "best and final values run.finish(...) (advised)"),
+    "media": ("예측 샘플 그림·영상 (권장)", "prediction samples, pictures or videos (advised)"),
+    "hyp": ("가설 진단", "hypothesis diagnostic"),
+}
+
+
+def log_check_text(check: Dict[str, Any]) -> str:
+    src = (_say("실행 ", "run ") + str(check.get("run"))) if check.get("source") == "run" else _say("시험 실행", "the trial run")
+    lines = [_say(f"기록 점검 ({src}, {check.get('version') or '버전 없음'}): ", f"Log check ({src}, {check.get('version') or 'no version'}): ")
+             + (_say("필수 항목 모두 있음", "every required item is there") if check.get("ok") else _say("빠진 필수 항목이 있어요", "required items are missing"))]
+    for i in check.get("items") or []:
+        ko, en = _CHECK_LABEL.get(i["key"], (i["key"], i["key"]))
+        label = _say(ko, en) + (f" {i['name']}" if i.get("name") else "")
+        lines.append(f"  {'✓' if i['ok'] else ('✗' if i['must'] else '·')} {label}" + (f"  [{i['found']}]" if i.get("found") else ""))
+    if not check.get("ok"):
+        lines.append(_say("빠진 것을 학습 코드에 run.log(...) / hparams로 넣고 run --trial로 다시 확인한 뒤 prepare 하세요.",
+                          "Add what is missing to the training code (run.log(...) / hparams), check again with run --trial, then prepare."))
+    return "\n".join(lines)
+
+
+def cmd_logcheck(args: argparse.Namespace) -> None:
+    """Checks what the last trial run (or a recorded run) logged, and writes the result into the note."""
+    root = os.path.abspath(args.root)
+    if args.run:
+        run = next((r for r in list_runs(root) if r.get("id") == args.run), None)
+        if not run:
+            raise SystemExit(_say(f"실행 {args.run}이(가) 없어요.", f"No run {args.run}."))
+        probe = trial_probe(run)
+    else:
+        try:
+            probe = _read_json(os.path.join(_dirs(root)["base"], TRIAL_FILE))
+        except Exception:
+            raise SystemExit(_say("시험 실행 기록이 없어요. 먼저 python .rnote/rnote.py run --trial -- <학습 명령> 으로 짧게 돌려 주세요(평가가 한 번은 돌게).",
+                                  "No trial run yet. First run python .rnote/rnote.py run --trial -- <training command> briefly (long enough for one evaluation)."))
+    check = log_check(root, probe, args.version)
+    store_log_check(root, check)
+    print(log_check_text(check))
+
+
+# ---------------------------------------------------------------------------- hypotheses
+#
+# Each version carries the hypotheses it tests (project.rnote "hypotheses", by version): competing
+# explanations, what each predicts, the logged measure that tells them apart, and once the runs are
+# in, a verdict. The experiment tab proposes them before the code changes; the analysis tab judges.
+
+HYP_VERDICTS = ("supported", "refuted", "inconclusive")
+_HYP_ID_RE = re.compile(r"^H\d{1,2}$")
+
+
+def _hypotheses(hub: Dict[str, Any], vid: str) -> List[Dict[str, Any]]:
+    all_ = hub.get("hypotheses") if isinstance(hub.get("hypotheses"), dict) else {}
+    return [h for h in (all_.get(vid) or []) if isinstance(h, dict) and _HYP_ID_RE.match(str(h.get("id") or ""))]
+
+
+def _clean_hyp(h: Dict[str, Any]) -> Dict[str, Any]:
+    measure = h.get("measure") or []
+    if isinstance(measure, str):
+        measure = [m.strip() for m in measure.split(",")]
+    out = {"id": str(h["id"]), "text": str(h.get("text") or "").strip()[:500], "predict": str(h.get("predict") or "").strip()[:1000],
+           "measure": [str(m).strip()[:80] for m in measure if str(m).strip()][:8]}
+    for k in ("verdict", "note", "by", "at"):
+        if h.get(k):
+            out[k] = str(h[k])[:2000]
+    return out
+
+
+def edit_hypotheses(root: str, version: Optional[str], add: Optional[List[str]] = None, hyp: Optional[str] = None,
+                    verdict: Optional[str] = None, note: Optional[str] = None, remove: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Adds or changes a version's hypotheses (`add`: JSON objects, merged by id; a new one without
+    an id gets the next H<n>), judges one (`hyp` with `verdict`/`note`) or removes one."""
+    if not os.path.exists(_hub_path(root)):
+        raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요. 연구노트를 먼저 열어 주세요.",
+                              "There is no research note (.rnote/project.rnote) here; open the research note first."))
+    known = {v["id"] for v in list_versions(root)}
+    vid = normalize_id(version) if version else ((open_draft(root) or {}).get("id") or (max(known) if known else ""))
+    if vid not in known:
+        raise SystemExit(_say(f"버전 {vid or '(없음)'}이(가) 없어요.", f"There is no version {vid or '(none)'}."))
+    if verdict is not None and verdict not in HYP_VERDICTS and verdict != "":
+        raise SystemExit(_say(f"가설 판정은 {', '.join(HYP_VERDICTS)} 중 하나예요(지우려면 \"\").", f"A hypothesis verdict is one of {', '.join(HYP_VERDICTS)} (\"\" clears it)."))
+    items = []
+    for raw in add or []:
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            raise SystemExit(_say(f"가설은 JSON 객체로 적어요: {raw[:80]}", f"Give a hypothesis as a JSON object: {raw[:80]}"))
+        if not isinstance(obj, dict) or not str(obj.get("text") or "").strip() and not obj.get("id"):
+            raise SystemExit(_say('가설에는 "text"가 필요해요.', 'A hypothesis needs "text".'))
+        items.append(obj)
+    by = _agent_caller()
+    result: List[Dict[str, Any]] = []
+
+    def change(hub: Dict[str, Any]) -> bool:
+        all_ = dict(hub.get("hypotheses") or {}) if isinstance(hub.get("hypotheses"), dict) else {}
+        cur = _hypotheses(hub, vid)
+        before = json.dumps(cur, sort_keys=True)
+        for obj in items:
+            hid = str(obj.get("id") or "")
+            if not _HYP_ID_RE.match(hid):
+                taken = {int(h["id"][1:]) for h in cur}
+                hid = f"H{next(n for n in range(1, 100) if n not in taken)}"
+            old = next((h for h in cur if h["id"] == hid), None)
+            merged = _clean_hyp({**(old or {}), **{k: v for k, v in obj.items() if k in ("text", "predict", "measure")}, "id": hid})
+            if not merged["text"]:
+                continue
+            if old:
+                cur[cur.index(old)] = merged
+            elif len(cur) < 12:
+                cur.append(merged)
+        if hyp:
+            h = next((x for x in cur if x["id"] == hyp), None)
+            if not h:
+                raise SystemExit(_say(f"{vid}에 가설 {hyp}이(가) 없어요.", f"{vid} has no hypothesis {hyp}."))
+            if verdict is not None:
+                h.pop("verdict", None) if not verdict else h.__setitem__("verdict", verdict)
+            if note is not None:
+                h.pop("note", None) if not note.strip() else h.__setitem__("note", note.strip()[:2000])
+            h.pop("by", None)
+            if by and (h.get("verdict") or h.get("note")):
+                h["by"] = by
+            h["at"] = _now()
+        if remove:
+            cur[:] = [x for x in cur if x["id"] != remove]
+        result[:] = cur
+        if json.dumps(cur, sort_keys=True) == before:
+            return False
+        if cur:
+            all_[vid] = cur
+        else:
+            all_.pop(vid, None)
+        if all_:
+            hub["hypotheses"] = all_
+        else:
+            hub.pop("hypotheses", None)
+        return True
+
+    _update_hub(root, change)
+    if not result:
+        result[:] = _hypotheses(_read_hub(root) or {}, vid)
+    return result
+
+
+_HYP_NAME = {"supported": ("지지", "supported"), "refuted": ("반박", "refuted"), "inconclusive": ("판단 보류", "inconclusive")}
+
+
+def hypotheses_text(root: str, version: Optional[str]) -> str:
+    hub = _read_hub(root) or {}
+    known = [v["id"] for v in list_versions(root)]
+    vid = normalize_id(version) if version else ((open_draft(root) or {}).get("id") or (known[-1] if known else ""))
+    hs = _hypotheses(hub, vid)
+    if not hs:
+        return _say(f"{vid or '버전'}에 적힌 가설이 없어요. 추가: python .rnote/rnote.py hypo {vid} --add '{{\"text\": \"...\", \"predict\": \"...\", \"measure\": [\"지표\"]}}'",
+                    f"{vid or 'The version'} has no hypotheses. Add: python .rnote/rnote.py hypo {vid} --add '{{\"text\": \"...\", \"predict\": \"...\", \"measure\": [\"metric\"]}}'")
+    lines = [_say(f"{vid}의 가설", f"Hypotheses of {vid}")]
+    for h in hs:
+        v = h.get("verdict")
+        mark = _say(*_HYP_NAME[v]) + (f" ({h['by']})" if h.get("by") else _say(" (연구자)", " (researcher)")) if v in _HYP_NAME else _say("판정 전", "not judged")
+        lines.append(f"{h['id']} [{mark}] {h['text']}")
+        if h.get("predict"):
+            lines.append(_say("    예측: ", "    predicts: ") + h["predict"])
+        if h.get("measure"):
+            lines.append(_say("    측정: ", "    measured by: ") + ", ".join(h["measure"]))
+        if h.get("note"):
+            lines.append(_say("    근거: ", "    evidence: ") + h["note"])
+    return "\n".join(lines)
+
+
+def cmd_hypo(args: argparse.Namespace) -> None:
+    """A version's hypotheses: list, add or change (--add JSON), judge (H<n> --verdict/--note), remove."""
+    root = os.path.abspath(args.root)
+    version, hyp = args.version, args.hyp
+    if version and _HYP_ID_RE.match(version) and not hyp:
+        version, hyp = None, version
+    remove = args.remove
+    if remove == "@":
+        if not hyp:
+            raise SystemExit(_say("지울 가설을 적어요: hypo <버전> H<n> --remove", "Name the hypothesis to remove: hypo <version> H<n> --remove"))
+        remove, hyp = hyp, None
+    if remove and not _HYP_ID_RE.match(remove):
+        raise SystemExit(_say(f"가설 id는 H1, H2 … 예요: {remove}", f"A hypothesis id is H1, H2 …: {remove}"))
+    if args.add or hyp or remove:
+        edit_hypotheses(root, version, add=args.add, hyp=hyp, verdict=args.verdict, note=args.note, remove=remove)
+    print(hypotheses_text(root, version))
 
 
 def log(
@@ -5609,6 +5897,18 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     print("  " + _runner_line(note_runner(args.root)))
     print(_say("연구노트 실험 탭의 학습 시작 칸에 채워졌어요. 사람이 확인하고 ▶ 학습 시작을 눌러요.",
                "It fills the start form in the research note's Experiments tab; the person checks it and presses ▶ Start training."))
+    # what the last trial logged, as the start form shows it
+    try:
+        probe = _read_json(os.path.join(_dirs(args.root)["base"], TRIAL_FILE))
+    except Exception:
+        probe = None
+    if probe:
+        check = log_check(args.root, probe, nxt["version"])
+        store_log_check(args.root, check)
+        print(log_check_text(check))
+    else:
+        print(_say("기록 점검: 시험 실행이 없어 학습 코드가 무엇을 기록하는지 확인하지 못했어요. run --trial 로 짧게 돌려 보세요.",
+                   "Log check: no trial run, so what the training code logs is unchecked. Try a short run --trial."))
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -6263,6 +6563,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--count-refs", choices=["yes", "no"], help="whether the references count toward the page limit (default no)")
     sp.add_argument("--count-appendix", choices=["yes", "no"], help="whether the appendix counts toward the page limit (default no)")
     sp.set_defaults(func=cmd_paper)
+
+    sp = sub.add_parser("logcheck", help="check that the training code logs what the analysis needs (from the last run --trial, or --run ID)")
+    sp.add_argument("--run", help="check a recorded run instead of the last trial")
+    sp.add_argument("--version", help="the version whose hypotheses to check for (default: the open draft)")
+    sp.set_defaults(func=cmd_logcheck)
+
+    sp = sub.add_parser("hypo", help="a version's hypotheses: list, add (--add JSON), judge (H1 --verdict ... --note ...), remove")
+    sp.add_argument("version", nargs="?", help="the version (default: the open draft, else the newest)")
+    sp.add_argument("hyp", nargs="?", help="the hypothesis to judge (H1, H2 ...)")
+    sp.add_argument("--add", action="append", metavar="JSON", help='{"text": "...", "predict": "...", "measure": ["metric", ...]} (repeatable; an "id" changes that one)')
+    sp.add_argument("--verdict", help="supported | refuted | inconclusive ('' clears it)")
+    sp.add_argument("--note", help="the evidence for the verdict (numbers from the records)")
+    sp.add_argument("--remove", nargs="?", const="@", metavar="H<n>", help="remove a hypothesis (the one named before, or this one)")
+    sp.set_defaults(func=cmd_hypo)
 
     sp = sub.add_parser("docs", help="design documents the researcher uploaded (a design brief, a proposal): list them, or read one")
     sp.add_argument("id", nargs="?", help="the document to read (d-...)")

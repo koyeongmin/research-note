@@ -129,8 +129,8 @@ it is **built-in**, **edited** or **uploaded**; **View · edit** opens it.
 | Tab | Built-in skill |
 |---|---|
 | Design | **Data-flow design** ([`skills/data-flow/`](skills/data-flow/)): how the AI talks, the summary steps, the graph |
-| Experiments | **Running experiments** ([`templates/en/skills/experiment.md`](templates/en/skills/experiment.md)): one change per version, a hypothesis, a trial run first, prepare only |
-| Analysis | **Analysing results** ([`templates/en/skills/analysis.md`](templates/en/skills/analysis.md)): fair comparisons, seed variance, observation apart from interpretation |
+| Experiments | **Running experiments** ([`templates/en/skills/experiment.md`](templates/en/skills/experiment.md)): competing hypotheses and the measures that separate them, short code that never cuts the logs (rules adapted from [Ponytail](https://github.com/DietrichGebert/ponytail), MIT, see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)), a logging contract, a trial run and its log check, prepare only |
+| Analysis | **Analysing results** ([`templates/en/skills/analysis.md`](templates/en/skills/analysis.md)): fair comparisons, seed variance, a verdict for each hypothesis, new hypotheses for surprises, next experiments ordered by what they separate and what they cost |
 | Paper | **Paper writing guide** ([`templates/en/PAPER_GUIDE.md`](templates/en/PAPER_GUIDE.md)) |
 | References | **Managing references** ([`templates/en/skills/library.md`](templates/en/skills/library.md)): verify with `cite`, the published version, a purpose for each |
 
@@ -366,6 +366,15 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   and idea you typed, the config, the code), changes the code to match, writes the overview, tries a short run and
   prepares the training run. Hyperparameters you save in the table are in the config file already. Its smoke tests run with `rnote.py run --trial`: no version, nothing locked, no training record (shown
   as **Trial** under Runs).
+- **Log check**: short code must not mean missing logs. When a trial run ends, a box over the draft's start form shows
+  what the training code logged: ✓ or ✗ for the required items (training loss, the validation metric, learning rate,
+  seed, and each hypothesis's measures) and · for the advised ones (data size, best and final values, prediction
+  samples). With something missing, **✦ Ask the AI to add the missing logs** sends it back to the code. You can still
+  start training; what isn't logged just can't be analysed later. From the command line: `rnote.py logcheck`
+  (`--run <id>` checks a recorded run); `prepare` prints it too.
+- **Hypotheses**: the AI records the hypotheses a draft tests, competing ones (main, alternative, null), each with its
+  prediction and the measures that judge it (`rnote.py hypo v004 --add '{"text": "...", "predict": "...", "measure": ["val_acc"]}'`).
+  They show in the version's Overview and are judged in the Analysis tab.
 - **The graph follows the code.** Nodes you change in a draft's graph are marked **pending** (dashed outline) until the
   AI has put them into the code and rewritten them as the code does it (`rnote.py flow --node '<JSON>'`), so a rough note
   such as "use mse" becomes what was implemented. When the AI changes code from the conversation it updates the draft's
@@ -401,6 +410,10 @@ The **Analysis** tab gathers every version that finished training (drafts are le
   corrects verdicts the numbers get wrong, writes each version's reading and the overall reading
   (`rnote.py analysis --version v005 --verdict baseline --note "..."`, `--vs v008`, `--summary "..."`). What the AI wrote
   is marked with its name; what you write or change is yours, and the AI leaves it alone.
+- **Hypotheses** under each version: its hypotheses with their predictions and measures, and a verdict (**Supported**,
+  **Refuted**, **Inconclusive**) with the evidence. The AI judges them from the logs
+  (`rnote.py hypo v004 H2 --verdict refuted --note "..."`) and adds new ones for results no hypothesis explains; pick a
+  verdict or write the evidence yourself and it is yours.
 
 ## Paper tab
 

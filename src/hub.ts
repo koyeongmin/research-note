@@ -6,6 +6,7 @@
 // (an agent, git, another editor) with unsaved edits in the tab.
 
 import { encodeDoc, normDocs, type DesignDoc } from './docs'
+import { encodeHypothesis, encodeLogCheck, normHypotheses, normLogCheck, type Hypothesis, type LogCheck } from './hypotheses'
 import { cleanNoteDir, normNotes, type NoteEntry } from './notes'
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
@@ -609,6 +610,10 @@ export type Hub = {
   /** Design documents brought from outside (a design brief, an earlier proposal) that the design
    *  starts from (src/docs.ts). */
   docs: DesignDoc[]
+  /** Each version's hypotheses, by version id (src/hypotheses.ts); rnote.py hypo writes them. */
+  hypotheses: Record<string, Hypothesis[]>
+  /** What the training code logs, as rnote.py last checked it (a trial run or a recorded run). */
+  logCheck: LogCheck | null
   /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
    *  of the project: written by the worker or server helper, which know where the file is (the
    *  note itself is only handed its text). */
@@ -929,6 +934,8 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     analysis: emptyAnalysis(),
     paper: emptyPaper(),
     docs: [],
+    hypotheses: {},
+    logCheck: null,
     dir: '',
     notes: [],
     extra: {}
@@ -988,9 +995,11 @@ export function normalizeHub(input: unknown): Hub {
   hub.analysis = normAnalysis(o.analysis)
   hub.paper = normPaper(o.paper)
   hub.docs = normDocs(o.docs)
+  hub.hypotheses = normHypotheses(o.hypotheses)
+  hub.logCheck = normLogCheck(o.logCheck)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'dir', 'notes'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'dir', 'notes'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1034,6 +1043,8 @@ export function encodeHub(hub: Hub): string {
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
+  if (Object.keys(hub.hypotheses).length) tail.hypotheses = Object.fromEntries(Object.entries(hub.hypotheses).map(([k, v]) => [k, v.map(encodeHypothesis)]))
+  if (hub.logCheck) tail.logCheck = encodeLogCheck(hub.logCheck)
   if (hub.docs.length) tail.docs = hub.docs.map(encodeDoc)
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
@@ -1189,10 +1200,22 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     },
     paper: mergePaper(base.paper, outside.paper, mine.paper),
     docs: mergeList(base.docs, outside.docs, mine.docs),
+    hypotheses: mergeHypotheses(base.hypotheses, outside.hypotheses, mine.hypotheses),
+    logCheck: pick(base.logCheck, outside.logCheck, mine.logCheck),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
+}
+
+/** Version by version, each one's hypotheses by id. */
+function mergeHypotheses(base: Record<string, Hypothesis[]>, outside: Record<string, Hypothesis[]>, mine: Record<string, Hypothesis[]>): Record<string, Hypothesis[]> {
+  const out: Record<string, Hypothesis[]> = {}
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(outside), ...Object.keys(base)])) {
+    const list = mergeList(base[k] ?? [], outside[k] ?? [], mine[k] ?? [])
+    if (list.length) out[k] = list
+  }
+  return out
 }
 
 /** Field by field; sections by id, so the person editing one and an agent another both stay. */

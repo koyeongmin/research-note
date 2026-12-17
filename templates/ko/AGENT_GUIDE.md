@@ -167,6 +167,28 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # 멈추기 (정상 종료 
   말한 것과 다르게 실행했다면 무엇을 어떻게 바꿨는지 대화창에 분명히 적는다.
 - 버전 상태는 `run`이 바꾼다(시작하면 `running`, 끝까지 돈 실행이 있으면 `done`). 결과를 보면 아래처럼 갱신한다.
 
+## 기록 점검과 가설
+
+연구 코드는 간결하게 짜되 분석에 필요한 기록은 줄이지 않는다. 학습 코드는 연구자가 따로 말하지 않아도 학습 손실(N step마다),
+주요 검증 지표(평가마다), 학습률(스케줄러가 있으면 step마다), seed가 든 config 전체(`hparams=`), 최고·최종 값(`run.finish`)을 남기고,
+가설마다 정한 판정 지표를 같은 이름으로 남긴다. 자세한 기록 계약은 실험 탭 스킬(`rnote.py skill experiment`)에 있다.
+
+```bash
+python .rnote/rnote.py hypo v004 --add '{"text": "SE 블록이 채널 관계를 학습해 val_acc가 오른다", "predict": "val_acc +0.5%p 이상", "measure": ["val_acc"]}'
+python .rnote/rnote.py hypo v004 --add '{"text": "파라미터 증가 효과일 뿐이다", "predict": "같은 크기 대조도 비슷하게 오른다", "measure": ["n_params", "val_acc"]}'
+python .rnote/rnote.py hypo v004                        # 가설 목록
+python .rnote/rnote.py hypo v004 H2 --verdict refuted --note "대조 모델 +0.001 (3 seeds)"
+python .rnote/rnote.py hypo v004 H2 --remove
+python .rnote/rnote.py logcheck                         # 마지막 시험 실행이 남긴 기록 점검
+python .rnote/rnote.py logcheck --run r-...             # 기록된 실행 하나를 점검
+```
+
+- 가설은 버전마다 최대 12개, id는 H1, H2 …로 자동으로 붙는다. 판정은 `supported | refuted | inconclusive`, `--verdict ""`는 지운다.
+  초안을 설계할 때 주 가설·대안 가설·귀무 가설을 남기고, 결과 분석 탭에서 판정한다. 연구자가 판정한 가설은 바꾸지 않는다.
+- `run --trial`이 끝나면 무엇이 기록됐는지가 `.rnote/trial.json`에 남고, 기록 점검이 연구노트의 학습 시작 칸 위에 나온다.
+  ✗인 필수 항목(학습 손실, 검증 지표, 학습률, seed, 가설 진단 지표)이 있으면 코드에 넣고 다시 시험한 뒤 `prepare` 한다.
+  `prepare`도 점검 결과를 출력한다.
+
 ## 하이퍼파라미터는 config 파일 하나에
 
 사람이 연구노트의 실험 탭에서 하이퍼파라미터를 보고 고친 뒤 학습을 시작할 수 있도록, 실험마다 바꿀 만한
@@ -218,6 +240,7 @@ python .rnote/rnote.py analysis --summary "핵심 발견 ... 다음 실험 ..." 
 
 - 판정은 `improved | neutral | worse | error | baseline`, `auto`는 자동 판정으로 되돌린다. `--note ""`, `--vs ""`, `--summary ""`는 지운다.
 - 숫자는 기록에 있는 것만 쓴다. 연구자가 쓴 판정·해석(이름이 '연구자'로 나오는 것)은 바꾸지 않는다.
+- 버전마다 가설이 있으면 `rnote.py hypo <버전> <H1> --verdict ... --note "근거 수치"`로 판정한다(위의 "기록 점검과 가설").
 
 ## 참고한 문헌은 용도와 함께 남긴다
 

@@ -177,6 +177,31 @@ python .rnote/rnote.py stop j-20250101-093000-1a2b   # stop (asks it to exit, ki
   If you ran it differently from what was asked, say plainly in the conversation what you changed and how.
 - `run` sets the version's status (`running` when it starts, `done` once a run finished). Update it as below once the results are in.
 
+## The log check and hypotheses
+
+Keep research code short, but never cut the logs the analysis needs. Without being told, the training code keeps the
+training loss (every N steps), the main validation metric (every evaluation), the learning rate (every step with a
+scheduler), the whole config with the seed (`hparams=`) and the best and final values (`run.finish`), and logs each
+hypothesis's measures under the same names. The full logging contract is in the Experiments tab's skill
+(`rnote.py skill experiment`).
+
+```bash
+python .rnote/rnote.py hypo v004 --add '{"text": "SE blocks learn channel relations, so val_acc rises", "predict": "val_acc +0.5 points or more", "measure": ["val_acc"]}'
+python .rnote/rnote.py hypo v004 --add '{"text": "It is only the extra parameters", "predict": "a same-size control rises as much", "measure": ["n_params", "val_acc"]}'
+python .rnote/rnote.py hypo v004                        # the hypotheses
+python .rnote/rnote.py hypo v004 H2 --verdict refuted --note "control +0.001 (3 seeds)"
+python .rnote/rnote.py hypo v004 H2 --remove
+python .rnote/rnote.py logcheck                         # the log check of the last trial run
+python .rnote/rnote.py logcheck --run r-...             # check one recorded run
+```
+
+- Up to 12 hypotheses per version, with ids H1, H2 … given automatically. Verdicts are `supported | refuted | inconclusive`;
+  `--verdict ""` clears one. Record the main, alternative and null hypotheses when designing a draft, and judge them in
+  the Analysis tab. Don't change hypotheses the researcher judged.
+- When `run --trial` ends, what it logged is left in `.rnote/trial.json` and the log check shows over the research note's
+  start form. If a required item (training loss, validation metric, learning rate, seed, hypothesis measures) is ✗,
+  add it to the code, try again, then `prepare`. `prepare` prints the check too.
+
 ## Hyperparameters live in one config file
 
 So the person can see and change hyperparameters in the research note's Experiments tab before
@@ -230,6 +255,7 @@ python .rnote/rnote.py analysis --summary "Key findings ... next experiments ...
 
 - Verdicts are `improved | neutral | worse | error | baseline`; `auto` goes back to the automatic one. `--note ""`, `--vs ""` and `--summary ""` clear.
 - Use only numbers from the records. Leave verdicts and readings the researcher wrote (shown as 'researcher').
+- When a version has hypotheses, judge them with `rnote.py hypo <version> <H1> --verdict ... --note "the numbers"` (see "The log check and hypotheses" above).
 
 ## Record the literature you consult, with its purpose
 

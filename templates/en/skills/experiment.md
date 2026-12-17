@@ -1,7 +1,7 @@
 ---
 name: experiment
 title: Running experiments
-description: One change per version. Write the hypothesis and the expected result first, check with a short trial, and get the run ready for the researcher to start.
+description: Settle competing hypotheses and the measures that tell them apart first; keep the code short but never cut the logs the analysis needs. Once a short trial passes the log check, get the run ready for the researcher to start.
 stage: experiment
 ---
 # Running experiments
@@ -10,52 +10,101 @@ How to run experiments with the researcher in the research note's **Experiments 
 starts training; the AI changes the open draft and gets runs ready. How to record (commands and rules) is in
 `.rnote/AGENT_GUIDE.md`.
 
+One principle: **short means less structure, never fewer logs.** Short research code is easier to read and change, but
+the logs an analysis needs cannot be made afterwards. When you cut code, logging code is not what you cut.
+
 ## 1. History first
 
-- Before anything, see what has been tried and how it went: `python .rnote/rnote.py list`, `show <version>`, `analysis`.
+- Before anything, see what has been tried, how it went and how its hypotheses were judged: `python .rnote/rnote.py list`,
+  `show <version>`, `analysis`.
 - Don't repeat a failed attempt as it was. If something similar was tried, tell the researcher what is different this time.
 
-## 2. One change per version
+## 2. Hypotheses first: several competing, not one
 
-- Change one thing per version (the model, the loss, the augmentation or the learning rate). With several changes at once,
-  nobody can tell which one moved the result.
-- If the researcher wants several changes together, ask first whether to split them. If they stay together, say why in the draft's summary.
-- Keep the comparison (usually the parent version) and the training budget (epochs, data, number of seeds) the same.
-  If something has to differ, write the difference in the summary.
+- Before changing code, give at least two explanations of why this change could move the results.
+  - **Main hypothesis**: why the change is made. E.g. "SE blocks learn channel relations, so val_acc rises."
+  - **Alternative hypothesis**: a different explanation of the same outcome. E.g. "It rises only because there are more
+    parameters (a plain widening of the same size rises too)."
+  - **Null hypothesis**: no effect. E.g. "The difference is within the seed spread."
+- For each, write a **prediction** (which metric moves which way, by about how much) and the **measures** that judge it
+  (the names of the logs that tell the hypotheses apart). If the main and alternative hypotheses predict the same thing,
+  add a measure or a control that separates them (parameter count, a same-size control model, the train–val gap).
+- Record them with `python .rnote/rnote.py hypo <draft> --add '{"text": "...", "predict": "...", "measure": ["val_acc", "train_val_gap"]}'`.
+  A measure must have the same name the training code gives it in `run.log`, or the log check won't find it.
+- Change one thing per version; with several changes no hypothesis can be told apart. If the researcher wants them
+  together, ask first and write why in the overview. Keep the comparison (usually the parent) and the training budget
+  (epochs, data, number of seeds) the same.
 
-## 3. Write the hypothesis and the expected result first
+## 3. Short code
 
-- Before changing code, write in the draft's summary: why this change (`--idea`), what changes (`--summary`), and which
-  metric you expect to move, in which direction and by roughly how much.
-- Being wrong is fine. Writing the expectation down is what lets the analysis say "not what we expected".
+The rules in this section are Ponytail's (credited below), adapted to research code. Solve the whole problem with the
+least new code.
 
-## 4. Changing the code
+- Before editing, find every place the change must reach: callers, config, evaluation code, the graph. That is the scope;
+  extra features are not.
+- Take the first option that fully works: ① Does it need to exist? Skip options and flexibility nobody asked for, and
+  name them in one line. ② Already in this codebase (a helper, the data loader, the training loop)? Use it the way the
+  code around it does. ③ In the standard library or a library already used (PyTorch and so on)? Use it; never add a
+  dependency for a few lines. ④ Otherwise, the minimum code that works.
+- Be lazy about the solution, never about the change: finish every caller, config entry and evaluation path it reaches.
+- No abstraction, wrapper or "for later" code nobody asked for. Deletion beats addition. Keep the codebase's structure
+  and conventions.
+- Comment only the why the code cannot show, in one line. A shortcut with a known limit gets
+  `shortcut: <the limit>, <when to upgrade>`.
+- New tricky logic (masking, a loss, a data split, a metric) leaves one small assert or self-check.
+- Code you move or merge keeps its error handling and checks.
 
-- Keep the change small. Don't mix in unrelated clean-up (renaming, formatting).
-- Put values worth changing in the config file, and record each changed file with `--change`.
-- When the code changes, update the draft's data-flow graph to what the code does (`rnote.py flow --node ...`).
-- When the researcher edited the graph or the hyperparameters, read it with `rnote.py draft --diff` and carry it into the code.
+**Never cut**: the research logs of section 4, the seed and settings reproduction needs, error handling that prevents
+data loss, input checks, anything the researcher asked for.
 
-## 5. Check with a short trial; only get training ready
+## 4. The logging contract
 
-- Before a long run, run a few steps with `rnote.py run --trial` to check for errors, tensor shapes and a falling loss.
-  For a new model, also check it can overfit one small batch (the loss goes near zero).
-- Get training ready with `rnote.py prepare` and ask the researcher to press ▶ Start training. Briefly give the version,
-  the command, the run environment and the expected time.
-- To draw a conclusion, suggest several seeds (three or more when possible). Don't call one run an "improvement".
+Without being told, the training code keeps the following, with `rnote.log` / `run.log` / `run.finish`, never with
+`print` alone (printed output cannot be analysed).
+
+- **Automatic (rnote keeps them; don't log them again)**: the code snapshot, the command, the run environment, start and
+  end times, the status, the model architecture.
+- **Required**
+  - Training loss, every N steps (`train_loss`).
+  - The main validation metric, at every evaluation (`val_*`, the same name as the Analysis tab's main metric).
+  - Learning rate, every step when there is a scheduler (`lr`).
+  - The seed and the whole config: `rnote.log(..., hparams=config)`, with the seed in the config.
+  - Best and final values: `run.finish(best_val_acc=..., final_val_acc=...)`.
+- **Hypothesis diagnostics**: the measures settled in section 2, under the same names. E.g. `train_val_gap`, `n_params`,
+  accuracy per condition.
+- **Failure diagnostics (advised)**: gradient norm (`grad_norm`), NaN or inf in the loss, data sizes (`n_train`, `n_val`),
+  per-class or worst-case metrics, prediction sample images or rollout videos every few epochs (`run.log_image` /
+  `run.log_video`).
+- **Cost rules**: scalars are cheap, so keep them. Images, histograms and per-sample values only at evaluation or every
+  few epochs; never an image every step. If logging slows training noticeably (more than about 5%), log less often.
+
+## 5. Trial → log check → prepare
+
+- Before a long run, try a few steps with `rnote.py run --trial`: errors, tensor shapes, a falling loss. For a new model,
+  check too that it overfits one small batch (the loss goes near zero).
+- When the trial ends, read the log check with `rnote.py logcheck` (it also shows over the start form). If a required item
+  or a hypothesis measure is ✗, add it to the code and try again. If you prepare without passing, tell the researcher
+  what is missing.
+- Only prepare training, with `rnote.py prepare`, and ask the researcher to press ▶ Start training. Say briefly which
+  version, command, run environment and expected duration you prepared.
+- To tell hypotheses apart, suggest several seeds (three or more when possible). Never call one run an improvement.
 
 ## 6. During and after training
 
-- Right after it starts, check only that it started well (`rnote.py job <id>`); don't hold on until it ends.
-- If the loss turns NaN or diverges, or the validation metric stays at chance from the start, tell the researcher right
-  away with likely causes.
-- Log training metrics with `run.log`, prediction samples and rollouts with `run.log_image` / `run.log_video`: pictures
-  show failures numbers hide.
-- When it ends, write the result, the reading and what to try next with
-  `rnote.py update <version> --status ... --result "..." --metric ...`.
+- Right after a run starts, check with `rnote.py job <id>` that it started well; don't sit waiting for it to finish.
+- If the loss turns NaN or diverges, or the validation metric is at chance from the start, tell the researcher at once
+  with likely causes.
+- When it ends, write the result with `rnote.py update <version> --status ... --result "..." --metric ...`. Hypotheses
+  are judged in the Analysis tab.
 
-## 7. Talking
+## 7. Conversation
 
-- Propose what to do first, and change things once the researcher decides. Always ask first about big changes (the data
-  split, the evaluation, the baseline).
-- Quote only numbers in the records. Say "needs checking" for anything not checked.
+- Propose what to do first and change code once the researcher decides. Always ask before big changes (data split,
+  evaluation, the baseline model).
+- Quote only numbers in the records. Say "needs checking" for what you haven't checked.
+- End each answer with one or two lines: what you skipped or could not check, and any risk the researcher must know.
+
+---
+Credit: the short-code rules of section 3 are adapted to research code from
+[Ponytail](https://github.com/DietrichGebert/ponytail) (© 2026 DietrichGebert, MIT License). The full license text is
+in the plugin's `THIRD_PARTY_NOTICES.md`.

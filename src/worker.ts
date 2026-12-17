@@ -6,6 +6,7 @@
 // for the panel.
 // A status bar item keeps this worker running while the plugin is enabled.
 import { cleanSpec } from './artifacts'
+import { cleanCodeAsk } from './code'
 import { watch, type FSWatcher } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -187,7 +188,7 @@ function statusText(state: ProjectState): StatusShown | null {
 function isRecordFile(file: string): boolean {
   const name = file.replace(/\\/g, '/')
   // images and videos (media/) change no record by themselves: the run file that lists them does
-  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.') && !name.includes(`/${store.AGENT_DIR}/`) && name !== 'media' && !name.startsWith('media/')
+  return !name.endsWith(store.DASHBOARD_FILE) && !name.endsWith(HUB_FILE) && !name.endsWith('.tmp') && !name.includes('.tmp.') && !name.includes(`/${store.AGENT_DIR}/`) && name !== 'media' && !name.startsWith('media/') && name !== 'code' && !name.startsWith('code/')
 }
 
 // module scope so deactivate() can stop them (a worker save or disable must not leak watches)
@@ -718,6 +719,21 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: true }
     } catch (e) {
       return { ok: false, reason: setupError(e) }
+    }
+  })
+
+  orca.panels.handle('code.read', async ({ ask, note, dir }) => {
+    const project = await current()
+    if (project.kind === 'remote') return { ok: false, remote: true }
+    if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
+    const clean = cleanCodeAsk(ask)
+    if (!clean) return { ok: false, reason: 'bad version id' }
+    try {
+      return { ok: true, out: await store.readCode(at.root, clean) }
+    } catch (e) {
+      return { ok: false, reason: message(e) }
     }
   })
 

@@ -14,6 +14,7 @@ Training code:
         run.log(epoch=epoch, loss=loss, val_acc=acc)
         run.log_image("samples", pred_grid, step=epoch)        # numpy / tensor / PIL / figure / file
         run.log_video("rollout", "out/ep.mp4", step=epoch)     # a file, or frames (T,H,W,C)
+        torch.save(model.state_dict(), f"{run.out_dir}/last.pt")   # this run's own folder
     run.finish(val_acc=best)
 
 Agents / terminal:
@@ -584,6 +585,9 @@ def _person_only(root: str, person: bool, what: str) -> None:
             "Agents don't start training (the project is not in research automation mode). Prepare it with "
             "python .rnote/rnote.py prepare --title \"...\" -- <training command>, and ask the researcher to check the settings and press "
             "▶ Start training in the research note's Experiments tab. Smoke tests can use run --trial."))
+    if not list_versions(root):
+        raise SystemExit(_say("아직 버전이 없어서 초안이 필요 없어요. 설계대로 코드를 바로 준비하세요. 첫 학습을 시작하면 v001이 생겨요.",
+                              "No versions yet, so no draft is needed: get the code ready as designed. Starting the first training creates v001."))
     raise SystemExit(_say(
         "에이전트는 버전을 열거나 버리지 않아요(연구 자동화 모드가 아니에요). 연구자에게 연구노트 실험 탭의 '새 버전 개발'로 초안을 열어 달라고 하세요. "
         "열린 초안이 없으면 코드는 고치지 말고 기다리세요.",
@@ -4077,6 +4081,30 @@ def _media_out(entry: Dict[str, Any], thumbs: Dict[str, str]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------- runs
 
 
+def _ignore_all(folder: str) -> None:
+    """Keeps a folder out of git with a .gitignore of its own, whatever the project's says."""
+    path = os.path.join(folder, ".gitignore")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("*\n")
+
+
+def _out_files(folder: str, most: int = 40) -> Dict[str, Any]:
+    """What a run left in its folder: the biggest files with their sizes, and the total."""
+    found: List[Dict[str, Any]] = []
+    for base, _dirs_, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(base, name)
+            try:
+                found.append({"name": os.path.relpath(path, folder).replace(os.sep, "/"), "size": os.path.getsize(path)})
+            except OSError:
+                pass
+        if len(found) > 5000:
+            break
+    found.sort(key=lambda f: -f["size"])
+    return {"outFiles": found[:most], "outCount": len(found), "outBytes": sum(f["size"] for f in found)}
+
+
 class Run:
     """A training run: architecture + hyperparameters at start, metrics as they come."""
 
@@ -4102,6 +4130,20 @@ class Run:
     @property
     def version(self) -> Optional[str]:
         return self.record.get("version")
+
+    @property
+    def out_dir(self) -> str:
+        """This run's own folder for checkpoints and other big results, outputs/<version>/<run>/
+        (made when first asked for, out of git), so no run overwrites another's:
+        torch.save(model.state_dict(), f"{run.out_dir}/best.pt"). A trial's is outputs/trial/."""
+        top = os.path.join(self.root, "outputs", "trial" if self.dry else str(self.version))
+        path = top if self.dry else os.path.join(top, self.id)
+        os.makedirs(path, exist_ok=True)
+        if not self.record.get("out"):
+            _ignore_all(top)
+            self.record["out"] = os.path.relpath(path, self.root).replace(os.sep, "/")
+            self.flush(force=True)
+        return path
 
     def log(self, step: Optional[int] = None, **metrics: Any) -> None:
         """Append one metrics point, e.g. run.log(epoch=3, loss=0.41, val_acc=0.88)."""
@@ -4180,6 +4222,8 @@ class Run:
             self.record["final"] = {**self.record.get("final", {}), **_jsonable(final)}
         self.record["status"] = status
         self.record["endedAt"] = _now()
+        if self.record.get("out") and not self.dry:
+            self.record.update(_out_files(os.path.join(self.root, self.record["out"])))
         self._done = True
         self.flush(force=True)
 
@@ -4239,6 +4283,192 @@ class Run:
             self.finish(status="finished" if self.record["metrics"] else "unknown")
 
 
+# ---------------------------------------------------------------------------- a version's code
+#
+# The code each version trained with is in git (snapshot_code). `code` reads it back without
+# touching the working files: into the research note (project.rnote "codeView", one at a time, for
+# a PC that can't read this disk), or as a folder under .rnote/code/ (`--export`).
+
+CODE_FILES = 300
+CODE_FILE_MAX = 100 * 1024
+CODE_TOTAL_MAX = 250 * 1024
+_SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials.*|secrets?\..*)$", re.I)
+
+
+def _blobs(root: str, shas: List[str]) -> Dict[str, bytes]:
+    """The contents of git blobs, in one go."""
+    if not shas:
+        return {}
+    try:
+        out = subprocess.run(["git", "cat-file", "--batch"], cwd=root, input="".join(s + "\n" for s in shas).encode(),
+                             capture_output=True, timeout=60).stdout
+    except Exception:
+        return {}
+    found: Dict[str, bytes] = {}
+    i = 0
+    while i < len(out):
+        end = out.index(b"\n", i)
+        head = out[i:end].split(b" ")
+        i = end + 1
+        if len(head) < 3:
+            continue  # "<sha> missing"
+        size = int(head[2])
+        found[head[0].decode()] = out[i:i + size]
+        i += size + 1
+    return found
+
+
+def _tree_files(root: str, tree: str) -> Dict[str, Dict[str, Any]]:
+    """This note's files in a snapshot: path -> blob and size. Other notes' folders and .rnote/
+    are left out, as everywhere else."""
+    out = _git(root, "ls-tree", "-r", "-z", "-l", tree)
+    if out is None:
+        raise SystemExit(_say("그 버전의 코드를 git에서 읽지 못했어요.", "Could not read that version's code from git."))
+    others = [".rnote/"] + [n["dir"] + "/" for n in read_notes(root)]
+    files: Dict[str, Dict[str, Any]] = {}
+    for line in out.split("\0"):
+        head, _, path = line.partition("\t")
+        parts = head.split()
+        if len(parts) != 4 or parts[1] != "blob" or any(path.startswith(o) for o in others):
+            continue
+        files[path] = {"sha": parts[2], "size": int(parts[3]), "link": parts[0] == "120000"}
+    return files
+
+
+def _code_of(root: str, vid: str) -> Optional[str]:
+    """The tree of a version's code: its snapshot, or for an open draft the files as they are now."""
+    rec = get_version(vid, root)
+    if not is_locked(rec) and rec.get("status") != "abandoned":
+        return (_code_tree(root) or {}).get("tree")
+    commit = (rec.get("snapshot") or {}).get("commit")
+    return commit if commit and _git(root, "cat-file", "-e", f"{commit}^{{commit}}") is not None else None
+
+
+def _no_code(vid: str) -> SystemExit:
+    return SystemExit(_say(f"{vid}에는 저장된 코드가 없어요(코드를 저장하기 전에 학습했거나 git이 없었어요).",
+                           f"{vid} has no code kept (it trained before code was kept, or without git)."))
+
+
+def code_view(root: str, vid: str, base: Optional[str] = None) -> Dict[str, Any]:
+    """A version's files with their text, and what changed in each since `base` (default: the
+    version it came from; '' for no comparison). Changed files come first when it must be cut."""
+    rec = get_version(vid, root)
+    vid = rec["id"]
+    tree = _code_of(root, vid)
+    if not tree:
+        raise _no_code(vid)
+    if base is None:
+        base = rec.get("parent") or ""
+        if base and not _code_of(root, base):
+            base = ""
+    elif base:
+        base = get_version(base, root)["id"]
+    before_tree = _code_of(root, base) if base else None
+    if base and not before_tree:
+        raise _no_code(base)
+    now = _tree_files(root, tree)
+    before = _tree_files(root, before_tree) if before_tree else {}
+    files: List[Dict[str, Any]] = []
+    for path in sorted(set(now) | set(before)):
+        a, b = before.get(path), now.get(path)
+        status = "same" if not before_tree or (a and b and a["sha"] == b["sha"]) else "added" if not a else "removed" if not b else "changed"
+        files.append({"path": path, "status": status, "size": (b or a or {})["size"]})
+    order = sorted(files, key=lambda f: (f["status"] == "same", f["path"]))
+    want = [f for f in order if f["size"] <= CODE_FILE_MAX and not _SECRET_FILE.search(f["path"])]
+    texts = _blobs(root, [(now.get(f["path"]) or before[f["path"]])["sha"] for f in want[:CODE_FILES]])
+    room = CODE_TOTAL_MAX
+    for f in order[:CODE_FILES]:
+        path = f["path"]
+        if _SECRET_FILE.search(path):
+            f["why"] = "secret"
+            continue
+        if f["size"] > CODE_FILE_MAX:
+            f["why"] = "big"
+            continue
+        raw = texts.get((now.get(path) or before[path])["sha"])
+        if raw is None or b"\0" in raw[:8000]:
+            f["why"] = "binary"
+            continue
+        text = raw.decode("utf-8", "replace")
+        patch = ""
+        if f["status"] == "changed":
+            full = _git_env(root, {}, "diff", "--no-color", "--no-ext-diff", "-U3", before[path]["sha"], now[path]["sha"]) or ""
+            at = full.find("@@")
+            patch = full[at:] if at >= 0 else ""
+        cost = len(text.encode("utf-8")) + len(patch.encode("utf-8"))
+        if cost > room:
+            f["why"] = "cut"
+            continue
+        room -= cost
+        f["text"] = text
+        if patch:
+            f["patch"] = patch
+    kept = {f["path"] for f in order[:CODE_FILES]}
+    view: Dict[str, Any] = {"version": vid, "base": base or "", "at": _now(), "files": [f for f in files if f["path"] in kept]}
+    if not is_locked(rec) and rec.get("status") != "abandoned":
+        view["draft"] = True
+    if len(files) > len(kept):
+        view["more"] = len(files) - len(kept)
+    return view
+
+
+def export_code(root: str, vid: str) -> str:
+    """A version's code as a folder, .rnote/code/<version>/ (out of git); the working files stay."""
+    vid = get_version(vid, root)["id"]
+    tree = _code_of(root, vid)
+    if not tree:
+        raise _no_code(vid)
+    top = os.path.join(_dirs(root)["base"], "code")
+    dest = os.path.join(top, vid)
+    os.makedirs(dest, exist_ok=True)
+    _ignore_all(top)
+    files = {p: f for p, f in _tree_files(root, tree).items() if not f["link"]}
+    blobs = _blobs(root, [f["sha"] for f in files.values()])
+    real = os.path.realpath(dest) + os.sep
+    for path, f in files.items():
+        target = os.path.join(dest, *path.split("/"))
+        if f["sha"] not in blobs or not os.path.realpath(target).startswith(real):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as out:
+            out.write(blobs[f["sha"]])
+    return os.path.relpath(dest, root).replace(os.sep, "/")
+
+
+def cmd_code(args: argparse.Namespace) -> None:
+    """Shows a version's code (or what changed), puts it into the research note, or exports it."""
+    root = os.path.abspath(args.root)
+    vid = normalize_id(args.id) if args.id else (latest_version(root) or {}).get("id")
+    if not vid:
+        raise SystemExit(_say("아직 버전이 없어요.", "No versions yet."))
+    if args.export:
+        where = export_code(root, vid)
+        print(_say(f"{vid}의 코드를 {where}/ 에 꺼냈어요. 작업 중인 코드는 그대로예요.", f"{vid}'s code is in {where}/. The working files are as they were."))
+        return
+    view = code_view(root, vid, None if args.base is None else normalize_id(args.base) if args.base not in ("", "none") else "")
+    if args.note:
+        def change(hub: Dict[str, Any]) -> bool:
+            hub["codeView"] = view
+            return True
+
+        _update_hub(root, change)
+        print(vid)
+        return
+    if args.file:
+        f = next((x for x in view["files"] if x["path"] == args.file), None)
+        if not f or "text" not in f:
+            raise SystemExit(_say(f"{vid}에 {args.file}이(가) 없거나 보여 줄 수 없는 파일이에요.", f"{vid} has no {args.file}, or it can't be shown."))
+        print(f["text"], end="")
+        return
+    print(f"{vid}" + (f" ({_say('비교', 'against')} {view['base']})" if view["base"] else ""))
+    mark = {"same": " ", "added": "A", "removed": "D", "changed": "M"}
+    for f in view["files"]:
+        print(f"  {mark[f['status']]} {f['path']}")
+    for f in view["files"]:
+        if f.get("patch"):
+            print(f"\n--- {f['path']}\n{f['patch']}")
+
+
 # ---------------------------------------------------------------------------- log check
 #
 # Research code is kept short, but never by leaving out what the analysis needs. A trial run
@@ -4267,7 +4497,7 @@ def trial_probe(record: Dict[str, Any]) -> Dict[str, Any]:
     return {"schema": "rnote.trial/1", "at": _now(), "run": record.get("id"), "version": record.get("version"),
             "status": record.get("status"), "command": record.get("command", ""), "job": record.get("job"),
             "metrics": counts, "final": sorted((record.get("final") or {}).keys()),
-            "hparams": record.get("hparams") or {}, "media": list(media)[:50], "error": record.get("error")}
+            "hparams": record.get("hparams") or {}, "media": list(media)[:50], "out": record.get("out") or "", "error": record.get("error")}
 
 
 def log_check(root: str, probe: Dict[str, Any], version: Optional[str] = None) -> Dict[str, Any]:
@@ -4300,6 +4530,7 @@ def log_check(root: str, probe: Dict[str, Any], version: Optional[str] = None) -
     add("data", bool(data), False, found=", ".join(data[:3]))
     add("final", bool(probe.get("final")), False, found=", ".join((probe.get("final") or [])[:4]))
     add("media", bool(probe.get("media")), False, found=", ".join((probe.get("media") or [])[:4]))
+    add("out", bool(probe.get("out")), False, found=str(probe.get("out") or ""))
     vid = version or (probe.get("version") or "") or ((open_draft(root) or {}).get("id") or "")
     for hy in _hypotheses(hub, vid):
         for m in hy.get("measure") or []:
@@ -4320,6 +4551,7 @@ _CHECK_LABEL = {
     "data": ("데이터 크기 (권장)", "data size (advised)"),
     "final": ("최고·최종 값 run.finish(...) (권장)", "best and final values run.finish(...) (advised)"),
     "media": ("예측 샘플 그림·영상 (권장)", "prediction samples, pictures or videos (advised)"),
+    "out": ("체크포인트를 실행별 폴더 run.out_dir에 (권장)", "checkpoints in the run's own folder run.out_dir (advised)"),
     "hyp": ("가설 진단", "hypothesis diagnostic"),
 }
 
@@ -7250,6 +7482,14 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     sp = sub.add_parser("init", help="create .rnote/ here")
     sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("code", help="a version's code as it trained: what changed since the version it came from, one file (--file), or a copy of it all (--export)")
+    sp.add_argument("id", nargs="?", help="version (default: newest)")
+    sp.add_argument("--base", help="compare with this version instead of the one it came from ('none': no comparison)")
+    sp.add_argument("--file", help="print this file as it was")
+    sp.add_argument("--export", action="store_true", help="copy the version's code into .rnote/code/<version>/")
+    sp.add_argument("--note", action="store_true", help=argparse.SUPPRESS)
+    sp.set_defaults(func=cmd_code)
 
     sp = sub.add_parser("install", help="set a project up (helper, agent guide and rules, records)")
     sp.add_argument("project", nargs="?", default=".")

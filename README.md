@@ -399,6 +399,21 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   `draft --discard v005`; `flow` (a version's graph, pending nodes marked), `flow --node '<JSON>'` / `--remove <id>` /
   `--applied <id>` (change the open draft's graph).
 
+### Each version's code and result files
+
+- A version's **Code** tab shows the code exactly as that version trained. **Show code** lists the files and colours the
+  lines that changed since the version it came from; you can see whole files or compare with another version. A draft
+  shows the project's files as they are now.
+- **Copy to a folder** puts that version's code in `.rnote/code/<version>/`. Your working files don't change.
+- The code is kept in git on that computer (`refs/rnote/`). A plain `git push` does not send it; to back it up, use
+  `git push origin 'refs/rnote/*:refs/rnote/*'`.
+- Files that may hold secrets (`.env`, keys) never have their text put in the note. About 250 KB is shown at once.
+- **Big results such as checkpoints** go where the training code saves them with `run.out_dir`: a folder per run,
+  `outputs/<version>/<run>/`, so no version or seed overwrites another's. It stays out of git, and the file names and sizes
+  show in the version's **Overview**. Nothing is deleted for you: when the disk fills up, remove the folders of runs you no
+  longer need.
+- With several notes, each one's code, results and records stay in its own folder.
+
 ## Analysis tab
 
 The **Analysis** tab gathers every version that finished training (drafts are left out) and reads the results as a whole.

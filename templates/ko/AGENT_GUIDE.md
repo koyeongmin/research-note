@@ -89,6 +89,7 @@ python .rnote/rnote.py update v004 --author claude \
       run.log(epoch=epoch, train_loss=train_loss, val_loss=val_loss, val_acc=val_acc)
       run.log_image("samples", pred_grid, step=epoch, caption="검증 배치 예측")   # 예측 샘플
       run.log_video("rollout", "out/rollout.mp4", step=epoch)                    # RL rollout
+      torch.save(model.state_dict(), f"{run.out_dir}/last.pt")                  # 이 실행만의 폴더
   run.finish(best_val_acc=best)
   ```
 
@@ -100,6 +101,14 @@ python .rnote/rnote.py update v004 --author claude \
     없으면 Pillow로 GIF). `fps=`로 속도를 정한다.
   - 원본은 `.rnote/media/<실행>/<이름>/<step>.*`에 복사되고 git에서 빠진다. 같은 이름·step을 다시 남기면 바뀐다.
   - 매 step마다 영상을 남기면 디스크가 커진다. rollout은 몇 epoch마다 한 번이면 충분하다.
+
+- **체크포인트와 큰 결과 파일은 `run.out_dir`에 저장한다.** 실행마다 따로인 폴더(`outputs/<버전>/<실행>/`)라 다른 버전이나 seed의
+  결과를 덮어쓰지 않는다. `checkpoints/best.pt`처럼 고정된 경로에 저장하지 않는다. git에서는 빠지고, 실행이 끝나면 파일 이름과
+  크기가 연구노트의 버전 개요에 나온다. 시험 실행(`--trial`)은 `outputs/trial/`에 덮어쓴다. `outputs/`의 파일은 연구자가 말하기 전에는
+  지우지 않는다.
+- **예전 버전의 코드**는 `python .rnote/rnote.py code <버전>`으로 본다(온 버전과 달라진 줄). `--base <버전>`으로 비교 대상을 바꾸고,
+  `--file train.py`로 그때의 파일을 출력하고, `--export`로 `.rnote/code/<버전>/`에 전부 꺼낸다. 작업 중인 코드는 바뀌지 않는다.
+  꺼낸 사본은 읽기만 하고, 거기서 import하거나 고치지 않는다.
 
 - **모델이 여럿이면** 이름을 붙여 dict로 넘긴다. 모델마다 따로 추적되어 나란히 그려지고, 연구노트에서 모델별로 골라 볼 수 있다.
   `example_input`은 모델 이름마다 하나씩, `links`는 어느 모델의 출력이 어느 모델로 들어가는지다.

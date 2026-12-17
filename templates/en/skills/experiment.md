@@ -70,6 +70,8 @@ Without being told, the training code keeps the following, with `rnote.log` / `r
   - Learning rate, every step when there is a scheduler (`lr`).
   - The seed and the whole config: `rnote.log(..., hparams=config)`, with the seed in the config.
   - Best and final values: `run.finish(best_val_acc=..., final_val_acc=...)`.
+  - Checkpoints: inside `run.out_dir` (a folder per run). A fixed path is overwritten by the next run. Keep the best and the
+    last, not every one.
 - **Hypothesis diagnostics**: the measures settled in section 2, under the same names. E.g. `train_val_gap`, `n_params`,
   accuracy per condition.
 - **Failure diagnostics (advised)**: gradient norm (`grad_norm`), NaN or inf in the loss, data sizes (`n_train`, `n_val`),

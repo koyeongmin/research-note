@@ -7,6 +7,7 @@
 
 import { encodeDoc, normDocs, type DesignDoc } from './docs'
 import { ARTIFACT_ID_RE, cleanSpec, encodeArtifact, normArtifacts, type Artifact, type ArtifactSpec } from './artifacts'
+import { cleanCodeAsk, normCodeView, type CodeAsk, type CodeView } from './code'
 import { encodeHypothesis, encodeLogCheck, normHypotheses, normLogCheck, type Hypothesis, type LogCheck } from './hypotheses'
 import { cleanNoteDir, normNotes, type NoteEntry } from './notes'
 import { encodeModelList, normModelList, type ModelOption } from './models'
@@ -426,8 +427,9 @@ export type AgentRequest = {
    *  `note`: start a new note in a folder of the project, `prompt` being its folder;
    *  `artifact`: make a figure or table from the records (rnote.py figure / table);
    *  `setup`: get the project ready for experiments (tools, agent rules, git), `prompt` being the
-   *  language of the guides. */
-  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note' | 'artifact' | 'setup'
+   *  language of the guides;
+   *  `code`: read a version's code back into the note, or copy it out (rnote.py code). */
+  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note' | 'artifact' | 'setup' | 'code'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
@@ -439,6 +441,8 @@ export type AgentRequest = {
   note?: { dir: string; title: string }
   /** For artifact: what to make (checked again before it reaches rnote.py). */
   artifact?: ArtifactSpec
+  /** For code: which version, and against which. */
+  code?: CodeAsk
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -626,6 +630,8 @@ export type Hub = {
   logCheck: LogCheck | null
   /** Figures and tables made from the records (src/artifacts.ts); rnote.py figure / table write them. */
   artifacts: Artifact[]
+  /** The version's code last asked for (src/code.ts); rnote.py code writes it. */
+  codeView: CodeView | null
   /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
    *  of the project: written by the worker or server helper, which know where the file is (the
    *  note itself is only handed its text). */
@@ -772,6 +778,11 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     if (spec) r.artifact = spec
   }
   if (o.kind === 'setup') r.kind = 'setup'
+  if (o.kind === 'code') {
+    r.kind = 'code'
+    const ask = cleanCodeAsk(o.code)
+    if (ask) r.code = ask
+  }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
 }
@@ -956,6 +967,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     hypotheses: {},
     logCheck: null,
     artifacts: [],
+    codeView: null,
     dir: '',
     notes: [],
     extra: {}
@@ -1018,9 +1030,10 @@ export function normalizeHub(input: unknown): Hub {
   hub.hypotheses = normHypotheses(o.hypotheses)
   hub.logCheck = normLogCheck(o.logCheck)
   hub.artifacts = normArtifacts(o.artifacts)
+  hub.codeView = normCodeView(o.codeView)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'dir', 'notes'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'codeView', 'dir', 'notes'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1071,7 +1084,7 @@ export function encodeHub(hub: Hub): string {
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
   // the records last: one long line agents can skip
-  const records = hub.records ? { records: hub.records } : {}
+  const records = { ...(hub.codeView ? { codeView: hub.codeView } : {}), ...(hub.records ? { records: hub.records } : {}) }
   return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra, ...records }, null, 2)}\n`
 }
 
@@ -1225,6 +1238,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     hypotheses: mergeHypotheses(base.hypotheses, outside.hypotheses, mine.hypotheses),
     logCheck: pick(base.logCheck, outside.logCheck, mine.logCheck),
     artifacts: mergeList(base.artifacts, outside.artifacts, mine.artifacts),
+    codeView: pick(base.codeView, outside.codeView, mine.codeView),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>

@@ -93,6 +93,7 @@ python .rnote/rnote.py update v004 --author claude \
       run.log(epoch=epoch, train_loss=train_loss, val_loss=val_loss, val_acc=val_acc)
       run.log_image("samples", pred_grid, step=epoch, caption="val batch predictions")  # prediction samples
       run.log_video("rollout", "out/rollout.mp4", step=epoch)                           # an RL rollout
+      torch.save(model.state_dict(), f"{run.out_dir}/last.pt")                         # this run's own folder
   run.finish(best_val_acc=best)
   ```
 
@@ -104,6 +105,14 @@ python .rnote/rnote.py update v004 --author claude \
     imageio+imageio-ffmpeg, else a GIF with Pillow). `fps=` sets the speed.
   - The original is copied to `.rnote/media/<run>/<name>/<step>.*`, out of git. Keeping the same name and step again replaces it.
   - A video every step fills the disk; a rollout every few epochs is enough.
+
+- **Save checkpoints and other big results in `run.out_dir`.** It is a folder of the run's own (`outputs/<version>/<run>/`), so
+  no version or seed overwrites another's. Don't save to a fixed path such as `checkpoints/best.pt`. It stays out of git, and
+  when the run ends its file names and sizes show in the version's Overview in the research note. A trial run (`--trial`)
+  overwrites `outputs/trial/`. Don't delete anything in `outputs/` unless the researcher says so.
+- **An earlier version's code**: `python .rnote/rnote.py code <version>` shows what changed since the version it came from;
+  `--base <version>` compares with another, `--file train.py` prints that file as it was, and `--export` copies it all into
+  `.rnote/code/<version>/`. The working files don't change. Only read the copy: don't import from it or edit it.
 
 - **Several models**: pass them as a dict with names. Each is traced on its own and drawn side by side, and the research
   note can show one at a time. `example_input` takes one input per model name; `links` says which model's output goes

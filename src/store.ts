@@ -1,6 +1,7 @@
 // Reads and writes <project>/.rnote/ on disk. Pure Node: no Orca calls, so tests run it on a
 // temporary folder. The worker (src/worker.ts) decides which project root to use.
 import { artifactArgs, type ArtifactSpec } from './artifacts'
+import { codeArgs, type CodeAsk } from './code'
 import { CHAT_WAIT_FILE, CHAT_WAIT_PY } from './chat-wait'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -678,6 +679,16 @@ export async function makeArtifact(root: string, spec: ArtifactSpec): Promise<st
   await refreshTools(root) // an older rnote.py has no `figure`
   const r = await rnote(root, artifactArgs(spec), 180000)
   if (!r.ok) throw new ArtifactError(r.out.slice(-1500))
+  return r.out
+}
+
+/** Reads a version's code from git into the note, or copies it out (rnote.py code). Resolves to
+ *  what rnote.py printed. */
+export async function readCode(root: string, ask: CodeAsk): Promise<string> {
+  if (!(await exists(paths(root).helper))) throw new Error('not set up')
+  await refreshTools(root) // an older rnote.py has no `code`
+  const r = await rnote(root, codeArgs(ask), 120000)
+  if (!r.ok) throw new Error(r.out.slice(-1500))
   return r.out
 }
 

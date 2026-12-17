@@ -86,7 +86,7 @@ export function encodeHypothesis(h: Hypothesis): Record<string, unknown> {
   return out
 }
 
-export const CHECK_KEYS = ['loss', 'val', 'lr', 'seed', 'data', 'final', 'media', 'hyp'] as const
+export const CHECK_KEYS = ['loss', 'val', 'lr', 'seed', 'data', 'final', 'media', 'out', 'hyp'] as const
 export type CheckKey = (typeof CHECK_KEYS)[number]
 export type LogCheckItem = { key: CheckKey; ok: boolean; must: boolean; name: string; found: string }
 export type LogCheck = { at: string; version: string; source: 'trial' | 'run'; run: string; ok: boolean; items: LogCheckItem[] }

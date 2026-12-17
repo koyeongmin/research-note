@@ -37,6 +37,7 @@ const isHparams = (r: AgentRequest) => r.kind === 'hparams'
 const isVersion = (r: AgentRequest) => r.kind === 'version'
 const isNote = (r: AgentRequest) => r.kind === 'note'
 const isArtifact = (r: AgentRequest) => r.kind === 'artifact'
+const isCode = (r: AgentRequest) => r.kind === 'code'
 const isSetup = (r: AgentRequest) => r.kind === 'setup'
 
 /** The config the note names (or one found), as the helper stamps it; null when there is none. */
@@ -119,7 +120,7 @@ export async function helperPass(
   let createdNote = false
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : isArtifact(r) ? !!cleanSpec(r.artifact) : isSetup(r) ? (r.prompt === 'ko' || r.prompt === 'en') && !!place?.prepare : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : isArtifact(r) ? !!cleanSpec(r.artifact) : isCode(r) ? !!r.code : isSetup(r) ? (r.prompt === 'ko' || r.prompt === 'en') && !!place?.prepare : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
       continue
@@ -160,6 +161,15 @@ export async function helperPass(
         outcomes.set(r.id, { status: 'sent', error: '' })
       } catch (e) {
         outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 1500) })
+      }
+      continue
+    }
+    if (isCode(r)) {
+      try {
+        await store.readCode(root, r.code!)
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
       }
       continue
     }
@@ -228,6 +238,6 @@ export async function helperPass(
       d.data = ''
     }
   })
-  const launched = pending.filter((r) => !isNote(r) && !isArtifact(r) && !isSetup(r) && outcomes.get(r.id)?.status === 'sent').length
+  const launched = pending.filter((r) => !isNote(r) && !isArtifact(r) && !isSetup(r) && !isCode(r) && outcomes.get(r.id)?.status === 'sent').length
   return { launched, wrote, ...(createdNote ? { notes: true } : {}) }
 }

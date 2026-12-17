@@ -134,6 +134,12 @@ export type RunRecord = {
   git?: GitInfo | null
   /** Images and videos the training code kept (run.log_image / run.log_video). */
   media?: MediaEntry[]
+  /** The run's own folder for big results (run.out_dir) and, once it ended, what is in it: the
+   *  biggest files, how many there are and their total size. */
+  out?: string
+  outFiles?: { name: string; size: number }[]
+  outCount?: number
+  outBytes?: number
 }
 
 /**

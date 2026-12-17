@@ -68,6 +68,8 @@ import { AGENT_NAME, AGENTS, buildPrompt, EXTRA_KINDS, lastMineId, TAB_NAME, typ
 import { h, truncate, type Child } from './dom'
 import { architectureTab, hparamsAcrossTab, metricsTab, overviewTab, statusChip, stepsFlowTab, vs, type VCtx } from './vview'
 import { vviewCss } from './vview-style'
+import { cleanCodeAsk, fmtBytes, type CodeAsk, type CodeView } from '../src/code'
+import { codeCss, codeView, type CodePick } from './code-view'
 import { analysisCss, resultChart, type ChartRow } from './analysis-view'
 import { paperCss } from './paper-view'
 import { analysisRows, higherIsBetter, metricBases, VERDICTS, type Judged, type Verdict } from '../src/analysis'
@@ -78,7 +80,7 @@ import { hubCss } from './hub-style'
 
 type Stage = 'design' | 'experiment' | 'analysis' | 'paper' | 'library'
 type PaperTab = 'outline' | 'write'
-type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics'
+type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics' | 'code'
 const STAGES: [Stage, MessageKey][] = [
   ['design', 'h.stage.design'],
   ['experiment', 'h.stage.experiment'],
@@ -112,6 +114,11 @@ const ui = {
   artBusy: false,
   /** Getting the project ready for experiments: asked for and not done yet. */
   prepBusy: false,
+  /** The code tab: what is being read, the version compared with per version, the file shown, and
+   *  the code already read (by version and base). */
+  codeBusy: '',
+  codeBase: {} as Record<string, string>,
+  codePick: { file: '', whole: false, all: false } as CodePick,
   /** The References tab's sub-tab, and its search. */
   libTab: 'research' as LibTab,
   libQuery: '',
@@ -189,7 +196,7 @@ const ui = {
   /** agent.launch failed: the prompt to paste by hand, with why and diagnostics. */
   fallback: null as null | { agent: AgentId; prompt: string; reason: string; detail?: string; copied?: boolean; helperHint?: boolean },
   /** Prompts this screen queued for the server helper, by request id (the helper drops them from the file). */
-  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean; artifact?: boolean; setup?: boolean }>(),
+  queued: new Map<string, { agent: AgentId; prompt: string; job?: boolean; hparams?: boolean; version?: boolean; artifact?: boolean; setup?: boolean; code?: CodeAsk }>(),
   /** The training start form, filled from the newest run (again when a newer one shows up, until edited). */
   jobForm: null as null | { command: string; title: string; version: string; gpu: string },
   /** The run the form was filled from, and whether the person has typed in it since. */
@@ -293,6 +300,12 @@ function noticeHelperOutcomes(before: Hub, after: Hub): boolean {
     }
     if (mine.artifact) {
       ui.notice = r.status === 'sent' ? { tone: 'info', text: t('h.art.made') } : { tone: 'error', text: t('h.art.failed', { reason: r.status === 'failed' ? r.error : t('h.run.expired') }) }
+      ui.queued.delete(r.id)
+      told = true
+      continue
+    }
+    if (mine.code) {
+      codeRead(mine.code, r.status === 'sent' ? null : r.status === 'failed' ? r.error : t('h.run.expired'))
       ui.queued.delete(r.id)
       told = true
       continue
@@ -2182,7 +2195,8 @@ const VTABS: [VTab, MessageKey][] = [
   ['arch', 'e.tab.arch'],
   ['flow', 'e.tab.flow'],
   ['hparams', 'e.tab.hparams'],
-  ['metrics', 'e.tab.metrics']
+  ['metrics', 'e.tab.metrics'],
+  ['code', 'h.code.tab']
 ]
 
 /** What changed in a version's graph from its parent's: new and changed nodes, and those gone. */
@@ -2319,9 +2333,99 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
   } else if (ui.vtab === 'flow') body = versionFlowTab(v, ctx)
   else if (ui.vtab === 'hparams') body = open ? [hparamsBlock(id), h('h3', { class: 'subhead' }, t('h.ver.hpAcross')), hparamsAcrossTab(ctx)] : [hparamsAcrossTab(ctx)]
   else if (ui.vtab === 'metrics') body = [metricsTab(ctx)]
-  else body = [overviewTab(ctx, [h('h2', null, t('h.hyp.title')), hypothesesBlock(id, false), h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns'))])]
+  else if (ui.vtab === 'code') body = codeTab(v, open)
+  else body = [overviewTab(ctx, [h('h2', null, t('h.hyp.title')), hypothesesBlock(id, false), h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns')), outputsBlock(v.id)])]
   return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
 }
+// ------------------------------------------------------------------ a version's code and big results
+
+/** The code read in this session, so going back to a version shows it at once. */
+const codeSeen = new Map<string, CodeView>()
+const codeKey = (version: string, base: string) => `${version}|${base}`
+
+/** Does a version keep a copy of its code? (An open draft's is the project's files as they are.) */
+const hasCode = (v: VersionRecord | undefined): boolean => !!v && (!!v.snapshot?.commit || versionOpen(v.id))
+
+function codeRead(ask: CodeAsk, reason: string | null): void {
+  ui.codeBusy = ''
+  if (reason !== null) ui.notice = { tone: 'error', text: t('h.code.failed', { reason }) }
+  else ui.notice = ask.export ? { tone: 'info', text: t('h.code.exported', { id: ask.version, path: `${hub.dir ? `${hub.dir}/` : ''}.rnote/code/${ask.version}/` }) } : null
+}
+
+/** Reads a version's code, or copies it out: here, or through the server helper. */
+async function requestCode(raw: CodeAsk): Promise<void> {
+  const ask = cleanCodeAsk(raw)
+  if (!ask || ui.codeBusy || !editable()) return
+  ui.codeBusy = ask.export ? 'export' : 'read'
+  ui.notice = null
+  render()
+  try {
+    await session?.flush().catch(() => {})
+    const r = await orca.plugin.request('code.read', { ask, note: hub.createdAt, dir: hub.dir })
+    if (r.ok || !r.remote) codeRead(ask, r.ok ? null : r.reason ?? '')
+    else if (!helperReady()) codeRead(ask, t('h.run.noHelper'))
+    else {
+      const id = newId('q')
+      update((d) => {
+        d.requests.push({ id, agent: 'code', prompt: ask.version, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'code', code: ask })
+      })
+      ui.queued.set(id, { agent: ui.agent, prompt: '', code: ask })
+      ui.notice = { tone: 'info', text: t('h.code.queued') }
+      setTimeout(() => {
+        if (hub.requests.find((x) => x.id === id)?.status !== 'pending' || !ui.queued.delete(id)) return
+        codeRead(ask, t('h.run.stale'))
+        render()
+      }, STALE_AFTER_MS)
+    }
+  } catch (e) {
+    codeRead(ask, message(e))
+  }
+  render()
+}
+
+function codeTab(v: VersionRecord, open: boolean): Child[] {
+  if (hub.codeView) codeSeen.set(codeKey(hub.codeView.version, hub.codeView.base), hub.codeView)
+  if (!hasCode(v)) return [h('p', { class: 'muted' }, t('h.code.none', { id: v.id }))]
+  const others = versionList().filter((x) => x.id !== v.id && hasCode(x) && !versionOpen(x.id))
+  const fallback = others.some((x) => x.id === v.parent) ? v.parent! : ''
+  const chosen = ui.codeBase[v.id]
+  const base = chosen === undefined || (chosen && !others.some((x) => x.id === chosen)) ? fallback : chosen
+  const view = codeSeen.get(codeKey(v.id, base))
+  const read = button(t(ui.codeBusy === 'read' ? 'h.code.reading' : view ? 'h.code.again' : 'h.code.read'), () => void requestCode({ version: v.id, base }), `btn small ${view ? '' : 'primary'}`, { disabled: !!ui.codeBusy || !editable() })
+  return [
+    h(
+      'div',
+      { class: 'codebar' },
+      others.length
+        ? h('label', null, t('h.code.against'), select(`code:base:${v.id}`, base, [['', t('h.code.noBase')], ...[...others].reverse().map((x): [string, string] => [x.id, `${x.id} · ${versionTitle(x)}`])], (x) => { ui.codeBase[v.id] = x; render() }, t('h.code.against')))
+        : null,
+      // a kept copy never changes; a draft's files do
+      !view || view.draft ? read : null,
+      h('span', { class: 'grow' }),
+      button(t(ui.codeBusy === 'export' ? 'h.code.exporting' : 'h.code.export'), () => void requestCode({ version: v.id, export: true }), 'btn small', { disabled: !!ui.codeBusy || !editable(), title: t('h.code.exportTip', { id: v.id }) })
+    ),
+    h('p', { class: 'muted small' }, open ? (view ? t('h.code.draftAt', { at: fmtDate(view.at) }) : t('h.code.draftNote')) : t('h.code.keptNote', { id: v.id })),
+    view ? codeView(view, ui.codePick, (p) => { Object.assign(ui.codePick, p); render() }) : h('p', { class: 'muted empty' }, t('h.code.ask'))
+  ]
+}
+
+/** Checkpoints and other files the version's runs left in their own folders (run.out_dir). */
+function outputsBlock(id: string): Child[] {
+  const runs = (records()?.bundle.runs ?? []).filter((r) => r.version === id && typeof r.out === 'string' && r.out)
+  return [
+    h('h2', null, t('h.out.title')),
+    runs.length
+      ? h('ul', { class: 'outs' }, runs.map((r) => h(
+          'li',
+          null,
+          h('span', { class: 'mono' }, `${hub.dir ? `${hub.dir}/` : ''}${r.out}/`),
+          typeof r.outCount === 'number' ? h('span', { class: 'muted' }, ` · ${t('h.out.count', { count: r.outCount, size: fmtBytes(Number(r.outBytes) || 0) })}`) : null,
+          Array.isArray(r.outFiles) && r.outFiles.length ? h('div', { class: 'ofiles' }, r.outFiles.slice(0, 8).map((f) => `${String(f.name)} (${fmtBytes(Number(f.size) || 0)})`).join(' · ')) : null
+        )))
+      : h('p', { class: 'muted small' }, t('h.out.none'))
+  ]
+}
+
 function experimentStage(): HTMLElement {
   const card = prepareCard()
   const notSetUp = prepareNeeds() === 'tools'
@@ -3066,7 +3170,7 @@ function agentLabel(by: string): string {
 // in the analysis tab, by the agent (rnote.py hypo) or the person here.
 
 const CHECK_LABEL: Record<CheckKey, MessageKey> = {
-  loss: 'h.lc.loss', val: 'h.lc.val', lr: 'h.lc.lr', seed: 'h.lc.seed', data: 'h.lc.data', final: 'h.lc.final', media: 'h.lc.media', hyp: 'h.lc.hyp'
+  loss: 'h.lc.loss', val: 'h.lc.val', lr: 'h.lc.lr', seed: 'h.lc.seed', data: 'h.lc.data', final: 'h.lc.final', media: 'h.lc.media', out: 'h.lc.out', hyp: 'h.lc.hyp'
 }
 
 function checkLabel(i: LogCheckItem): string {
@@ -4663,7 +4767,7 @@ function render(): void {
   const selKey = JSON.stringify(ui.sel)
   const sideKept = selKey === shownSel
   shownSel = selKey
-  const kept = ['flow', 'ideas', 'left', 'vcards', ...(sideKept ? ['fside'] : [])].map((k) => {
+  const kept = ['flow', 'ideas', 'left', 'vcards', 'cfiles', 'clines', ...(sideKept ? ['fside'] : [])].map((k) => {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
   })
@@ -4711,7 +4815,7 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss + paperCss))
+  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss + paperCss + codeCss))
   document.body.appendChild(app)
   document.addEventListener('compositionstart', () => { composing = true })
   document.addEventListener('compositionend', () => {

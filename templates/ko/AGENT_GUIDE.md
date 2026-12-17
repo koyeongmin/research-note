@@ -231,8 +231,11 @@ python .rnote/rnote.py paper --order abstract,intro,method,results   # 섹션 �
 python .rnote/rnote.py paper --refs          # \cite와 .bib을 읽어 참고문헌 탭의 "논문 인용"에 맞춘다
 python .rnote/rnote.py cite "<제목 또는 찾을 내용>" [--add]   # 문헌의 출판본(학회·저널, 없으면 arXiv)과 BibTeX. --add: .bib과 참고문헌 탭에
 python .rnote/rnote.py cite --fix            # arXiv로 적은 문헌 중 출판본이 있는 것을 출판본으로 바꾼다 (키는 그대로)
-python .rnote/rnote.py paper --check         # 남은 [CITATION NEEDED], .bib에 없는 키, arXiv 인용, PDF
-python .rnote/rnote.py paper --compile       # PDF를 만든다 (연구노트의 "최종본 보기"가 연다)
+python .rnote/rnote.py paper --check         # 남은 [CITATION NEEDED], .bib에 없는 키, arXiv 인용, PDF, 분량
+python .rnote/rnote.py paper --compile       # PDF를 만들고 분량을 잰다 (연구노트의 "최종본 보기"가 연다)
+python .rnote/rnote.py paper --pages         # 지난 컴파일의 분량: 최대 페이지에 드는 쪽수, 섹션마다 목표와 실제 쪽수
+python .rnote/rnote.py paper --page-limit 9 [--count-refs yes|no] [--count-appendix yes|no]   # 연구자가 말한 최대 페이지
+python .rnote/rnote.py paper --section '{"id": "intro", "pages": 1.5}'   # 섹션의 대략적인 목표 쪽수 (0이면 지움)
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "잔차 연결을 처음 제안한 논문으로 인용" --verified
 ```
 
@@ -243,6 +246,8 @@ python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what 
 - 초안 구성에서 연구자가 적은 줄은 지우거나 고치지 않는다. 더할 때는 `add_points`를 쓴다(`points`는 목록 전체를 바꾼다).
   `refs`는 참고문헌 id나 BibTeX 키의 목록 전체다. 없는 문헌은 먼저 확인해서 `ref add`로 더한다.
 - 논문을 쓸 때는 섹션마다 적힌 내용을 빠짐없이 문단으로 담고, 적힌 참고문헌을 그 섹션에서 인용한다.
+- 최대 페이지는 반드시 지킨다(기본으로 참고문헌과 부록은 세지 않는다). 다 쓰면 `paper --compile`의 분량을 보고, 넘으면
+  줄인 뒤 다시 컴파일한다. 섹션 쪽수는 대략적인 목표다(1쪽이면 0.5–1.5쪽). 여백·글꼴·간격을 바꿔 맞추지 않는다.
 
 ## 하지 말 것
 

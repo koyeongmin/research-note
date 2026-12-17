@@ -43,6 +43,12 @@ export const paperCss = `
 .paper .pskill { display: grid; gap: 8px; margin-top: 10px; }
 .paper .psec .pnote { width: 100%; box-sizing: border-box; }
 .paper .pgrid label, .paper .pguide { display: grid; gap: 4px; }
+.paper .plimit { margin-top: 10px; display: grid; gap: 4px; }
+.paper .plimit p { margin: 0; }
+.paper input.pnum { width: 64px; flex: 0 0 auto; text-align: right; }
+.paper .pcheck { display: inline-flex; align-items: center; gap: 4px; }
+.paper .opages { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.paper .opages input.pnum { width: 52px; padding: 3px 6px; }
 .paper .pguide { margin-top: 10px; }
 .paper .pgrid input.bad { border-color: var(--err); }
 .paper .rrow { flex-wrap: wrap; }

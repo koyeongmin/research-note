@@ -369,6 +369,12 @@ right and it puts it here.
   advanced quickly", "our method solves …", "good results on … benchmarks".
 - **References to cite**: pick from the References tab, or type a title or link to add a new one. The writing cites them
   in that section.
+- **Length**: the **page limit** (by default the references and appendix don't count; tick *references count* or
+  *appendix counts* if the venue counts them) and, beside each section, a rough page target (it may stay empty). The
+  AI never goes over the page limit: when it has written the paper it compiles, measures and cuts until it fits, without
+  touching margins, fonts or spacing. Section targets are loose: 1 page means 0.5–1.5 pages (±25% for longer sections).
+  After a compile each section shows its measured length (green inside its range, amber outside) and the limit row shows
+  the pages counted, in red when over.
 - **Main claim and contributions** (optional): the one claim, the contributions and their evidence.
 - AI button **Outline the sections**: reads the records and the venue and fills in sections, points and references.
   Lines you wrote stay; the AI adds after them.
@@ -390,7 +396,8 @@ right and it puts it here.
   references cited there, LaTeX in the template, verified citations, compile), **Remove AI tells** (inflated words,
   AI-favoured phrasing and decorative structure rewritten in an academic register; numbers, citations and claim strength
   untouched), **Audit claims and citations** (every claim backed by the records, every citation real).
-- **Final version**: **View PDF** opens the compiled paper in an Orca tab (it opens on a server project too). Below it, what
+- **Final version**: **View PDF** opens the compiled paper in an Orca tab (it opens on a server project too), with the
+  pages counted against the limit. Below it, what
   the paper still lacks: `[CITATION NEEDED]` markers left in the text (file and line), published papers cited as arXiv
   preprints, cited keys missing from the `.bib`. AI button **Fill citations**: finds a reference for each marker and cites
   it, turns arXiv entries of published papers into their conference or journal form, and rebuilds the PDF.
@@ -408,8 +415,9 @@ numbers only from the records, only verified citations in their published form, 
 
 Command line: `rnote.py paper` (status and outline), `--setup [--force]`, `--plan "..."` (`-` reads stdin),
 `--section '{"id": "abstract", "add_points": ["..."], "refs": ["<id or key>"]}'` (`points` replaces the whole list),
-`--order id,id,...`, `--remove-section <id>`, `--refs` (sync citations), `--skill` (the same as `skill paper`), `--check` (what
-the paper still lacks), `--compile` (build the PDF and record it for View PDF); `rnote.py cite "<title, words, DOI or arXiv id>"`
+`--order id,id,...`, `--remove-section <id>`, `--page-limit N`, `--count-refs yes|no`, `--count-appendix yes|no`,
+`"pages": 1.5` in `--section` (a section's target), `--pages` (the last compile's length), `--refs` (sync citations), `--skill` (the same as `skill paper`), `--check` (what
+the paper still lacks), `--compile` (build the PDF, record it for View PDF and print its length); `rnote.py cite "<title, words, DOI or arXiv id>"`
 (`--add` into the `.bib` and the References tab, `--key`), `cite --check` / `--fix` (arXiv entries that have a published
 version, replaced keeping their keys).
 

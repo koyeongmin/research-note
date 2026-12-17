@@ -6,9 +6,9 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { emptyHub, encodeHub, mergeHub, normalizeHub, paperPdfPathOk, type Reference } from './hub'
+import { emptyHub, encodeHub, mergeHub, normalizeHub, pageNumber, paperPdfPathOk, type PaperLayout, type Reference } from './hub'
 import { paperGuideEn, rnotePy, skillAnalysisEn } from './generated/assets'
-import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles } from './paper'
+import { countedPages, countedSpan, findMainTex, isMainTex, laidById, lengthFit, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, sectionRange, shortAuthors, templateFiles } from './paper'
 
 function rnote(root: string, args: string[], env: Record<string, string> = {}): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
@@ -475,4 +475,113 @@ test('the paper\'s PDF and checks in the note: kept, bounded, never a path outsi
   assert.equal(paperPdfPathOk('paper/main.pdf'), true)
   // an empty paper writes neither
   assert.ok(!/"pdf"|"checks"/.test(encodeHub(emptyHub('t0'))))
+})
+
+// ------------------------------------------------------------------ length
+
+test('page limits and section targets: kept in the note, merged field by field, measured lengths read back', () => {
+  assert.equal(pageNumber('8'), 8)
+  assert.equal(pageNumber(1.3), 1.25)
+  assert.equal(pageNumber('x'), 0)
+  assert.equal(pageNumber(-1), 0)
+  assert.equal(pageNumber(500), 0)
+  assert.deepEqual(sectionRange(1), [0.5, 1.5])
+  assert.deepEqual(sectionRange(4), [3, 5])
+  assert.deepEqual(sectionRange(0.5), [0, 1])
+  assert.equal(lengthFit(1, 1.4), 'ok')
+  assert.equal(lengthFit(1, 1.6), 'long')
+  assert.equal(lengthFit(3, 2.2), 'short')
+  const layout: PaperLayout = {
+    how: 'text', total: 12, end: 11.6,
+    refs: { page: 9, pos: 8.4, first: false },
+    appendix: { page: 10, pos: 9, first: true },
+    sections: [{ id: 'intro', num: '1', title: 'Introduction', page: 1, pages: 1.2 }, { id: '', num: 'A', title: 'Proofs', page: 10, pages: 2.6, appendix: true }]
+  }
+  // references start mid-page 9: page 9 counts; an appendix opening page 10 leaves it out
+  assert.equal(countedPages(layout, { countRefs: false, countAppendix: false }), 9)
+  assert.equal(countedPages(layout, { countRefs: true, countAppendix: false }), 9)
+  assert.equal(countedPages(layout, { countRefs: true, countAppendix: true }), 12)
+  assert.equal(countedSpan(layout, { countRefs: false, countAppendix: false }), 8.4)
+  assert.equal(laidById(layout).get('intro'), 1.2)
+  assert.equal(laidById(layout).size, 1)
+
+  const hub = emptyHub('t0')
+  hub.paper.pageLimit = 9
+  hub.paper.countAppendix = true
+  hub.paper.sections = [{ id: 'intro', title: 'Introduction', status: 'todo', note: '', points: [], refs: [], pages: 1.5 }]
+  hub.paper.pdf = { path: 'paper/main.pdf', at: 't', pages: 12, size: 1, layout }
+  const back = normalizeHub(encodeHub(hub))
+  assert.equal(back.paper.pageLimit, 9)
+  assert.equal(back.paper.countRefs, false)
+  assert.equal(back.paper.countAppendix, true)
+  assert.equal(back.paper.sections[0].pages, 1.5)
+  assert.deepEqual(back.paper.pdf?.layout, layout)
+  // junk is dropped, not kept
+  const raw = JSON.parse(encodeHub(hub))
+  raw.paper.pageLimit = 'many'
+  raw.paper.sections[0].pages = -2
+  raw.paper.pdf.layout = { total: 'x' }
+  const bad = normalizeHub(JSON.stringify(raw))
+  assert.equal(bad.paper.pageLimit, 0)
+  assert.equal(bad.paper.sections[0].pages, undefined)
+  assert.equal(bad.paper.pdf?.layout, undefined)
+  // the person sets the limit while an agent sets a section target: both stay
+  const mine = structuredClone(back)
+  mine.paper.pageLimit = 8
+  const outside = structuredClone(back)
+  outside.paper.sections[0].pages = 2
+  const merged = mergeHub(back, outside, mine)
+  assert.equal(merged.paper.pageLimit, 8)
+  assert.equal(merged.paper.sections[0].pages, 2)
+})
+
+test('rnote.py measures the compiled paper: pages counted toward the limit, each section against its target', async () => {
+  const has = (cmd: string) => { try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true } catch { return false } }
+  if (!has('pdflatex') || !has('pdftotext')) return
+  const para = 'This sentence fills the page so that the section runs long enough to measure. '.repeat(12)
+  const sec = (title: string, n: number) => `\\section{${title}}\n${Array(n).fill(para).join('\n\n')}\n`
+  const tex = '\\documentclass{article}\n\\begin{document}\n\\begin{abstract}\nShort abstract.\n\\end{abstract}\n' + sec('Introduction', 5) + sec('Method', 8)
+    + '\\begin{thebibliography}{1}\n\\bibitem{a} A. Author. A paper. 2020.\n\\end{thebibliography}\n\\clearpage\n\\appendix\n' + sec('Proofs', 6) + '\\end{document}\n'
+  const hub = emptyHub('t0')
+  hub.paper.template = { name: 't.zip', main: 'main.tex', files: ['main.tex'], size: 1, at: '', unpacked: '2026-01-01T00:00:00Z' }
+  hub.paper.sections = [{ id: 'intro', title: 'Introduction', status: 'draft', note: '', points: [], refs: [] }, { id: 'method', title: 'Method', status: 'draft', note: '', points: [], refs: [] }]
+  const root = await project(hub)
+  await fs.mkdir(join(root, 'paper'))
+  await fs.writeFile(join(root, 'paper/main.tex'), tex)
+  // the limit and a section's target, as the researcher gave them
+  let r = await rnote(root, ['paper', '--page-limit', '3', '--section', '{"id": "intro", "pages": 1}'])
+  assert.equal(r.code, 0, r.out)
+  r = await rnote(root, ['paper', '--section', '{"id": "intro", "pages": "lots"}'])
+  assert.notEqual(r.code, 0)
+  r = await rnote(root, ['paper', '--page-limit', '900'])
+  assert.notEqual(r.code, 0)
+  r = await rnote(root, ['paper', '--compile'])
+  assert.equal(r.code, 0, r.out)
+  // 5 + 8 paragraphs run past page 3; the references start mid-page 4; the appendix opens page 5
+  assert.match(r.out, /Page limit: 3 pages — must not be exceeded \(not counting the references and appendix\)/)
+  assert.match(r.out, /6 pages in all, 4 counting toward the limit \(about 3\.\d pages of text\) — OVER the 3-page limit\. Cut at least 1 page/)
+  assert.match(r.out, /1 Introduction: 1\.\d+ p {2}\[target about 1 p, 0\.5–1\.5 p\]\n/)
+  assert.match(r.out, /2 Method: 2\.\d+ p\n/)
+  assert.match(r.out, /A Proofs: 1\.\d+ p \(appendix\)/)
+  let got = await readHub(root)
+  const layout = got.paper.pdf!.layout!
+  assert.equal(layout.total, 6)
+  assert.deepEqual([layout.refs?.page, layout.refs?.first, layout.appendix?.page, layout.appendix?.first], [4, false, 5, true])
+  assert.equal(countedPages(layout, got.paper), 4)
+  assert.equal(laidById(layout).has('method'), true)
+  // counting the references and appendix too, the whole paper counts
+  r = await rnote(root, ['paper', '--count-refs', 'yes', '--count-appendix', 'yes', '--page-limit', '6'])
+  r = await rnote(root, ['paper', '--pages'])
+  assert.match(r.out, /6 pages in all, 6 counting toward the limit[^\n]*within the limit/)
+  assert.ok(!/CITATION/.test(r.out), r.out)
+  got = await readHub(root)
+  assert.equal(got.paper.pageLimit, 6)
+  // the outline as the agent reads it shows the limit and the target
+  r = await rnote(root, ['paper'])
+  assert.match(r.out, /Page limit: 6 pages — must not be exceeded \(the references and appendix count too\)/)
+  assert.match(r.out, /1\. Introduction {2}\(id intro, draft, [^)\n]*target about 1 p, 0\.5–1\.5 p\)/)
+  // a target of 0 clears it
+  r = await rnote(root, ['paper', '--section', '{"id": "intro", "pages": 0}'])
+  got = await readHub(root)
+  assert.equal(got.paper.sections[0].pages, undefined)
 })

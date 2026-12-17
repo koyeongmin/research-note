@@ -107,7 +107,7 @@ export type PaperSectionStatus = (typeof PAPER_SECTION_STATUSES)[number]
  * (`points`, one bullet each) and what it should cite (`refs`, ids in design.references); the
  * writing sub-tab follows them. `note`: where the writing stands (what is missing, what to fix).
  */
-export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; points: string[]; refs: string[]; by?: string }
+export type PaperSection = { id: string; title: string; status: PaperSectionStatus; note: string; points: string[]; refs: string[]; by?: string; /** A loose length target, in pages. */ pages?: number }
 export const PAPER_POINTS_MAX = 60
 export const PAPER_POINT_MAX = 1000
 export const PAPER_SECTION_REFS_MAX = 40
@@ -115,7 +115,14 @@ const REF_ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/
 
 /** The compiled paper (rnote.py paper --compile, or found by paper --check): where it is, relative to
  *  the project; `ok`/`error`: how the last compile went. */
-export type PaperPdf = { path: string; at: string; pages: number; size: number; ok?: boolean; error?: string; compiled?: string }
+export type PaperPdf = { path: string; at: string; pages: number; size: number; ok?: boolean; error?: string; compiled?: string; layout?: PaperLayout }
+/** Where a part of the compiled paper starts: its page, its position in pages from the top of the
+ *  first page (2.5: half-way down page 3), and whether it opens its page. */
+export type PageMark = { page: number; pos: number; first: boolean }
+/** A section heading of the compiled paper and how many pages it runs (`id`: the outline section it is). */
+export type LaidSection = { id: string; num: string; title: string; page: number; pages: number; appendix?: boolean }
+/** How the compiled paper is laid out (rnote.py measures it; `how`: from the PDF's text, or only the .aux pages). */
+export type PaperLayout = { how: 'text' | 'aux'; total: number; end: number; refs?: PageMark; appendix?: PageMark; sections: LaidSection[] }
 /** A [CITATION NEEDED] marker left in the LaTeX. */
 export type PaperNeeded = { file: string; line: number; what: string }
 /** A cited entry that is an arXiv preprint; `published`: the venue a lookup found it published in. */
@@ -144,6 +151,10 @@ export type Paper = {
   template: PaperTemplate | null
   upload: PaperUpload | null
   sections: PaperSection[]
+  /** The most pages the paper may have (0: none); whether the references and appendix count toward it. */
+  pageLimit: number
+  countRefs: boolean
+  countAppendix: boolean
   pdf: PaperPdf | null
   checks: PaperChecks | null
 }
@@ -185,7 +196,42 @@ export function cleanPoints(v: unknown): string[] {
 export const PAPER_UPLOAD_MAX = 4 * 1024 * 1024
 const PAPER_DIR_RE = /^[A-Za-z0-9_.-][A-Za-z0-9_./-]{0,99}$/
 
-export const emptyPaper = (): Paper => ({ lang: 'en', venue: '', guide: '', plan: '', planBy: '', dir: 'paper', template: null, upload: null, sections: [], pdf: null, checks: null })
+export const emptyPaper = (): Paper => ({ lang: 'en', venue: '', guide: '', plan: '', planBy: '', dir: 'paper', template: null, upload: null, sections: [], pageLimit: 0, countRefs: false, countAppendix: false, pdf: null, checks: null })
+
+/** A page count as kept: a quarter-page step from 0 to 200, else 0 (not set). */
+export function pageNumber(v: unknown): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN
+  return Number.isFinite(n) && n > 0 && n <= 200 ? Math.round(n * 4) / 4 : 0
+}
+
+function normMark(v: unknown): PageMark | undefined {
+  const o = obj(v)
+  const page = Number(o.page)
+  const pos = Number(o.pos)
+  return Number.isInteger(page) && page >= 1 && Number.isFinite(pos) && pos >= 0 ? { page, pos, first: o.first === true } : undefined
+}
+
+function normLayout(v: unknown): PaperLayout | undefined {
+  const o = obj(v)
+  const total = Number(o.total)
+  if (!Number.isInteger(total) || total < 0 || !Array.isArray(o.sections)) return undefined
+  const num = (x: unknown) => (Number.isFinite(Number(x)) ? Math.max(0, Number(x)) : 0)
+  const out: PaperLayout = {
+    how: o.how === 'aux' ? 'aux' : 'text',
+    total,
+    end: num(o.end) || total,
+    sections: o.sections.slice(0, 80).map(obj).map((x) => {
+      const s: LaidSection = { id: str(x.id).slice(0, 40), num: str(x.num).slice(0, 10), title: str(x.title).slice(0, 200), page: Math.max(1, Math.floor(num(x.page))), pages: num(x.pages) }
+      if (x.appendix === true) s.appendix = true
+      return s
+    })
+  }
+  const refs = normMark(o.refs)
+  const app = normMark(o.appendix)
+  if (refs) out.refs = refs
+  if (app) out.appendix = app
+  return out
+}
 
 export function paperDirOk(dir: string): boolean {
   return PAPER_DIR_RE.test(dir) && !dir.split('/').some((p) => p === '..' || p === '.' || p === '') && !dir.startsWith('.rnote')
@@ -224,15 +270,21 @@ function normPaper(v: unknown): Paper {
     const refs = [...new Set((Array.isArray(x.refs) ? x.refs : []).map(str).filter((r) => REF_ID_RE.test(r)))].slice(0, PAPER_SECTION_REFS_MAX)
     const sec: PaperSection = { id, title, status: PAPER_SECTION_STATUSES.includes(x.status as PaperSectionStatus) ? (x.status as PaperSectionStatus) : 'todo', note: str(x.note).slice(0, 4000), points: (Array.isArray(x.points) ? x.points : []).map((pt) => str(pt).slice(0, PAPER_POINT_MAX)).slice(0, PAPER_POINTS_MAX), refs }
     if (AGENT_BY_RE.test(str(x.by))) sec.by = str(x.by)
+    if (pageNumber(x.pages)) sec.pages = pageNumber(x.pages)
     p.sections.push(sec)
     if (p.sections.length >= 40) break
   }
+  p.pageLimit = pageNumber(o.pageLimit)
+  p.countRefs = o.countRefs === true
+  p.countAppendix = o.countAppendix === true
   const pdf = obj(o.pdf)
   if (paperPdfPathOk(pdf.path)) {
     p.pdf = { path: pdf.path, at: str(pdf.at).slice(0, 40), pages: Number.isFinite(pdf.pages) ? Math.max(0, Math.floor(Number(pdf.pages))) : 0, size: Number.isFinite(pdf.size) ? Number(pdf.size) : 0 }
     if (typeof pdf.ok === 'boolean') p.pdf.ok = pdf.ok
     if (str(pdf.error)) p.pdf.error = str(pdf.error).slice(0, 1500)
     if (str(pdf.compiled)) p.pdf.compiled = str(pdf.compiled).slice(0, 40)
+    const layout = normLayout(pdf.layout)
+    if (layout) p.pdf.layout = layout
   } else if (pdf.ok === false && str(pdf.error)) {
     // a compile that made no PDF: only its error
     p.pdf = { path: '', at: '', pages: 0, size: 0, ok: false, error: str(pdf.error).slice(0, 1500), compiled: str(pdf.compiled).slice(0, 40) }

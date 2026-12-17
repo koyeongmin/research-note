@@ -16,7 +16,8 @@ python .rnote/rnote.py analysis         # 버전별 주요 지표, 판정, 해�
 python .rnote/rnote.py list             # 버전 목록과 결과
 python .rnote/rnote.py show <버전>       # 버전의 아이디어, 바꾼 것, 하이퍼파라미터, 결과
 python .rnote/rnote.py ref              # 연구하며 참고한 문헌과 용도
-python .rnote/rnote.py paper --check    # 논문에 남은 것: [CITATION NEEDED] 표시, arXiv로 인용한 문헌, PDF
+python .rnote/rnote.py paper --check    # 논문에 남은 것: [CITATION NEEDED] 표시, arXiv로 인용한 문헌, PDF, 분량
+python .rnote/rnote.py paper --pages    # 지난 컴파일의 분량: 최대 페이지에 드는 쪽수, 섹션마다 목표와 실제 쪽수
 ```
 
 연구 설계는 `.rnote/project.rnote`의 `design`(데이터 흐름 연결도 `design.flow`, 아이디어 `design.ideas`)에 있다.
@@ -31,6 +32,20 @@ python .rnote/rnote.py paper --check    # 논문에 남은 것: [CITATION NEEDED
 - 쪽수 제한, 익명성(저자 이름·소속·감사의 글·자기 인용 표현), 필수 섹션은 `rnote.py paper`의 학회 규칙을 따른다.
 - `python .rnote/rnote.py paper --compile`(latexmk, 또는 pdflatex + bibtex)로 컴파일해 오류와 쪽수를 확인한다. 만든 PDF는
   연구노트에 기록되어 "최종본 보기" 버튼으로 열린다.
+
+### 분량: 최대 페이지는 반드시, 섹션 쪽수는 느슨하게
+
+- **최대 페이지**(`rnote.py paper` 첫 부분)는 반드시 지킨다. 기본으로 참고문헌과 부록은 세지 않고, 연구자가 "참고문헌도
+  셈", "부록도 셈"을 켰으면 그것도 센다. 최대 페이지에 드는 부분은 첫 쪽부터 참고문헌(또는 부록)이 시작하기 전까지이고,
+  참고문헌이 쪽 중간에서 시작하면 그 쪽까지 센다.
+- 섹션마다 적힌 쪽수는 **대략적인 목표**다. 1쪽이면 0.5–1.5쪽, 긴 섹션은 ±25% 안에서 내용에 맞게 늘이거나 줄인다. 목표가 없는
+  섹션은 내용에 맞게 쓴다. 섹션 목표를 맞추느라 최대 페이지를 넘기면 안 된다.
+- 다 쓰면 `paper --compile`로 컴파일하고, 출력되는 분량(또는 `paper --pages`)을 확인한다. 최대 페이지를 넘었으면 끝내지 말고
+  줄인 뒤 다시 컴파일한다. 줄이는 순서: 같은 말을 반복하는 문장과 군더더기 → 목표보다 긴 섹션 → 본문에 꼭 필요하지 않은
+  자세한 내용(증명, 추가 실험, 하이퍼파라미터 표)은 부록으로 → 그림·표 크기 조정.
+- 여백, 글꼴 크기, 줄간격, `\vspace` 음수 값처럼 양식을 바꿔 쪽수를 맞추지 않는다(2절). 심사에서 탈락 사유가 된다.
+- 부록은 `\appendix` 뒤에 둔다. 연구노트가 부록이 시작하는 곳을 그렇게 알아본다.
+- 최대 페이지보다 많이 짧으면(예: 9쪽 제한에 6쪽) 연구자에게 알리고, 빠진 내용이 없는지 초안 구성과 비교한다.
 
 ## 3. 이야기부터 잡는다
 

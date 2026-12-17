@@ -45,6 +45,7 @@ import argparse
 import atexit
 import base64
 import datetime as _dt
+import html as _html
 import json
 import os
 import re
@@ -1424,8 +1425,20 @@ def _clean_points(v: Any) -> List[str]:
     return out[:60]
 
 
+def _page_number(v: Any, what: str) -> float:
+    try:
+        n = float(v if v not in (None, "") else 0)
+    except (TypeError, ValueError):
+        n = -1.0
+    if not 0 <= n <= 200:
+        raise SystemExit(_say(f"{what}: 0에서 200 사이의 숫자로 적어요 (0은 정하지 않음).", f"{what}: a number from 0 to 200 (0: not set)."))
+    return round(n * 4) / 4
+
+
 def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[Any]] = None, remove: Optional[List[str]] = None,
-               order: Optional[List[str]] = None) -> bool:
+               order: Optional[List[str]] = None, pages: Optional[Dict[str, Any]] = None) -> bool:
+    """Writes the paper's plan and outline. `pages`: pageLimit (the most pages the paper may have),
+    countRefs / countAppendix (whether those count toward it)."""
     if not os.path.exists(_hub_path(root)):
         raise SystemExit(_say("연구노트(.rnote/project.rnote)가 없어요.", "There is no research note (.rnote/project.rnote)."))
     by = _agent_caller()
@@ -1437,7 +1450,11 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
             raise SystemExit(_say(f"섹션 상태는 {', '.join(PAPER_SECTION_STATUSES)} 중 하나예요.", f"A section status is one of {', '.join(PAPER_SECTION_STATUSES)}."))
         if "refs" in raw and not isinstance(raw["refs"], list):
             raise SystemExit(_say("refs는 참고문헌 id나 BibTeX 키의 목록이에요.", "refs is a list of reference ids or BibTeX keys."))
+        if "pages" in raw:
+            raw["pages"] = _page_number(raw["pages"], _say("섹션 분량(pages)", "A section's pages"))
         clean.append(raw)
+    if pages and "pageLimit" in pages:
+        pages["pageLimit"] = _page_number(pages["pageLimit"], _say("최대 페이지", "The page limit"))
     hub0 = _read_hub(root) or {}
     known = [r for r in ((hub0.get("design") or {}).get("references") or []) if isinstance(r, dict)]
     for raw in clean:
@@ -1479,6 +1496,11 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
                 sec["refs"] = raw["refs"]
             if "status" in raw:
                 sec["status"] = raw["status"]
+            if "pages" in raw:
+                if raw["pages"]:
+                    sec["pages"] = raw["pages"]
+                else:
+                    sec.pop("pages", None)
             sec.pop("by", None)
             if by:
                 sec["by"] = by
@@ -1492,6 +1514,8 @@ def edit_paper(root: str, plan: Optional[str] = None, sections: Optional[List[An
             rank = {sid: i for i, sid in enumerate(order)}
             secs = sorted(secs, key=lambda x: rank.get(x.get("id"), len(rank) + secs.index(x)))
         p["sections"] = secs
+        for k, v in (pages or {}).items():
+            p[k] = v
         if json.dumps(p, sort_keys=True) == before:
             return False
         hub["paper"] = p
@@ -1654,6 +1678,7 @@ def paper_text(root: str) -> str:
         lines.append(_say("양식: 없음 (연구노트의 논문 작성 탭에서 LaTeX 양식을 올려요)", "Template: none (upload a LaTeX template in the research note's Paper tab)"))
     if p.get("guide"):
         lines += ["", _say("학회 규칙:", "Venue rules:"), str(p["guide"])]
+    lines += ["", pages_text(p), ""]
     st = skill_title(root, "paper", hub)
     kind = {"builtin": _say("기본", "built-in"), "edited": _say("연구자가 고침", "edited by the researcher"), "uploaded": _say("연구자가 올림", "uploaded by the researcher")}[st["kind"]]
     lines.append(_say("작성 스킬: ", "Writing skill: ") + f"\"{st['title']}\" ({kind}) — " + _say("python .rnote/rnote.py skill paper 로 읽고 따라요", "read it with python .rnote/rnote.py skill paper and follow it"))
@@ -1665,7 +1690,8 @@ def paper_text(root: str) -> str:
         if not isinstance(sec, dict):
             continue
         n += 1
-        lines.append(f"{n}. {sec.get('title')}  (id {sec.get('id')}, {sec.get('status', 'todo')}" + (f", {sec['by']}" if sec.get("by") else "") + ")")
+        lines.append(f"{n}. {sec.get('title')}  (id {sec.get('id')}, {sec.get('status', 'todo')}" + (f", {sec['by']}" if sec.get("by") else "")
+                     + (f", {_target_text(float(sec['pages']))}" if float(sec.get("pages") or 0) > 0 else "") + ")")
         for pt in sec.get("points") or []:
             if str(pt).strip():
                 lines.append(f"   - {str(pt).strip()}")
@@ -2323,6 +2349,10 @@ def paper_check(root: str, lookup: bool = False, fix: bool = False) -> Dict[str,
         out["preprints"].append(item)
     out["errors"] = list(dict.fromkeys(out["errors"]))[:10]
     out["pdf"] = _pdf_state(root, folder, paper)
+    out["pagesText"] = pages_text(paper, out["pdf"]) if out["pdf"] else ""
+    layout = (out["pdf"] or {}).get("layout")
+    if layout and float(paper.get("pageLimit") or 0) and (counted_pages(layout, paper) or 0) > float(paper["pageLimit"]):
+        out["over"] = True
     record = {k: out[k] for k in ("at", "needed", "missing", "preprints")}
     record["looked"] = bool(lookup)
 
@@ -2369,6 +2399,314 @@ def _pdf_pages(path: str) -> int:
     return max((int(x) for x in m), default=0) or len(re.findall(rb"/Type\s*/Page\b", data))
 
 
+# ---------------------------------------------------------------------------- page layout
+#
+# Where each part of the compiled paper sits, to hold it to the page limit: the section headings the
+# .aux lists (with their page), placed on the page by `pdftotext -bbox-layout` (two columns read
+# left then right), and where the references and the appendix start. A position is in pages from the
+# top of the first page: 2.5 is half-way down page 3 (or the top of its right column).
+
+_REFS_TITLES = {"references", "bibliography", "참고문헌", "referencesandnotes", "literaturecited", "works cited".replace(" ", "")}
+_APPENDIX_TITLES = {"appendix", "appendices", "부록", "supplementarymaterial", "supplementary", "supplementarymaterials"}
+
+
+def _tex_title(s: str) -> str:
+    s = re.sub(r"\\(?:hskip|hspace\*?|vskip|kern)\s*\{?-?[\d.]+\s*(?:em|ex|pt|mm|cm|in|bp)?\}?", " ", s)
+    s = re.sub(r"\\numberline\s*\{[^{}]*\}", " ", s)
+    s = re.sub(r"\\[a-zA-Z@]+\*?", " ", s)
+    return re.sub(r"\s+", " ", s.replace("~", " ").replace("{", "").replace("}", "")).strip().lstrip(".:- ").strip()
+
+
+def _norm_head(s: str) -> str:
+    return re.sub(r"[^0-9a-z\uac00-\ud7a3]", "", s.lower())
+
+
+def _brace_args(s: str, i: int, n: int) -> List[str]:
+    """The next n {...} groups of s from i (nested braces kept)."""
+    out: List[str] = []
+    while len(out) < n:
+        while i < len(s) and s[i] in " \t":
+            i += 1
+        if i >= len(s) or s[i] != "{":
+            break
+        depth, j = 0, i
+        while j < len(s):
+            if s[j] == "{":
+                depth += 1
+            elif s[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(s[i + 1:j])
+        i = j + 1
+    return out
+
+
+def _aux_sections(aux: str) -> List[Dict[str, Any]]:
+    """The section headings the .aux lists, in order: number ('' when unnumbered), title, page."""
+    out: List[Dict[str, Any]] = []
+    try:
+        with open(aux, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return out
+    for m in re.finditer(r"\\contentsline\s*", text):
+        args = _brace_args(text, m.end(), 3)
+        if len(args) < 3 or args[0] not in ("section", "chapter"):
+            continue
+        num = re.search(r"\\numberline\s*\{([^{}]*)\}", args[1])
+        page = re.match(r"\s*(\d+)", args[2])
+        if not page:
+            continue
+        out.append({"num": _tex_title(num.group(1)) if num else "", "title": _tex_title(args[1]), "page": int(page.group(1))})
+    # \include'd files keep their own .aux
+    for inc in re.findall(r"\\@input\{([^}]+\.aux)\}", text):
+        out += _aux_sections(os.path.join(os.path.dirname(aux), inc))
+    return out
+
+
+def _pdf_lines(pdf: str) -> Optional[List[List[Dict[str, Any]]]]:
+    """Each page's lines of text (text, x, y and the page's size), from pdftotext -bbox-layout."""
+    if not shutil.which("pdftotext"):
+        return None
+    try:
+        p = subprocess.run(["pdftotext", "-bbox-layout", pdf, "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    html = p.stdout.decode("utf-8", "replace")
+    pages: List[List[Dict[str, Any]]] = []
+    for pm in re.finditer(r'<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>', html, re.S):
+        w, h = float(pm.group(1)), float(pm.group(2))
+        lines = []
+        for lm in re.finditer(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</line>', pm.group(3), re.S):
+            words = re.findall(r"<word[^>]*>(.*?)</word>", lm.group(5), re.S)
+            txt = _html.unescape(" ".join(words)).strip()
+            if txt:
+                lines.append({"text": txt, "x0": float(lm.group(1)), "y0": float(lm.group(2)), "x1": float(lm.group(3)), "y1": float(lm.group(4)), "w": w, "h": h})
+        pages.append(lines)
+    return pages
+
+
+def _body_lines(lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A page's lines without running heads, footers and margin line numbers."""
+    return [ln for ln in lines if 0.07 * ln["h"] < ln["y0"] and ln["y1"] < 0.95 * ln["h"]
+            and not (re.fullmatch(r"[\d\s]{1,12}", ln["text"]) and (ln["x1"] < 0.12 * ln["w"] or ln["x0"] > 0.88 * ln["w"]))
+            and not _page_number_line(ln, lines)]
+
+
+def _page_number_line(ln: Dict[str, Any], lines: List[Dict[str, Any]]) -> bool:
+    """A page number: a lone number (or roman numeral) below, or above, everything else on the page."""
+    if not re.fullmatch(r"(?i)[-–\s]*(\d{1,4}|[ivxlc]{1,7})[-–\s]*", ln["text"]):
+        return False
+    others = [o for o in lines if o is not ln]
+    return (ln["y0"] > 0.75 * ln["h"] and all(o["y1"] <= ln["y0"] + 1 for o in others)) or \
+        (ln["y1"] < 0.25 * ln["h"] and all(o["y0"] >= ln["y1"] - 1 for o in others))
+
+
+def _placer(pages: List[List[Dict[str, Any]]]):
+    """A function giving a line's place on its page, 0 (top) to 1 (end), reading two columns in turn."""
+    body = [_body_lines(p) for p in pages]
+    flat = [ln for p in body for ln in p]
+    top = min((ln["y0"] for ln in flat), default=0.0)
+    bottom = max((ln["y1"] for ln in flat), default=1.0)
+    span = max(1.0, bottom - top)
+    two = []
+    for p in body:
+        narrow = [ln for ln in p if ln["x1"] - ln["x0"] < 0.5 * ln["w"]]
+        left = sum(1 for ln in narrow if ln["x1"] <= 0.52 * ln["w"])
+        right = sum(1 for ln in narrow if ln["x0"] >= 0.48 * ln["w"])
+        two.append(left >= 8 and right >= 8)
+
+    def place(page: int, ln: Dict[str, Any]) -> float:
+        y = min(1.0, max(0.0, (ln["y0"] - top) / span))
+        if not two[page] or ln["x1"] - ln["x0"] > 0.6 * ln["w"]:
+            return y
+        return (0.5 if ln["x0"] >= 0.48 * ln["w"] else 0.0) + y / 2
+
+    return body, place
+
+
+def paper_layout(pdf: str, outline: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Where the paper's sections, references and appendix sit, in pages (see above)."""
+    aux = os.path.splitext(pdf)[0] + ".aux"
+    heads = _aux_sections(aux)
+    pages = _pdf_lines(pdf)
+    total = len(pages) if pages else _pdf_pages(pdf)
+    out: Dict[str, Any] = {"how": "text" if pages else "aux", "total": total, "sections": []}
+    marks: List[Dict[str, Any]] = []  # each heading as found: kind section/refs/appendix, page, pos, first
+
+    def mark(kind: str, page: int, pos: float, first: bool, **extra: Any) -> None:
+        marks.append(dict(extra, kind=kind, page=page, pos=round(page - 1 + pos, 3), first=first))
+
+    if pages:
+        body, place = _placer(pages)
+
+        def find(page: int, wants: List[str], after: float = -1.0) -> Optional[Dict[str, Any]]:
+            """The first line on the page (past position `after`) reading as one of the headings."""
+            if not 1 <= page <= len(body):
+                return None
+            for ln in sorted(body[page - 1], key=lambda x: place(page - 1, x)):
+                at = place(page - 1, ln)
+                if page - 1 + at <= after:
+                    continue
+                n = _norm_head(ln["text"])
+                if n and any(n == w or (len(n) >= max(4, len(w) // 2) and w.startswith(n)) for w in wants if w):
+                    first = not any(place(page - 1, o) < at - 0.004 for o in body[page - 1])
+                    return {"at": at, "first": first}
+            return None
+
+        last = -1.0
+        for hd in heads:
+            t = _norm_head(hd["title"])
+            wants = [_norm_head(hd["num"]) + t, t] if hd["num"] else [t]
+            got = None
+            for page in (hd["page"], hd["page"] + 1):
+                got = find(page, wants, last)
+                if got:
+                    break
+            if not got:
+                continue
+            kind = "refs" if not hd["num"] and t in _REFS_TITLES else "section"
+            mark(kind, page, got["at"], got["first"], num=hd["num"], title=hd["title"])
+            last = marks[-1]["pos"]
+        # the abstract (not a \section), and the references when they aren't in the .aux
+        for page in range(1, min(2, len(body)) + 1):
+            got = find(page, ["abstract", "초록", "요약"])
+            if got:
+                mark("section", page, got["at"], got["first"], num="", title="Abstract")
+                break
+        if not any(m["kind"] == "refs" for m in marks):
+            body_end = max((m["pos"] for m in marks if m["kind"] == "section" and not re.fullmatch(r"[A-Z]", m.get("num", ""))), default=0.0)
+            for page in range(max(1, int(body_end) + 1), len(body) + 1):
+                got = find(page, sorted(_REFS_TITLES), body_end)
+                if got:
+                    mark("refs", page, got["at"], got["first"], num="", title="References")
+                    break
+        end = 0.0
+        for i, p in enumerate(body):
+            if p:
+                end = i + min(1.0, max(place(i, ln) for ln in p) + 0.02)
+        out["end"] = round(end, 3)
+    else:
+        for hd in heads:
+            t = _norm_head(hd["title"])
+            kind = "refs" if not hd["num"] and t in _REFS_TITLES else "section"
+            mark(kind, hd["page"], 0.0, False, num=hd["num"], title=hd["title"])
+        out["end"] = float(total)
+    marks.sort(key=lambda m: m["pos"])
+    # the appendix: its first lettered section (A, B...) or one named Appendix
+    for m in marks:
+        if m["kind"] == "section" and (re.fullmatch(r"[A-Z]", m.get("num") or "") or _norm_head(m["title"]) in _APPENDIX_TITLES
+                                       or re.match(r"(appendix|부록)", _norm_head(m["title"]))):
+            out["appendix"] = {"page": m["page"], "pos": m["pos"], "first": m["first"]}
+            break
+    for m in marks:
+        if m["kind"] == "refs":
+            out["refs"] = {"page": m["page"], "pos": m["pos"], "first": m["first"]}
+            break
+    # each section runs to the next heading (or the references, or the end)
+    ids = [(s.get("id"), _norm_head(str(s.get("title") or "")), _norm_head(str(s.get("id") or ""))) for s in (outline or []) if isinstance(s, dict)]
+    taken: set = set()
+    for i, m in enumerate(marks):
+        if m["kind"] != "section":
+            continue
+        nxt = next((x["pos"] for x in marks[i + 1:] if x["pos"] > m["pos"]), out["end"])
+        app = "appendix" in out and m["pos"] >= out["appendix"]["pos"]
+        t = _norm_head(m["title"])
+        sid = next((sid for sid, nt, ni in ids if sid not in taken and t and (t == nt or t == ni or (nt and (t.startswith(nt) or nt.startswith(t))))), "")
+        if sid:
+            taken.add(sid)
+        sec = {"id": sid or "", "num": m.get("num", ""), "title": m["title"][:200], "page": m["page"], "pages": round(max(0.0, nxt - m["pos"]), 2)}
+        if app:
+            sec["appendix"] = True
+        out["sections"].append(sec)
+    return out
+
+
+def counted_pages(layout: Dict[str, Any], paper: Dict[str, Any]) -> Optional[int]:
+    """The pages that count toward the limit: up to the references or the appendix, whichever starts
+    first of those the limit leaves out (a part starting at the top of a page leaves that page out)."""
+    if not layout:
+        return None
+    ends = []
+    if not paper.get("countRefs") and layout.get("refs"):
+        ends.append(layout["refs"])
+    if not paper.get("countAppendix") and layout.get("appendix"):
+        ends.append(layout["appendix"])
+    if not ends:
+        return int(layout.get("total") or 0)
+    e = min(ends, key=lambda x: x["pos"])
+    return max(1, int(e["page"]) - (1 if e.get("first") else 0))
+
+
+def counted_span(layout: Dict[str, Any], paper: Dict[str, Any]) -> float:
+    """How far the part counting toward the limit runs, in pages (2.6: past half of page 3)."""
+    ends = [layout[k]["pos"] for k, c in (("refs", "countRefs"), ("appendix", "countAppendix")) if not paper.get(c) and layout.get(k)]
+    return round(min(ends) if ends else float(layout.get("end") or layout.get("total") or 0), 1)
+
+
+def section_range(target: float) -> tuple:
+    """The loose range a section's page target allows: ±0.5 page, or ±25% for longer ones."""
+    d = max(0.5, target * 0.25)
+    return (max(0.0, round(target - d, 2)), round(target + d, 2))
+
+
+def _limit_text(paper: Dict[str, Any]) -> str:
+    limit = float(paper.get("pageLimit") or 0)
+    if not limit:
+        return _say("최대 페이지: 정하지 않음", "Page limit: none set")
+    out = [_say("참고문헌", "references")] if not paper.get("countRefs") else []
+    out += [_say("부록", "appendix")] if not paper.get("countAppendix") else []
+    return (_say(f"최대 페이지: {limit:g}쪽 — 반드시 지켜요 (", f"Page limit: {limit:g} pages — must not be exceeded (")
+            + (_say(" · ".join(out) + " 제외)", "not counting the " + " and ".join(out) + ")") if out else _say("참고문헌과 부록도 포함)", "the references and appendix count too)")))
+
+
+def _target_text(target: float) -> str:
+    lo, hi = section_range(target)
+    return _say(f"목표 약 {target:g}쪽, {lo:g}–{hi:g}쪽 안", f"target about {target:g} p, {lo:g}–{hi:g} p")
+
+
+def pages_text(paper: Dict[str, Any], pdf: Optional[Dict[str, Any]] = None) -> str:
+    """The paper's length against its limit and section targets, as the last compile measured it."""
+    pdf = pdf if pdf is not None else (paper.get("pdf") if isinstance(paper.get("pdf"), dict) else None)
+    layout = (pdf or {}).get("layout") if isinstance((pdf or {}).get("layout"), dict) else None
+    limit = float(paper.get("pageLimit") or 0)
+    lines = [_limit_text(paper)]
+    secs = [x for x in paper.get("sections") or [] if isinstance(x, dict)]
+    targets = {x.get("id"): float(x.get("pages") or 0) for x in secs if float(x.get("pages") or 0) > 0}
+    if targets:
+        lines.append(_say(f"섹션 목표 합계: {sum(targets.values()):g}쪽 (섹션 목표는 느슨해요. 최대 페이지가 먼저예요)",
+                          f"Section targets add up to {sum(targets.values()):g} p (they are loose; the page limit comes first)"))
+    if not layout:
+        return "\n".join(lines)
+    counted = counted_pages(layout, paper) or 0
+    span = counted_span(layout, paper)
+    head = _say(f"지난 컴파일({pdf.get('at', '')}): 전체 {layout.get('total')}쪽, 최대 페이지에 드는 쪽 {counted}쪽 (약 {span:g}쪽 분량)",
+                f"Last compile ({pdf.get('at', '')}): {layout.get('total')} pages in all, {counted} counting toward the limit (about {span:g} pages of text)")
+    if limit and counted > limit:
+        head += _say(f" — 최대 {limit:g}쪽을 넘었어요. {counted - limit:g}쪽 이상 줄여야 해요.", f" — OVER the {limit:g}-page limit. Cut at least {counted - limit:g} page(s).")
+    elif limit:
+        head += _say(" — 지켰어요.", " — within the limit.")
+    lines.append(head)
+    for sec in layout.get("sections") or []:
+        t = targets.get(sec.get("id")) if sec.get("id") else None
+        row = f"  {(sec.get('num') + ' ') if sec.get('num') else ''}{sec.get('title')}: {sec.get('pages'):g}" + _say("쪽", " p")
+        if sec.get("appendix"):
+            row += _say(" (부록)", " (appendix)")
+        if t:
+            lo, hi = section_range(t)
+            got = float(sec.get("pages") or 0)
+            row += f"  [{_target_text(t)}]" + ("" if lo <= got <= hi else _say(" ← 김", " ← long") if got > hi else _say(" ← 짧음", " ← short"))
+        lines.append(row)
+    if layout.get("how") == "aux":
+        lines.append(_say("  (pdftotext가 없어 쪽 단위로만 셌어요)", "  (no pdftotext here: counted in whole pages only)"))
+    return "\n".join(lines)
+
+
 def _pdf_state(root: str, folder: str, paper: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     main = _main_tex(root, folder, paper)
     if not main:
@@ -2377,8 +2715,13 @@ def _pdf_state(root: str, folder: str, paper: Dict[str, Any]) -> Optional[Dict[s
     if not os.path.isfile(pdf):
         return None
     st = os.stat(pdf)
-    return {"path": os.path.relpath(pdf, root).replace(os.sep, "/"), "at": _dt.datetime.fromtimestamp(st.st_mtime, _dt.timezone.utc).isoformat(timespec="seconds"),
-            "pages": _pdf_pages(pdf), "size": st.st_size}
+    out = {"path": os.path.relpath(pdf, root).replace(os.sep, "/"), "at": _dt.datetime.fromtimestamp(st.st_mtime, _dt.timezone.utc).isoformat(timespec="seconds"),
+           "pages": _pdf_pages(pdf), "size": st.st_size}
+    try:
+        out["layout"] = paper_layout(pdf, [x for x in paper.get("sections") or [] if isinstance(x, dict)])
+    except Exception:  # a layout it can't read leaves the page count alone
+        pass
+    return out
 
 
 def compile_paper(root: str, timeout: float = 600.0) -> Dict[str, Any]:
@@ -4933,8 +5276,14 @@ def cmd_paper(args: argparse.Namespace) -> None:
             raise SystemExit(_say(f"--section은 JSON이어야 해요: {exc}", f"--section must be JSON: {exc}"))
         sections += got if isinstance(got, list) else [got]
     order = [x.strip() for x in (args.order or "").split(",") if x.strip()]
-    if plan is not None or sections or args.remove_section or order:
-        changed = edit_paper(root, plan, sections, args.remove_section or [], order)
+    pages: Dict[str, Any] = {}
+    if args.page_limit is not None:
+        pages["pageLimit"] = args.page_limit
+    for opt, key in ((args.count_refs, "countRefs"), (args.count_appendix, "countAppendix")):
+        if opt is not None:
+            pages[key] = opt == "yes"
+    if plan is not None or sections or args.remove_section or order or pages:
+        changed = edit_paper(root, plan, sections, args.remove_section or [], order, pages)
         print(_say("논문 구성을 적었어요." if changed else "바뀐 것이 없어요.", "Wrote the paper plan." if changed else "Nothing changed."))
         did = True
     if args.refs:
@@ -4959,13 +5308,18 @@ def cmd_paper(args: argparse.Namespace) -> None:
                        f"Compiled: {pdf.get('path')} ({pdf.get('pages') or '?'} pages). The research note's Paper tab opens it with \"View PDF\"."))
         else:
             print(_say("컴파일하지 못했어요:", "Compiling failed:") + "\n" + r["error"])
-    if args.compile or args.check or args.refs:
+    if args.compile or args.check or args.refs or args.pages:
         out = paper_check(root)
         text = _check_text(out)
         if args.check:
             print(text)
-        elif out["needed"] or out["missing"] or out["preprints"]:
-            print("\n".join(x for x in text.splitlines() if not x.startswith("PDF")))
+        else:
+            if (args.compile or args.refs) and (out["needed"] or out["missing"] or out["preprints"]):
+                print("\n".join(x for x in _check_text(dict(out, pagesText="")).splitlines() if not x.startswith("PDF")))
+            if (args.compile or args.pages) and out.get("pagesText"):
+                print(out["pagesText"])
+            elif args.pages:
+                print(_limit_text(_paper(_read_hub(root))) + "\n" + _say("PDF가 아직 없어요: rnote.py paper --compile", "No PDF yet: rnote.py paper --compile"))
         did = True
     if args.skill or args.skill_file:
         print(paper_skill_text(root, args.skill_file or ""))
@@ -4996,6 +5350,8 @@ def _check_text(out: Dict[str, Any]) -> str:
     pdf = out.get("pdf")
     lines.append((_say("PDF: ", "PDF: ") + f"{pdf['path']} ({pdf.get('pages') or '?'}" + _say("쪽", " pages") + f", {pdf['at']})") if pdf
                  else _say("PDF가 아직 없어요: rnote.py paper --compile", "No PDF yet: rnote.py paper --compile"))
+    if out.get("pagesText"):
+        lines.append(out["pagesText"])
     if out.get("errors"):
         lines.append(_say("  (조회하지 못한 곳: ", "  (couldn't reach: ") + "; ".join(out["errors"][:4]) + ")")
     return "\n".join(lines)
@@ -5270,14 +5626,19 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--plan", help="the paper's story: title, main claim, contributions, which results show them ('-' reads stdin)")
     sp.add_argument("--section", action="append", metavar="JSON",
                     help='add or change a section: {"id": "intro", "title": "Introduction", "status": "outline", "note": "...", '
-                         '"points": ["what it must say", "..."], "add_points": ["kept bullets stay, these are added"], "refs": ["<reference id or key>"]}')
+                         '"points": ["what it must say", "..."], "add_points": ["kept bullets stay, these are added"], "refs": ["<reference id or key>"], '
+                         '"pages": 1.5 (a loose target; 0 clears it)}')
     sp.add_argument("--remove-section", action="append", metavar="ID")
     sp.add_argument("--order", metavar="ID,ID,...", help="put the sections in this order (ids not named keep their place after them)")
     sp.add_argument("--skill", action="store_true", help="print the paper-writing skill the researcher uploaded (else: say the built-in .rnote/PAPER_GUIDE.md applies)")
     sp.add_argument("--skill-file", metavar="PATH", help="print one file that came with the uploaded paper skill")
     sp.add_argument("--refs", action="store_true", help="read the paper's \\cite commands and .bib files into the References tab")
     sp.add_argument("--check", action="store_true", help="what the paper still lacks: [CITATION NEEDED] markers, keys missing from the .bib, arXiv-cited entries, the PDF")
-    sp.add_argument("--compile", action="store_true", help="compile the paper (latexmk, else pdflatex + bibtex) and record the PDF for the research note's \"View PDF\"")
+    sp.add_argument("--compile", action="store_true", help="compile the paper (latexmk, else pdflatex + bibtex) and record the PDF for the research note's \"View PDF\"; reports its length")
+    sp.add_argument("--pages", action="store_true", help="the compiled paper's length against the page limit and each section's target")
+    sp.add_argument("--page-limit", type=float, metavar="N", help="the most pages the paper may have (0: none)")
+    sp.add_argument("--count-refs", choices=["yes", "no"], help="whether the references count toward the page limit (default no)")
+    sp.add_argument("--count-appendix", choices=["yes", "no"], help="whether the appendix counts toward the page limit (default no)")
     sp.set_defaults(func=cmd_paper)
 
     sp = sub.add_parser("skill", help="the skill the AI follows in a tab of the research note (the researcher's own, else the built-in one); no tab: list them")

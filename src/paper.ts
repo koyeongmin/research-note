@@ -1,7 +1,7 @@
 // The paper tab's pure parts: what an uploaded LaTeX template holds (its files as rnote.py will
 // unpack them, and the main .tex), and which references each sub-tab of the References tab lists.
 
-import type { PaperSection, Reference, RefUse } from './hub'
+import type { Paper, PaperLayout, PaperSection, Reference, RefUse } from './hub'
 
 /** A zip entry's path inside the paper folder, or null (absolute, climbing out, macOS litter). Same rule as rnote.py. */
 export function safeMember(name: string): string | null {
@@ -86,4 +86,41 @@ export function shortAuthors(authors: string | undefined): string {
   if (!list.length) return ''
   if (list.length <= 2) return list.map(name).join(', ')
   return `${name(list[0])} et al.`
+}
+
+// ------------------------------------------------------------------ length
+
+/** The loose range a section's page target allows: ±0.5 page, or ±25% for longer ones. Same rule as rnote.py. */
+export function sectionRange(target: number): [number, number] {
+  const d = Math.max(0.5, target * 0.25)
+  const r = (n: number) => Math.round(n * 100) / 100
+  return [Math.max(0, r(target - d)), r(target + d)]
+}
+
+/** Where a section's measured length falls against its target. */
+export function lengthFit(target: number, pages: number): 'ok' | 'short' | 'long' {
+  const [lo, hi] = sectionRange(target)
+  return pages > hi ? 'long' : pages < lo ? 'short' : 'ok'
+}
+
+/** The pages counting toward the limit: up to the references or appendix (those it leaves out), a
+ *  part opening a page leaving that page out. Same rule as rnote.py. */
+export function countedPages(layout: PaperLayout, paper: Pick<Paper, 'countRefs' | 'countAppendix'>): number {
+  const ends = [!paper.countRefs && layout.refs, !paper.countAppendix && layout.appendix].filter((x): x is NonNullable<PaperLayout['refs']> => !!x)
+  if (!ends.length) return layout.total
+  const e = ends.reduce((a, b) => (b.pos < a.pos ? b : a))
+  return Math.max(1, e.page - (e.first ? 1 : 0))
+}
+
+/** How far the counted part runs, in pages (2.6: past half of page 3). */
+export function countedSpan(layout: PaperLayout, paper: Pick<Paper, 'countRefs' | 'countAppendix'>): number {
+  const ends = [!paper.countRefs && layout.refs, !paper.countAppendix && layout.appendix].filter((x): x is NonNullable<PaperLayout['refs']> => !!x).map((x) => x.pos)
+  return Math.round((ends.length ? Math.min(...ends) : layout.end || layout.total) * 10) / 10
+}
+
+/** The measured length of each outline section, by id. */
+export function laidById(layout: PaperLayout | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const s of layout?.sections ?? []) if (s.id && !out.has(s.id)) out.set(s.id, s.pages)
+  return out
 }

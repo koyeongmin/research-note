@@ -41,6 +41,7 @@ import {
   PAPER_SECTION_PRESETS,
   cleanPoints,
   paperDirOk,
+  pageNumber,
   type PaperSection,
   type PaperSectionStatus,
   type PaperTemplate,
@@ -48,7 +49,7 @@ import {
   type Reference,
   type RefUse
 } from '../src/hub'
-import { findMainTex, isMainTex, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
+import { countedPages, countedSpan, findMainTex, isMainTex, laidById, lengthFit, libraryRefs, plannedOnly, plannedSections, refMatches, safeMember, sectionRange, shortAuthors, templateFiles, usesOf, type LibTab } from '../src/paper'
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMarkdown, stageSkill, type Skill } from '../src/skills'
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
@@ -3191,6 +3192,7 @@ function outlineCard(sec: PaperSection, i: number, count: number): HTMLElement {
       h('span', { class: 'onum' }, String(i + 1)),
       input(`ps:${sec.id}:title`, sec.title, t('h.paper.secTitle'), (v) => { if (v.trim()) editSec(sec.id, (x) => { x.title = v }) }, { class: 'rtitle' }),
       sec.by ? h('span', { class: 'badge ai', title: t('h.paper.byTip') }, agentLabel(sec.by)) : null,
+      sectionPages(sec),
       button('↑', () => move(-1), 'icon', { title: t('h.paper.up'), 'aria-label': t('h.paper.up'), disabled: !editable() || i === 0 }),
       button('↓', () => move(1), 'icon', { title: t('h.paper.down'), 'aria-label': t('h.paper.down'), disabled: !editable() || i === count - 1 }),
       button('×', remove, 'icon', { title: t('h.paper.secRemove'), 'aria-label': t('h.paper.secRemove'), disabled: !editable() })
@@ -3198,6 +3200,67 @@ function outlineCard(sec: PaperSection, i: number, count: number): HTMLElement {
     h('div', { class: 'opoints' }, sec.points.map((_, j) => pointRow(sec, j))),
     button(`+ ${t('h.paper.addPoint')}`, addPoint, 'btn small ghost', { disabled: !editable() }),
     sectionRefs(sec)
+  )
+}
+
+/** A section's loose page target, and what the last compile measured against it. */
+function sectionPages(sec: PaperSection): HTMLElement {
+  const got = laidById(hub.paper.pdf?.layout).get(sec.id)
+  const target = sec.pages ?? 0
+  const [lo, hi] = sectionRange(target)
+  const fit = target && got !== undefined ? lengthFit(target, got) : ''
+  return h(
+    'span',
+    { class: 'opages', title: target ? t('h.pages.range', { lo, hi }) : t('h.pages.targetTip') },
+    input(`ps:${sec.id}:pages`, target ? String(target) : '', '–', (v) => editSec(sec.id, (x) => { const n = pageNumber(v); if (n) x.pages = n; else delete x.pages }), {
+      class: 'pnum',
+      inputmode: 'decimal',
+      'aria-label': t('h.pages.target', { title: sec.title }),
+      onchange: () => render()
+    }),
+    h('span', { class: 'muted small' }, t('h.pages.unit')),
+    got !== undefined
+      ? h('span', { class: `badge ${fit === 'ok' ? 'ok' : fit ? 'pending' : ''}`, title: fit ? t(`h.pages.fit.${fit}`, { lo, hi }) : t('h.pages.measuredTip') }, t('h.pages.measured', { n: got }))
+      : null
+  )
+}
+
+/** The paper's length: the page limit (kept without fail), what counts toward it, the sections'
+ *  targets added up, and what the last compile measured. */
+function pageLimitRow(): HTMLElement {
+  const p = hub.paper
+  const box = (key: 'countRefs' | 'countAppendix', label: string) => {
+    const el = h('input', { type: 'checkbox', disabled: !editable(), onchange: (e: Event) => update((d) => { d.paper[key] = (e.target as HTMLInputElement).checked }, true) })
+    el.checked = p[key]
+    return h('label', { class: 'pcheck small' }, el, label)
+  }
+  const sum = p.sections.reduce((n, s) => n + (s.pages ?? 0), 0)
+  const layout = p.pdf?.layout
+  const counted = layout ? countedPages(layout, p) : 0
+  const over = !!(layout && p.pageLimit && counted > p.pageLimit)
+  return h(
+    'div',
+    { class: 'plimit' },
+    h(
+      'div',
+      { class: 'rrow' },
+      h('span', { class: 'muted small' }, t('h.pages.limit')),
+      input('paper:pageLimit', p.pageLimit ? String(p.pageLimit) : '', '–', (v) => update((d) => { d.paper.pageLimit = pageNumber(v) }), { class: 'pnum', inputmode: 'decimal', 'aria-label': t('h.pages.limit'), onchange: () => render() }),
+      h('span', { class: 'muted small' }, t('h.pages.unit')),
+      box('countRefs', t('h.pages.countRefs')),
+      box('countAppendix', t('h.pages.countAppendix')),
+      h('span', { class: 'grow' }),
+      sum ? h('span', { class: `small ${p.pageLimit && sum > p.pageLimit ? 'warnline' : 'muted'}` }, t(p.pageLimit ? 'h.pages.sumOf' : 'h.pages.sum', { n: sum, limit: p.pageLimit })) : null
+    ),
+    h('p', { class: 'muted small' }, t(p.pageLimit ? 'h.pages.help' : 'h.pages.helpNone')),
+    layout
+      ? h(
+          'div',
+          { class: 'rrow' },
+          h('span', { class: `badge ${over ? 'warn' : p.pageLimit ? 'ok' : ''}` }, p.pageLimit ? t(over ? 'h.pages.over' : 'h.pages.within', { n: counted, limit: p.pageLimit }) : t('h.pages.counted', { n: counted })),
+          h('span', { class: 'muted small' }, t('h.pages.measuredAt', { span: countedSpan(layout, p), total: layout.total, at: when(p.pdf?.compiled || p.pdf?.at || '') }) + (layout.how === 'aux' ? ` ${t('h.pages.roughly')}` : ''))
+        )
+      : null
   )
 }
 
@@ -3233,6 +3296,7 @@ function paperOutline(): HTMLElement[] {
       h('label', null, h('span', { class: 'muted small' }, t('h.paper.venue')), input('paper:venue', p.venue, t('h.paper.venuePh'), (v) => update((d) => { d.paper.venue = v }))),
       h('label', null, h('span', { class: 'muted small' }, t('h.paper.lang')), select('paper:lang', p.lang, [['en', 'English'], ['ko', '한국어']], (v) => update((d) => { d.paper.lang = v === 'ko' ? 'ko' : 'en' }, true), t('h.paper.lang')))
     ),
+    pageLimitRow(),
     h(
       'details',
       { class: 'pplan', ...(p.plan.trim() ? { open: true } : {}) },
@@ -3355,6 +3419,15 @@ async function openPaperPdf(path: string): Promise<void> {
   render()
 }
 
+/** The compiled paper against the page limit. */
+function lengthBadge(): HTMLElement | null {
+  const p = hub.paper
+  const layout = p.pdf?.layout
+  if (!layout || !p.pageLimit) return null
+  const n = countedPages(layout, p)
+  return h('span', { class: `badge ${n > p.pageLimit ? 'warn' : 'ok'}`, title: t('h.pages.badgeTip') }, t(n > p.pageLimit ? 'h.pages.over' : 'h.pages.within', { n, limit: p.pageLimit }))
+}
+
 /** ② Write's result: the compiled PDF (opened in an Orca tab) and what the paper still lacks —
  *  [CITATION NEEDED] markers, arXiv citations of published papers, keys missing from the .bib. */
 function paperFinal(): HTMLElement {
@@ -3390,7 +3463,8 @@ function paperFinal(): HTMLElement {
       { class: 'rrow' },
       button(t('h.final.open'), () => void openPaperPdf(path), 'btn primary', { disabled: !path, title: path ? t('h.final.openTip', { path }) : t('h.final.none') }),
       meta,
-      pdf?.ok === false ? h('span', { class: 'badge warn' }, t('h.final.compileFailed')) : null
+      pdf?.ok === false ? h('span', { class: 'badge warn' }, t('h.final.compileFailed')) : null,
+      lengthBadge()
     ),
     ui.pdfMsg ? h('p', { class: 'small warnline' }, ui.pdfMsg) : null,
     pdf?.ok === false && pdf.error ? h('pre', { class: 'ferr' }, pdf.error) : null,

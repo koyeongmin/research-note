@@ -239,8 +239,11 @@ python .rnote/rnote.py paper --order abstract,intro,method,results   # section o
 python .rnote/rnote.py paper --refs          # read \cite and the .bib into the References tab's "Paper" list
 python .rnote/rnote.py cite "<title or what to find>" [--add]   # a paper's published version (else arXiv) and its BibTeX; --add: into the .bib and References
 python .rnote/rnote.py cite --fix            # replace arXiv entries that have a published version (keys stay)
-python .rnote/rnote.py paper --check         # [CITATION NEEDED] left, keys missing from the .bib, arXiv citations, the PDF
-python .rnote/rnote.py paper --compile       # build the PDF (the research note's "View PDF" opens it)
+python .rnote/rnote.py paper --check         # [CITATION NEEDED] left, keys missing from the .bib, arXiv citations, the PDF, its length
+python .rnote/rnote.py paper --compile       # build the PDF and measure its length (the research note's "View PDF" opens it)
+python .rnote/rnote.py paper --pages         # the last compile's length: pages counting toward the limit, each section's target and actual pages
+python .rnote/rnote.py paper --page-limit 9 [--count-refs yes|no] [--count-appendix yes|no]   # the page limit the researcher gave
+python .rnote/rnote.py paper --section '{"id": "intro", "pages": 1.5}'   # a section's rough target pages (0 clears it)
 python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what "cited as the paper that introduced residual connections" --verified
 ```
 
@@ -251,6 +254,9 @@ python .rnote/rnote.py ref use he2016deep --paper --where "Introduction" --what 
 - Never remove or change the researcher's lines in the outline; add yours with `add_points` (`points` replaces the whole list).
   `refs` is the whole list of reference ids or BibTeX keys; add a missing reference with `ref add` after verifying it.
 - When writing, put every point listed for a section into its text as paragraphs, and cite the section's references there.
+- Never exceed the page limit (by default the references and appendix don't count). When done, read the length
+  `paper --compile` prints; over the limit, cut and compile again. Section pages are rough targets (1 page: 0.5–1.5). Never
+  change margins, fonts or spacing to fit.
 
 ## Don't
 

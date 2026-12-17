@@ -17,7 +17,8 @@ python .rnote/rnote.py analysis         # each version's headline metric, verdic
 python .rnote/rnote.py list             # versions and their results
 python .rnote/rnote.py show <version>   # a version's idea, changes, hyperparameters and result
 python .rnote/rnote.py ref              # literature consulted during the research, and what for
-python .rnote/rnote.py paper --check    # what the paper still lacks: [CITATION NEEDED] markers, arXiv-cited entries, the PDF
+python .rnote/rnote.py paper --check    # what the paper still lacks: [CITATION NEEDED] markers, arXiv-cited entries, the PDF, its length
+python .rnote/rnote.py paper --pages    # the last compile's length: pages counting toward the limit, each section's target and actual pages
 ```
 
 The research design is in `design` of `.rnote/project.rnote` (the data-flow graph `design.flow`, the ideas `design.ideas`).
@@ -32,6 +33,21 @@ The research design is in `design` of `.rnote/project.rnote` (the data-flow grap
 - Page limits, anonymity (author names, affiliations, acknowledgements, self-citation wording) and required sections follow the venue rules in `rnote.py paper`.
 - Compile with `python .rnote/rnote.py paper --compile` (latexmk, or pdflatex + bibtex) and check errors and page count. It records
   the PDF for the research note, whose "View PDF" button opens it.
+
+### Length: the page limit without fail, section pages loosely
+
+- **The page limit** (at the top of `rnote.py paper`) must never be exceeded. By default the references and appendix don't count;
+  if the researcher turned on "references count" or "appendix counts", they do. What counts runs from the first page to where
+  the references (or appendix) start; if they start mid-page, that page counts.
+- A section's pages are a **rough target**: 1 page means 0.5–1.5 pages, longer sections ±25%, as the content needs. Sections
+  without a target take what their content needs. Never go over the page limit to meet a section target.
+- When done, compile with `paper --compile` and read the length it prints (or `paper --pages`). Over the limit, don't stop:
+  cut and compile again. Cut in this order: repeated points and filler → sections longer than their target → detail the main
+  text can do without (proofs, extra experiments, hyperparameter tables) moved to the appendix → figure and table sizes.
+- Never fit the page count by changing the template: margins, font size, line spacing, negative `\vspace` (section 2). Venues
+  reject papers for it.
+- Put the appendix after `\appendix`; that is how the research note finds where it starts.
+- Well under the limit (say 6 pages of 9), tell the researcher and check the outline for anything left out.
 
 ## 3. Settle the story first
 

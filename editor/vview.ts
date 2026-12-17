@@ -7,7 +7,7 @@ import type { hparamTableOf } from '../src/derive'
 import type { FlowStep, Json, MediaEntry, VersionDetail, VersionStatus, VersionSummary } from '../src/model'
 import { lineChart, seriesOf, xKey, type Series } from './charts'
 import { h, type Child } from './dom'
-import { buildView, collapsibleGroups, diffArchitectures, layout, renderGraph, type Placed } from './graph'
+import { blockInfo, buildView, chainOf, collapsibleGroups, defaultOpen, diffArchitectures, layout, renderGraph, type Placed } from './graph'
 
 export type VCtx = {
   detail: VersionDetail
@@ -22,10 +22,12 @@ export type VCtx = {
 const SERIES_VARS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8']
 const AUTO_COLLAPSE_OVER = 40
 
-/** What the views remember between renders (collapsed blocks, the picked layer, toggles). */
+/** What the views remember between renders (open blocks, the block in view, the picked layer, toggles). */
 export const vs = {
-  collapsed: null as Set<string> | null,
-  collapsedFor: null as string | null,
+  open: null as Set<string> | null,
+  openFor: null as string | null,
+  /** The block shown alone ('' = the whole model). */
+  focus: '',
   node: null as string | null,
   /** The version shown (its column is marked in the hyperparameter table). */
   selected: null as string | null,
@@ -201,22 +203,34 @@ export function architectureTab(ctx: VCtx): HTMLElement {
   const prev = vs.showDiff ? d.parentArchitecture : null
   const diff = diffArchitectures(arch, prev)
   const groups = collapsibleGroups(arch)
-  if (vs.collapsedFor !== d.version.id || !vs.collapsed) {
-    vs.collapsed = new Set(arch.nodes.filter((n) => !n.notCalled).length > AUTO_COLLAPSE_OVER ? groups : [])
-    vs.collapsedFor = d.version.id
+  if (vs.openFor !== d.version.id || !vs.open) {
+    vs.open = defaultOpen(arch, AUTO_COLLAPSE_OVER)
+    vs.openFor = d.version.id
+    vs.focus = ''
   }
-  const collapsed = vs.collapsed
-  const view = buildView(arch, diff, collapsed)
+  if (vs.focus && !groups.includes(vs.focus)) vs.focus = ''
+  const open = vs.open
+  const focus = vs.focus
+  const view = buildView(arch, diff, open, focus)
   const lay = layout(view)
+  const models = arch.models ?? []
 
   const stats = h('div', { class: 'stats', style: 'margin-bottom: 12px' })
-  stats.appendChild(stat(t('e.arch.model'), arch.modelClass ?? '—'))
-  stats.appendChild(stat(t('e.arch.total'), fmtParams(arch.totalParams), delta(arch.totalParams, d.parentArchitecture?.totalParams, fmtParams)))
-  if (arch.trainableParams !== undefined && arch.trainableParams !== arch.totalParams) stats.appendChild(stat(t('e.arch.trainable'), fmtParams(arch.trainableParams)))
-  stats.appendChild(stat(t('e.arch.input'), fmtShape(arch.inputShape) || '—'))
+  if (focus) {
+    const info = blockInfo(arch, focus)
+    const was = d.parentArchitecture ? blockInfo(d.parentArchitecture, focus).params : undefined
+    stats.appendChild(stat(t('e.arch.block'), focus, h('div', { class: 'd' }, info.type)))
+    stats.appendChild(stat(t('e.arch.total'), fmtParams(info.params), delta(info.params, was, fmtParams)))
+    if (info.trainable !== undefined && info.trainable !== info.params) stats.appendChild(stat(t('e.arch.trainable'), fmtParams(info.trainable)))
+  } else {
+    stats.appendChild(stat(t('e.arch.model'), models.length > 1 ? t('e.arch.models', { count: models.length }) : arch.modelClass ?? '—', models.length > 1 ? h('div', { class: 'd' }, arch.modelClass ?? '') : null))
+    stats.appendChild(stat(t('e.arch.total'), fmtParams(arch.totalParams), delta(arch.totalParams, d.parentArchitecture?.totalParams, fmtParams)))
+    if (arch.trainableParams !== undefined && arch.trainableParams !== arch.totalParams) stats.appendChild(stat(t('e.arch.trainable'), fmtParams(arch.trainableParams)))
+    stats.appendChild(stat(t('e.arch.input'), fmtShape(arch.inputShape) || '—'))
+  }
   if (prev) {
     const counts = { added: 0, changed: 0 }
-    for (const st of diff.status.values()) if (st !== 'same') counts[st]++
+    for (const [id, st] of diff.status) if (st !== 'same' && (!focus || view.nodes.some((v) => v.id === id || v.members?.some((m) => m.id === id)))) counts[st]++
     stats.appendChild(stat(t('e.arch.vs', { parent: d.version.parent ?? '' }), `+${counts.added} ~${counts.changed} −${diff.removed.length}`))
   }
   out.appendChild(stats)
@@ -229,11 +243,62 @@ export function architectureTab(ctx: VCtx): HTMLElement {
   }
   if (arch.truncated) out.appendChild(h('div', { class: 'note warn' }, t('e.arch.truncated', { total: arch.truncated, kept: arch.nodes.length })))
 
+  const goFocus = (path: string) => {
+    vs.focus = path
+    vs.node = null
+    if (path) open.add(path)
+    ctx.rerender()
+  }
+  // several models: one chip each; inside a block: the path back up
+  if (models.length > 1 || focus) {
+    const nav = h('div', { class: 'archnav' })
+    nav.appendChild(h('button', { class: `btn ${!focus ? 'on' : ''}`, onclick: () => goFocus('') }, models.length > 1 ? t('e.arch.allModels') : t('e.arch.whole')))
+    if (models.length > 1) {
+      for (const m of models) {
+        // a model drawn as one box (an external teacher) is picked, not opened
+        const box = arch.nodes.find((n) => n.kind === 'module' && n.label === m.name)
+        const can = groups.includes(m.name)
+        nav.appendChild(
+          h(
+            'button',
+            {
+              class: `btn ${focus === m.name || focus.startsWith(m.name + '.') || (!can && box && vs.node === box.id) ? 'on' : ''}`,
+              title: [m.modelClass, fmtParams(m.totalParams), box?.external ? t('g.external') : ''].filter(Boolean).join(' · '),
+              onclick: () => {
+                if (can) return goFocus(m.name)
+                vs.focus = ''
+                vs.node = box?.id ?? null
+                ctx.rerender()
+              }
+            },
+            m.name,
+            h('span', { class: 'muted' }, ` ${m.modelClass ?? ''}`)
+          )
+        )
+      }
+    }
+    if (focus) {
+      const parts = focus.split('.')
+      const crumbs = h('span', { class: 'crumbs' })
+      parts.forEach((_, i) => {
+        const p = parts.slice(0, i + 1).join('.')
+        if (models.length > 1 && i === 0) return
+        crumbs.append(' › ', groups.includes(p) && p !== focus ? h('a', { href: '#', onclick: (ev: Event) => { ev.preventDefault(); goFocus(p) } }, parts[i]) : h('b', null, parts[i]))
+      })
+      nav.appendChild(crumbs)
+    }
+    out.appendChild(nav)
+  }
+
   const toolbar = h('div', { class: 'toolbar' })
   if (groups.length) {
+    const inView = groups.filter((g) => !focus || g.startsWith(focus + '.'))
+    const allOpen = inView.every((g) => open.has(g))
+    const base = defaultOpen(arch, 0)
+    const blocks = inView.every((g) => open.has(g) === base.has(g))
     toolbar.append(
-      h('button', { class: `btn ${collapsed.size === groups.length ? 'on' : ''}`, onclick: () => { vs.collapsed = new Set(groups); ctx.rerender() } }, t('e.arch.blocks')),
-      h('button', { class: `btn ${collapsed.size === 0 ? 'on' : ''}`, onclick: () => { vs.collapsed = new Set(); ctx.rerender() } }, t('e.arch.all'))
+      h('button', { class: `btn ${blocks && !allOpen ? 'on' : ''}`, onclick: () => { for (const g of inView) base.has(g) ? open.add(g) : open.delete(g); ctx.rerender() } }, t('e.arch.blocks')),
+      h('button', { class: `btn ${allOpen ? 'on' : ''}`, onclick: () => { for (const g of inView) open.add(g); ctx.rerender() } }, t('e.arch.all'))
     )
   }
   if (d.parentArchitecture) {
@@ -244,7 +309,8 @@ export function architectureTab(ctx: VCtx): HTMLElement {
       h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw add' }), t('e.legend.add')), h('span', null, h('span', { class: 'sw chg' }), t('e.legend.chg')), h('span', null, h('span', { class: 'sw del' }), t('e.legend.del')))
     )
   }
-  if (groups.length) toolbar.appendChild(h('span', { class: 'muted', style: 'font-size: 12px' }, t('e.arch.expandHint')))
+  if (view.nodes.some((n) => n.external)) toolbar.appendChild(h('span', { class: 'legend' }, h('span', null, h('span', { class: 'sw ext' }), t('e.arch.extLegend'))))
+  if (view.nodes.some((n) => n.kind === 'group')) toolbar.appendChild(h('span', { class: 'muted', style: 'font-size: 12px' }, t('e.arch.expandHint')))
   out.appendChild(toolbar)
 
   if (diff.removed.length) {
@@ -254,17 +320,16 @@ export function architectureTab(ctx: VCtx): HTMLElement {
   }
 
   const onSelect = (n: Placed) => {
-    if (n.kind === 'group' && n.group) {
-      collapsed.delete(n.group)
+    if (n.id.startsWith('focus:')) vs.node = null
+    else if (n.kind === 'group' && n.group && vs.node === n.id) {
+      open.add(n.group) // a second click on a picked block opens it
       vs.node = null
-    } else {
-      vs.node = n.id
-    }
+    } else vs.node = n.id
     ctx.rerender()
   }
   const graph = h('div', { class: 'graph', dataset: { keep: 'graph' } })
   graph.appendChild(renderGraph(lay, { selected: vs.node, onSelect }))
-  out.appendChild(h('div', { class: 'archwrap' }, graph, nodePanel(ctx, d, diff, collapsed)))
+  out.appendChild(h('div', { class: 'archwrap' }, graph, nodePanel(ctx, d, diff, groups, goFocus)))
 
   const notCalled = arch.nodes.filter((n) => n.notCalled)
   if (notCalled.length) out.appendChild(h('div', { class: 'note', style: 'margin-top: 10px' }, t('e.arch.notCalled', { layers: notCalled.map((n) => n.label).join(', ') })))
@@ -272,33 +337,92 @@ export function architectureTab(ctx: VCtx): HTMLElement {
   return out
 }
 
-function nodePanel(ctx: VCtx, d: VersionDetail, diff: ReturnType<typeof diffArchitectures>, collapsed: Set<string>): HTMLElement {
+/** The modules directly inside a path, from the module tree ("block1 · BasicBlock · 74.0K"). */
+function insideList(arch: NonNullable<VersionDetail['architecture']>, path: string): HTMLElement | null {
+  const depth = path.split('.').length + 1
+  const kids = (arch.modules ?? []).filter((m) => m.path.startsWith(path + '.') && m.path.split('.').length === depth)
+  if (!kids.length) return null
+  return h(
+    'div',
+    { class: 'inside' },
+    h('div', { class: 'muted' }, t('e.block.inside')),
+    h('ul', null, kids.slice(0, 14).map((m) => h('li', null, h('span', { class: 'mono' }, m.path.slice(path.length + 1)), ` · ${m.type}`, m.params ? ` · ${fmtParams(m.params)}` : ''))),
+    kids.length > 14 ? h('div', { class: 'muted' }, t('e.block.more', { count: kids.length - 14 })) : null
+  )
+}
+
+function trainingText(params: number | undefined, trainable: number | undefined, frozen?: boolean): string {
+  if (frozen || (params && trainable === 0)) return t('e.node.frozen')
+  if (params && trainable !== undefined && trainable < params) return t('e.node.partly', { count: fmtParams(trainable) })
+  return t('e.node.trained')
+}
+
+function nodePanel(ctx: VCtx, d: VersionDetail, diff: ReturnType<typeof diffArchitectures>, groups: string[], goFocus: (path: string) => void): HTMLElement {
   const arch = d.architecture!
+  const open = vs.open!
+  const row = (k: string, cur: string, was?: string) =>
+    [h('dt', null, k), h('dd', null, cur || '—', was !== undefined && was !== cur ? h('div', { class: 'was' }, was || '—') : null)]
+  const btn = (label: string, fn: () => void) => h('button', { class: 'btn', style: 'margin: 10px 6px 0 0', onclick: fn }, label)
+
+  if (vs.node?.startsWith('group:')) {
+    const path = vs.node.slice(6)
+    const info = blockInfo(arch, path)
+    const was = d.parentArchitecture ? blockInfo(d.parentArchitecture, path) : null
+    const members = arch.nodes.filter((n) => !n.notCalled && chainOf(n).includes(path))
+    const sts = members.map((m) => diff.status.get(m.id) ?? 'same')
+    const st = sts.length && sts.every((x) => x === 'added') ? 'added' : sts.some((x) => x !== 'same') ? 'changed' : 'same'
+    return h(
+      'div',
+      { class: 'side card' },
+      h('h3', null, st === 'added' ? t('e.block.added') : st === 'changed' ? t('e.block.changed') : t('e.block.title')),
+      h(
+        'dl',
+        null,
+        row(t('e.node.path'), path),
+        row(t('e.node.type'), info.type, was?.type || undefined),
+        info.params !== undefined ? row(t('e.node.params'), info.params.toLocaleString('en-US'), was?.params !== undefined ? was.params.toLocaleString('en-US') : undefined) : null,
+        info.params ? row(t('e.node.training'), trainingText(info.params, info.trainable)) : null,
+        row(t('e.block.layers'), String(members.length)),
+        info.outShape ? row(t('e.node.out'), fmtShape(info.outShape)) : null
+      ),
+      insideList(arch, path),
+      btn(t('e.block.expand'), () => { open.add(path); vs.node = null; ctx.rerender() }),
+      btn(t('e.block.focus'), () => goFocus(path))
+    )
+  }
+
   const n = vs.node ? arch.nodes.find((x) => x.id === vs.node) : undefined
   if (!n) {
     return h('div', { class: 'side card' }, h('h3', null, t('e.node.title')), h('div', { class: 'muted' }, t('e.node.hint')))
   }
   const st = diff.status.get(n.id) ?? 'same'
   const prev = diff.previous.get(n.id)
-  const row = (k: string, cur: string, was?: string) =>
-    [h('dt', null, k), h('dd', null, cur || '—', was !== undefined && was !== cur ? h('div', { class: 'was' }, was || '—') : null)]
+  const ext = n.external
+  // the innermost open block this layer is drawn in: it can fold back or be shown alone
+  const chain = chainOf(n)
+  const from = vs.focus ? chain.indexOf(vs.focus) + 1 : 0
+  const parent = [...chain.slice(from)].reverse().find((p) => groups.includes(p) && open.has(p))
   return h(
     'div',
     { class: 'side card' },
-    h('h3', null, st === 'added' ? t('e.node.added') : st === 'changed' ? t('e.node.changed') : t('e.node.title')),
+    h('h3', null, st === 'added' ? t('e.node.added') : st === 'changed' ? t('e.node.changed') : ext ? t('e.node.external') : t('e.node.title')),
     h(
       'dl',
       null,
       row(t('e.node.path'), n.label),
       row(t('e.node.type'), n.type, prev?.type),
+      ext ? row(t('e.node.lib'), ext.lib || t('e.node.libHand')) : null,
+      ext?.source ? row(t('e.node.source'), ext.source) : null,
       n.kind === 'module' ? row(t('e.node.params'), n.params.toLocaleString('en-US'), prev ? prev.params.toLocaleString('en-US') : undefined) : null,
+      ext && n.params ? row(t('e.node.training'), trainingText(n.params, ext.trainable ?? (ext.frozen ? 0 : n.params), ext.frozen)) : null,
       row(t('e.node.in'), fmtShape(n.inShape), prev ? fmtShape(prev.inShape) : undefined),
       row(t('e.node.out'), fmtShape(n.outShape), prev ? fmtShape(prev.outShape) : undefined),
       n.detail ? row(t('e.node.config'), n.detail, prev?.detail) : null
     ),
-    n.group && !collapsed.has(n.group) && collapsibleGroups(arch).includes(n.group)
-      ? h('button', { class: 'btn', style: 'margin-top: 10px', onclick: () => { collapsed.add(n.group); vs.node = null; ctx.rerender() } }, t('e.node.collapse', { group: n.group }))
-      : null
+    ext ? h('div', { class: 'muted', style: 'margin-top: 8px; font-size: 12px' }, t('e.node.extNote')) : null,
+    ext ? insideList(arch, n.label) : null,
+    parent ? btn(t('e.node.collapse', { group: parent }), () => { open.delete(parent); vs.node = `group:${parent}`; ctx.rerender() }) : null,
+    parent && parent !== vs.focus ? btn(t('e.node.focusBlock', { group: parent }), () => goFocus(parent)) : null
   )
 }
 

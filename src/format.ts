@@ -60,6 +60,12 @@ export function fmtMetrics(m: Record<string, Json>, limit = 3): string {
 }
 
 export function fmtShape(shape: Json | undefined): string {
+  if (shape && typeof shape === 'object' && !Array.isArray(shape)) {
+    return Object.entries(shape)
+      .map(([k, v]) => (fmtShape(v as Json) ? `${k} ${fmtShape(v as Json)}` : ''))
+      .filter(Boolean)
+      .join(', ')
+  }
   if (!Array.isArray(shape)) return ''
   if (shape.every((s) => typeof s === 'number')) return `[${shape.join('×')}]`
   return shape.map((s) => fmtShape(s as Json)).filter(Boolean).join(', ')

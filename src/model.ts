@@ -20,6 +20,31 @@ export type ArchNode = {
   group: string
   scope?: string
   notCalled?: boolean
+  /** A model from an installed library (a pretrained backbone) or one the training code marked:
+   * one box, its insides not traced. */
+  external?: ArchExternal
+  /** Input and output nodes when several models are drawn: whose they are. */
+  model?: string
+}
+
+export type ArchExternal = {
+  /** The library its class comes from (timm, transformers, torchvision...); empty when marked by hand. */
+  lib?: string
+  /** Where its weights come from (a Hugging Face model name, timm's pretrained tag, or what the code said). */
+  source?: string
+  /** No parameter of it is trained. */
+  frozen?: boolean
+  /** Parameters that are trained, when only some are. */
+  trainable?: number
+}
+
+export type ArchModel = {
+  name: string
+  modelClass?: string
+  totalParams?: number
+  trainableParams?: number
+  inputShape?: Json
+  approximate?: boolean
 }
 
 export type Architecture = {
@@ -33,8 +58,13 @@ export type Architecture = {
   approximate?: boolean
   traceError?: string
   truncated?: number
-  modules?: { path: string; type: string; params: number; outShape?: Json }[]
+  modules?: { path: string; type: string; params: number; trainable?: number; outShape?: Json }[]
   repr?: string
+  /** Several models (a generator and a discriminator, a teacher and a student): each one's paths
+   * start with its name. */
+  models?: ArchModel[]
+  /** Which model's output feeds which ([from, to] model names). */
+  links?: [string, string][]
 }
 
 export type FlowStep = { label: string; detail: string; kind?: string; shape?: Json }

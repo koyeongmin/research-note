@@ -65,6 +65,15 @@ html.dark .vview {
 .vview .sw.add { background: var(--add-bg); border-color: var(--add); }
 .vview .sw.chg { background: var(--chg-bg); border-color: var(--chg); }
 .vview .sw.del { background: var(--del-bg); border-color: var(--del); border-style: dashed; }
+.vview .sw.ext { background: var(--card); border-color: color-mix(in srgb, var(--fg) 55%, transparent); border-style: dashed; }
+.vview .archnav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.vview .archnav .btn .muted { font-size: 11px; }
+.vview .archnav .crumbs { font-size: 13px; margin-left: 4px; }
+.vview .archnav .crumbs a { color: var(--primary); text-decoration: none; }
+.vview .archnav .crumbs a:hover { text-decoration: underline; }
+.vview .side .inside { margin-top: 10px; font-size: 12px; }
+.vview .side .inside ul { margin: 4px 0 0; padding-left: 16px; }
+.vview .side .inside li { margin: 1px 0; overflow-wrap: anywhere; }
 .vview .note { font-size: 12px; padding: 8px 12px; border-radius: var(--radius); background: var(--muted); margin-bottom: 10px; }
 .vview .note.warn { background: var(--chg-bg); }
 
@@ -76,6 +85,7 @@ html.dark .vview {
 .vview .graph .n.op rect { fill: var(--muted); }
 .vview .graph .n.io rect { fill: var(--accent); stroke: var(--primary); }
 .vview .graph .n.group rect { stroke-width: 2; }
+.vview .graph .n.ext rect { stroke-dasharray: 5 3; stroke-width: 1.5; stroke: color-mix(in srgb, var(--fg) 55%, transparent); }
 .vview .graph .n.added rect { fill: var(--add-bg); stroke: var(--add); stroke-width: 1.5; }
 .vview .graph .n.changed rect { fill: var(--chg-bg); stroke: var(--chg); stroke-width: 1.5; }
 .vview .graph .n.sel rect { stroke: var(--primary); stroke-width: 2.5; }

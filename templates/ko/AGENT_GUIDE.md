@@ -81,8 +81,23 @@ python .rnote/rnote.py update v004 --author claude \
   - 원본은 `.rnote/media/<실행>/<이름>/<step>.*`에 복사되고 git에서 빠진다. 같은 이름·step을 다시 남기면 바뀐다.
   - 매 step마다 영상을 남기면 디스크가 커진다. rollout은 몇 epoch마다 한 번이면 충분하다.
 
+- **모델이 여럿이면** 이름을 붙여 dict로 넘긴다. 모델마다 따로 추적되어 나란히 그려지고, 연구노트에서 모델별로 골라 볼 수 있다.
+  `example_input`은 모델 이름마다 하나씩, `links`는 어느 모델의 출력이 어느 모델로 들어가는지다.
+
+  ```python
+  run = rnote.log({"generator": G, "discriminator": D}, example_input={"generator": z, "discriminator": real},
+                  links=[("generator", "discriminator")], hparams=config)
+  ```
+
+- **외부 사전학습 모델**(timm, transformers, torchvision 등 설치된 라이브러리의 모듈)은 안쪽을 추적하지 않고 상자 하나로 그린다.
+  라이브러리 이름, 출처(Hugging Face 모델 이름, timm 모델 태그), 고정(frozen) 여부가 함께 기록된다. 프로젝트 안에 있는 코드라도
+  사전학습 모듈이면 `external={"encoder": "가중치 출처"}`로 상자 하나로 만들고, 안쪽까지 그려야 하면 `external=False`를 넘긴다.
+- 모듈 안의 모듈은 경로(`encoder.block1.conv`)로 묶여, 연구노트에서 블록을 한 단계씩 펼치거나 한 블록만 따로 볼 수 있다.
 - 학습 코드 없이 구조만 설계한 경우에는 구조를 직접 적을 수 있다:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
+  - `label`을 경로(`encoder.block1.conv`)로 적으면 블록이 단계별로 묶인다. 외부 사전학습 모델은 노드 하나에
+    `"external": {"lib": "timm", "source": "resnet50.a1_in1k", "frozen": true}`를 붙인다.
+  - 모델이 여럿이면 경로를 모델 이름으로 시작하고(`generator.fc1`), `"models": [{"name": "generator"}, {"name": "discriminator"}]`를 함께 적는다.
 
 ## 학습: 에이전트는 준비하고, 사람이 시작한다
 

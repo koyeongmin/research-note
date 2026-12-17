@@ -1,7 +1,7 @@
 // Architecture graph: diff against the parent version, block (group) collapsing, a layered
 // top-to-bottom layout, and SVG rendering. `buildView` and `layout` are pure (tested in Node).
 import { t } from '../src/i18n'
-import type { ArchNode, Architecture } from '../src/model'
+import type { ArchNode, Architecture, Json } from '../src/model'
 import { fmtParams, fmtShape } from '../src/format'
 import { s, truncate } from './dom'
 
@@ -60,8 +60,11 @@ export type VNode = {
   sub: string
   status: DiffStatus
   node?: ArchNode
+  /** A block's module path ('encoder.block1'). */
   group?: string
   members?: ArchNode[]
+  /** An external model (one box, insides not traced): drawn dashed. */
+  external?: boolean
   w: number
   h: number
 }
@@ -76,33 +79,86 @@ const SIZE: Record<VNode['kind'], [number, number]> = {
   output: [170, 30]
 }
 
-/** Groups (top-level modules) with at least two drawn members can collapse into one box. */
+/** The module paths a node sits inside, outermost first ('encoder', 'encoder.block1'). A node
+ * whose label is not a path (an agent's architecture) sits in its group. */
+export function chainOf(n: ArchNode): string[] {
+  if (n.kind === 'input' || n.kind === 'output') return []
+  const base = n.kind === 'op' ? n.scope ?? '' : n.label ?? ''
+  const parts = base ? base.split('.') : []
+  const upto = n.kind === 'op' ? parts.length : parts.length - 1
+  const chain: string[] = []
+  for (let i = 1; i <= upto; i++) chain.push(parts.slice(0, i).join('.'))
+  const g = n.group
+  if (g && g !== 'input' && g !== 'output' && chain[0] !== g && !(n.kind === 'module' && n.label === g)) chain.unshift(g)
+  return chain
+}
+
+/** Blocks (modules at any depth) with at least two drawn members, outer ones first. */
 export function collapsibleGroups(arch: Architecture): string[] {
   const count = new Map<string, number>()
   for (const n of arch.nodes) {
-    if (n.notCalled || !n.group || n.kind === 'input' || n.kind === 'output') continue
-    count.set(n.group, (count.get(n.group) ?? 0) + 1)
+    if (n.notCalled) continue
+    for (const p of chainOf(n)) count.set(p, (count.get(p) ?? 0) + 1)
   }
   return [...count].filter(([, c]) => c >= 2).map(([g]) => g)
 }
 
-export function buildView(arch: Architecture, diff: Diff, collapsed: Set<string>): View {
+/** The blocks open when a version is first shown: all of them for a small model; for a big one
+ * none (only the top blocks show), or each model's top blocks when there are several models. */
+export function defaultOpen(arch: Architecture, smallUpTo = 40): Set<string> {
   const groups = collapsibleGroups(arch)
-  const modulesByPath = new Map((arch.modules ?? []).map((m) => [m.path, m]))
+  if (arch.nodes.filter((n) => !n.notCalled).length <= smallUpTo) return new Set(groups)
+  const models = new Set((arch.models ?? []).map((m) => m.name))
+  return new Set(groups.filter((g) => models.has(g)))
+}
+
+/** Whether a node belongs to the part of the model in view (`focus`: a block's path, '' = all). */
+export function inFocus(n: ArchNode, focus: string): boolean {
+  if (!focus) return true
+  if (n.kind === 'input' || n.kind === 'output') return n.model === focus
+  return chainOf(n).includes(focus) || (n.kind === 'module' && n.label === focus)
+}
+
+/** What the module tree and the models list say about a block. */
+export function blockInfo(arch: Architecture, path: string): { type: string; params?: number; trainable?: number; outShape?: Json } {
+  const model = (arch.models ?? []).find((m) => m.name === path)
+  const mod = (arch.modules ?? []).find((m) => m.path === path)
+  if (model) return { type: model.modelClass ?? mod?.type ?? 'Module', params: model.totalParams, trainable: model.trainableParams, outShape: mod?.outShape }
+  return { type: mod?.type ?? '', params: mod?.params, trainable: mod?.trainable ?? mod?.params, outShape: mod?.outShape }
+}
+
+/** A short "external timm · frozen" line for an external model's box. */
+export function externalTag(ext: NonNullable<ArchNode['external']>): string {
+  return [t('g.external') + (ext.lib ? ` ${ext.lib}` : ''), ext.frozen ? t('g.frozen') : ''].filter(Boolean).join(' · ')
+}
+
+/**
+ * The drawn graph. Blocks not in `open` fold into one box (an open block shows its own blocks
+ * folded, so a model is explored level by level). With `focus` only that block's insides are
+ * drawn, with one input and one output standing for the rest of the model.
+ */
+export function buildView(arch: Architecture, diff: Diff, open: Set<string>, focus = ''): View {
+  const groups = collapsibleGroups(arch)
+  const isGroup = new Set(groups)
+  const rel = (p: string) => (focus && p.startsWith(focus + '.') ? p.slice(focus.length + 1) : p)
   const nodes: VNode[] = []
   const visibleOf = new Map<string, string>()
   const groupNodes = new Map<string, VNode>()
+  const several = (arch.models?.length ?? 0) > 1
   for (const n of arch.nodes) {
-    if (n.notCalled) continue
+    if (n.notCalled || !inFocus(n, focus)) continue
     const st = diff.status.get(n.id) ?? 'same'
-    if (n.group && collapsed.has(n.group) && groups.includes(n.group)) {
-      const gid = `group:${n.group}`
+    const chain = chainOf(n)
+    const from = focus ? chain.indexOf(focus) + 1 : 0
+    const fold = chain.slice(from).find((p) => isGroup.has(p) && !open.has(p))
+    if (fold) {
+      const gid = `group:${fold}`
       visibleOf.set(n.id, gid)
-      let g = groupNodes.get(n.group)
+      let g = groupNodes.get(fold)
       if (!g) {
         const [w, h] = SIZE.group
-        g = { id: gid, kind: 'group', title: n.group, sub: '', status: 'same', group: n.group, members: [], w, h }
-        groupNodes.set(n.group, g)
+        g = { id: gid, kind: 'group', title: rel(fold), sub: '', status: 'same', group: fold, members: [], w, h }
+        groupNodes.set(fold, g)
         nodes.push(g)
       }
       g.members!.push(n)
@@ -111,34 +167,64 @@ export function buildView(arch: Architecture, diff: Diff, collapsed: Set<string>
     visibleOf.set(n.id, n.id)
     const [w, h] = SIZE[n.kind] ?? SIZE.module
     const shape = fmtShape(n.outShape)
+    const frozen = n.kind === 'module' && !n.external && n.params > 0 && blockInfo(arch, n.label).trainable === 0
     const sub =
       n.kind === 'module'
-        ? [n.type, shape, n.params ? fmtParams(n.params) : ''].filter(Boolean).join(' · ')
+        ? [n.type, n.external ? externalTag(n.external) : '', shape, n.params ? fmtParams(n.params) : '', frozen ? t('g.frozen') : ''].filter(Boolean).join(' · ')
         : n.kind === 'input' || n.kind === 'output'
           ? shape
           : ''
-    const title = n.kind === 'op' ? n.type : n.kind === 'input' ? t('g.input', { name: n.label.replace(/^input:?/, '') }).trim() : n.kind === 'output' ? t('g.output') : n.label
-    nodes.push({ id: n.id, kind: n.kind, title, sub, status: st, node: n, group: n.group, w, h })
+    const whose = several && n.model && n.model !== focus ? n.model : ''
+    const inName = n.label.replace(/^input:?/, '')
+    const title =
+      n.kind === 'op'
+        ? n.type
+        : n.kind === 'input'
+          ? t('g.input', { name: whose ? (inName ? `${whose}.${inName}` : whose) : inName }).trim()
+          : n.kind === 'output'
+            ? whose ? `${t('g.output')} · ${whose}` : t('g.output')
+            : rel(n.label) || n.type
+    nodes.push({ id: n.id, kind: n.kind, title, sub, status: st, node: n, group: n.group, external: !!n.external, w, h })
   }
   for (const g of groupNodes.values()) {
     const sts = g.members!.map((m) => diff.status.get(m.id) ?? 'same')
     g.status = sts.every((x) => x === 'added') ? 'added' : sts.some((x) => x !== 'same') ? 'changed' : 'same'
-    const mod = modulesByPath.get(g.group!)
-    const params = mod?.params ?? g.members!.reduce((a, m) => a + (m.params || 0), 0)
-    const shape = fmtShape(mod?.outShape ?? g.members![g.members!.length - 1].outShape)
-    g.sub = [mod?.type ?? 'block', t('g.layers', { count: g.members!.length }), shape, params ? fmtParams(params) : ''].filter(Boolean).join(' · ')
+    const info = blockInfo(arch, g.group!)
+    const params = info.params ?? g.members!.reduce((a, m) => a + (m.params || 0), 0)
+    const shape = fmtShape(info.outShape ?? g.members![g.members!.length - 1].outShape)
+    const frozen = !!params && info.trainable === 0
+    g.sub = [info.type || 'block', t('g.layers', { count: g.members!.length }), shape, params ? fmtParams(params) : '', frozen ? t('g.frozen') : ''].filter(Boolean).join(' · ')
   }
+  // focused on a block: one input and one output stand for the rest of the model
   const edges: [string, string][] = []
   const seen = new Set<string>()
-  for (const [a, b] of arch.edges) {
-    const va = visibleOf.get(a)
-    const vb = visibleOf.get(b)
-    if (!va || !vb || va === vb) continue
+  const add = (va: string, vb: string) => {
     const key = `${va}\u0000${vb}`
-    if (seen.has(key)) continue
+    if (va === vb || seen.has(key)) return
     seen.add(key)
     edges.push([va, vb])
   }
+  let into: VNode | null = null
+  let outOf: VNode | null = null
+  const kindOf = new Map(arch.nodes.map((n) => [n.id, n.kind]))
+  for (const [a, b] of arch.edges) {
+    const va = visibleOf.get(a)
+    const vb = visibleOf.get(b)
+    if (va && vb) add(va, vb)
+    else if (kindOf.get(a) === 'output' || kindOf.get(b) === 'input') continue // a link between two models
+    else if (focus && vb && !va && arch.nodes.some((n) => n.id === a && !n.notCalled)) {
+      if (!into) {
+        const first = arch.nodes.find((n) => n.id === b)
+        into = { id: 'focus:in', kind: 'input', title: t('g.input', { name: '' }).trim(), sub: fmtShape(first?.inShape), status: 'same', w: SIZE.input[0], h: SIZE.input[1] }
+      }
+      add(into.id, vb)
+    } else if (focus && va && !vb && arch.nodes.some((n) => n.id === b && !n.notCalled)) {
+      if (!outOf) outOf = { id: 'focus:out', kind: 'output', title: t('g.output'), sub: fmtShape(blockInfo(arch, focus).outShape), status: 'same', w: SIZE.output[0], h: SIZE.output[1] }
+      add(va, outOf.id)
+    }
+  }
+  if (into) nodes.unshift(into)
+  if (outOf) nodes.push(outOf)
   return { nodes, edges, groups }
 }
 
@@ -256,7 +342,7 @@ export function renderGraph(
   for (const n of lay.nodes) {
     const kindClass = n.kind === 'input' || n.kind === 'output' ? 'io' : n.kind
     const g = s('g', {
-      class: `n ${kindClass} ${n.status} ${opts.selected === n.id ? 'sel' : ''}`,
+      class: `n ${kindClass} ${n.external ? 'ext' : ''} ${n.status} ${opts.selected === n.id ? 'sel' : ''}`,
       transform: `translate(${n.x - n.w / 2},${n.y - n.h / 2})`,
       tabindex: 0,
       role: 'button',

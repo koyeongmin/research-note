@@ -3130,12 +3130,254 @@ def _call_model(model: Any, example_input: Any) -> Any:
     return model(example_input)
 
 
-def extract_architecture(model: Any, example_input: Any = None, max_nodes: int = 600) -> Dict[str, Any]:
+def _package_file(cls: Any) -> str:
+    mod = sys.modules.get(getattr(cls, "__module__", "") or "")
+    return os.path.abspath(getattr(mod, "__file__", "") or "") if mod is not None else ""
+
+
+def _external_lib(module: Any) -> Optional[str]:
+    """The installed library a module's class comes from (timm, transformers, torchvision...), or
+    None for torch's own layers and classes defined in the project (or in the script itself)."""
+    cls = type(module)
+    top = (getattr(cls, "__module__", "") or "").split(".")[0]
+    if not top or top in ("torch", "__main__", "builtins"):
+        return None
+    path = _package_file(cls).replace("\\", "/")
+    if "/site-packages/" in path or "/dist-packages/" in path:
+        return top
+    return None
+
+
+def _trainable(module: Any) -> int:
+    try:
+        return int(sum(p.numel() for p in module.parameters() if p.requires_grad))
+    except Exception:
+        return 0
+
+
+def _external_source(module: Any) -> str:
+    """Where an external model's weights or recipe come from, when it says: a Hugging Face model
+    name, or timm's pretrained config."""
+    name = getattr(module, "name_or_path", None)
+    if isinstance(name, str) and name.strip():
+        return name.strip()[:200]
+    cfg = getattr(module, "pretrained_cfg", None)
+    if isinstance(cfg, dict):
+        hub = cfg.get("hf_hub_id")
+        if hub:
+            return str(hub)[:200]
+        arch, tag = cfg.get("architecture"), cfg.get("tag")
+        if arch:
+            return f"{arch}.{tag}"[:200] if tag else str(arch)[:200]
+    return ""
+
+
+def _external_modules(named: Dict[str, Any], external: Any) -> Dict[str, Dict[str, Any]]:
+    """Submodules drawn as one box (their insides are not traced): ones from installed libraries
+    (a pretrained backbone from timm, transformers or torchvision...) unless `external` is False,
+    plus the paths `external` names (a list, or a dict of path -> where it comes from). Only the
+    outermost such module counts; the model itself never does, nor a library's blocks inside a
+    library model (the model itself is torchvision's ResNet)."""
+    named_paths = {}
+    if isinstance(external, dict):
+        named_paths = {str(k): str(v or "") for k, v in external.items()}
+    elif isinstance(external, (list, tuple, set)):
+        named_paths = {str(k): "" for k in external}
+    auto = external is not False
+    out: Dict[str, Dict[str, Any]] = {}
+    for path, mod in named.items():
+        if not path or any(path.startswith(p + ".") for p in out):
+            continue
+        lib = _external_lib(mod) if auto else None
+        # a library's blocks inside a library model (the model itself is torchvision's ResNet) stay drawn
+        parts = path.split(".")
+        in_library = any(_external_lib(named[a]) is not None for a in [""] + [".".join(parts[:i]) for i in range(1, len(parts))] if a in named)
+        if path not in named_paths and (lib is None or in_library):
+            continue
+        params = _count_params(mod)
+        trainable = _trainable(mod)
+        info: Dict[str, Any] = {"lib": lib or ""}
+        source = named_paths.get(path) or _external_source(mod)
+        if source:
+            info["source"] = source
+        if params:
+            info["frozen"] = trainable == 0
+            if 0 < trainable < params:
+                info["trainable"] = trainable
+        out[path] = info
+    return out
+
+
+def extract_architecture(model: Any, example_input: Any = None, max_nodes: int = 600, external: Any = None,
+                         links: Optional[Iterable[Any]] = None) -> Dict[str, Any]:
     """Graph of a torch.nn.Module: leaf modules and meaningful ops as nodes, data dependencies
-    as edges (torch.fx). Falls back to leaf modules in call order when tracing fails."""
+    as edges (torch.fx). Falls back to leaf modules in call order when tracing fails.
+
+    `model` may also be several models ({"generator": G, "discriminator": D}, or a list): each is
+    traced on its own and drawn side by side, its paths under its name. `example_input` is then
+    either one input for all, or a dict with an input per model name. `links` ([("generator",
+    "discriminator")]) draws one model's output going into another.
+
+    Submodules from installed libraries (a pretrained backbone from timm, transformers,
+    torchvision...) are one box each, not traced inside; `external=[paths]` or {path: source}
+    marks more, `external=False` traces everything."""
+    if isinstance(model, (list, tuple)):
+        names: List[str] = []
+        for i, m in enumerate(model):
+            base = re.sub(r"\W+", "_", type(m).__name__).strip("_") or f"model{i}"
+            names.append(base if base not in names else f"{base}{i}")
+        model = dict(zip(names, model))
+    if isinstance(model, dict):
+        if len(model) == 1:
+            ((only_name, only_model),) = model.items()
+            per = example_input.get(only_name, example_input) if isinstance(example_input, dict) else example_input
+            return extract_architecture(only_model, per, max_nodes, external)
+        return _extract_many(model, example_input, max_nodes, external, links)
+    return _extract_one(model, example_input, max_nodes, external)
+
+
+def _extract_many(models: Dict[Any, Any], example_input: Any, max_nodes: int, external: Any,
+                  links: Optional[Iterable[Any]]) -> Dict[str, Any]:
+    names = [re.sub(r"[^\w-]+", "_", str(k)).strip("_") or f"model{i}" for i, k in enumerate(models)]
+    keyed = isinstance(example_input, dict) and bool(example_input) and set(map(str, example_input)) <= set(map(str, models))
+    per_ext: Dict[str, Any] = {}
+    if isinstance(external, (dict, list, tuple, set)):
+        items = external.items() if isinstance(external, dict) else ((k, "") for k in external)
+        for k, v in items:
+            head, _, rest = str(k).partition(".")
+            per_ext.setdefault(head, {})[rest] = v
+    combined: Dict[str, Any] = {"source": "torch", "nodes": [], "edges": [], "approximate": False, "models": [],
+                                "modules": []}
+    reprs, errors, classes = [], [], []
+    total = trainable = 0
+    truncated = 0
+    budget = max(80, max_nodes // len(names))
+    for name, (key, mod) in zip(names, models.items()):
+        inp = example_input.get(key, example_input.get(str(key))) if keyed else example_input
+        ext = False if external is False else ({k: v for k, v in per_ext.get(name, {}).items() if k} if per_ext else None)
+        whole = external is not False and ("" in per_ext.get(name, {}) or _external_lib(mod) is not None)
+        try:
+            a = _extract_boxed(mod, inp, per_ext.get(name, {}).get("") or "") if whole else _extract_one(mod, inp, budget, ext)
+        except Exception as exc:
+            errors.append(f"{name}: {exc}"[:200])
+            continue
+        classes.append(a.get("modelClass") or name)
+        total += a.get("totalParams") or 0
+        trainable += a.get("trainableParams") or 0
+        truncated += a.get("truncated") or 0
+        info = {"name": name, "modelClass": a.get("modelClass"), "totalParams": a.get("totalParams"),
+                "trainableParams": a.get("trainableParams"), "inputShape": a.get("inputShape")}
+        if a.get("approximate"):
+            combined["approximate"] = True
+            info["approximate"] = True
+            if a.get("traceError"):
+                errors.append(f"{name}: {a['traceError']}"[:200])
+        combined["models"].append(info)
+
+        def rid(nid: str) -> str:
+            if nid == "output":
+                return f"output:{name}"
+            if nid.startswith("input:"):
+                return f"input:{name}.{nid[6:]}"
+            if nid == "input":
+                return f"input:{name}"
+            return name if nid == "model" and whole else f"{name}.{nid}"
+
+        for nd in a["nodes"]:
+            nd = dict(nd)
+            if nd["kind"] in ("input", "output"):
+                nd["model"] = name
+            else:
+                if nd["kind"] == "module":
+                    nd["label"] = f"{name}.{nd['label']}" if nd["label"] else name
+                nd["scope"] = f"{name}.{nd['scope']}" if nd.get("scope") else (name if nd["label"] != name else "")
+                nd["group"] = name
+            nd["id"] = rid(nd["id"])
+            combined["nodes"].append(nd)
+        combined["edges"] += [[rid(x), rid(y)] for x, y in a["edges"]]
+        combined["modules"].append({"path": name, "type": a.get("modelClass") or "Module",
+                                    "params": a.get("totalParams") or 0, "trainable": a.get("trainableParams") or 0})
+        combined["modules"] += [{**m, "path": f"{name}.{m['path']}"} for m in a.get("modules", [])]
+        if a.get("repr"):
+            reprs.append(f"# {name}\n{a['repr']}")
+    ids = {nd["id"] for nd in combined["nodes"]}
+    for link in links or []:
+        try:
+            src, dst = (re.sub(r"[^\w-]+", "_", str(x)).strip("_") for x in link)
+        except Exception:
+            continue
+        first_in = next((nd["id"] for nd in combined["nodes"] if nd["kind"] == "input" and nd.get("model") == dst), None)
+        if f"output:{src}" in ids and first_in:
+            combined["edges"].append([f"output:{src}", first_in])
+            combined.setdefault("links", []).append([src, dst])
+    combined["modelClass"] = " + ".join(classes)
+    combined["totalParams"] = total
+    combined["trainableParams"] = trainable
+    combined["inputShape"] = {m["name"]: m.get("inputShape") for m in combined["models"]}
+    if errors:
+        combined["traceError"] = "; ".join(errors)[:300]
+    if truncated:
+        combined["truncated"] = truncated
+    if reprs:
+        combined["repr"] = "\n\n".join(reprs)[:20000]
+    return combined
+
+
+def _extract_boxed(model: Any, example_input: Any, source: str = "") -> Dict[str, Any]:
+    """A whole model from a library, drawn as one box (one of several models, e.g. a frozen teacher)."""
+    out_shape = None
+    if example_input is not None:
+        try:
+            import torch
+
+            was_training = model.training
+            model.eval()
+            try:
+                with torch.no_grad():
+                    out_shape = _shape_of(_call_model(model, example_input))
+            finally:
+                model.train(was_training)
+        except Exception as exc:
+            print(f"rnote: forward pass with example_input failed ({exc}); shapes left out", file=sys.stderr)
+    params, trainable = _count_params(model), _trainable(model)
+    info: Dict[str, Any] = {"lib": _external_lib(model) or ""}
+    src = source or _external_source(model)
+    if src:
+        info["source"] = src
+    if params:
+        info["frozen"] = trainable == 0
+        if 0 < trainable < params:
+            info["trainable"] = trainable
+    in_shape = _shape_of(example_input) if example_input is not None else None
+    node = {"id": "model", "kind": "module", "type": type(model).__name__, "label": "", "params": params,
+            "detail": "", "inShape": in_shape, "outShape": out_shape, "scope": "", "group": "", "external": info}
+    tree = []
+    for name, mod in model.named_modules():
+        if name and name.count(".") < 2 and len(tree) < 300:
+            tree.append({"path": name, "type": type(mod).__name__, "params": _count_params(mod)})
+    arch = {"source": "torch", "modelClass": type(model).__name__, "totalParams": params, "trainableParams": trainable,
+            "inputShape": in_shape, "approximate": False, "modules": tree,
+            "nodes": [{"id": "input", "kind": "input", "type": "Input", "label": "input", "params": 0, "detail": "",
+                       "outShape": in_shape, "group": "input"}, node,
+                      {"id": "output", "kind": "output", "type": "Output", "label": "output", "params": 0, "detail": "",
+                       "group": "output"}],
+            "edges": [["input", "model"], ["model", "output"]]}
+    try:
+        arch["repr"] = repr(model)[:20000]
+    except Exception:
+        pass
+    return arch
+
+
+def _extract_one(model: Any, example_input: Any = None, max_nodes: int = 600, external: Any = None) -> Dict[str, Any]:
     import torch
 
     named = dict(model.named_modules())
+    ext = _external_modules(named, external)
+
+    def inside_external(path: str) -> bool:
+        return any(path.startswith(p + ".") for p in ext)
+
     shapes: Dict[str, Any] = {}
     in_shapes: Dict[str, Any] = {}
     call_order: List[str] = []
@@ -3154,7 +3396,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
             return hook
 
         for name, mod in named.items():
-            if name:
+            if name and not inside_external(name):
                 hooks.append(mod.register_forward_hook(make_hook(name)))
         was_training = model.training
         try:
@@ -3169,7 +3411,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
                 h.remove()
 
     total = _count_params(model)
-    trainable = int(sum(p.numel() for p in model.parameters() if p.requires_grad))
+    trainable = _trainable(model)
     arch: Dict[str, Any] = {
         "source": "torch",
         "modelClass": type(model).__name__,
@@ -3183,7 +3425,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
 
     def module_node(path: str, node_id: str) -> Dict[str, Any]:
         mod = named.get(path)
-        return {
+        nd = {
             "id": node_id,
             "kind": "module",
             "type": type(mod).__name__ if mod is not None else "Module",
@@ -3195,16 +3437,22 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
             "scope": path.rsplit(".", 1)[0] if "." in path else "",
             "group": path.split(".")[0],
         }
+        if path in ext:
+            nd["external"] = ext[path]
+        return nd
 
     try:
         import torch.fx as fx
 
         class _ScopeTracer(fx.Tracer):
-            """Remembers which module's forward each node was created in."""
+            """Remembers which module's forward each node was created in; external models are leaves."""
 
             def __init__(self) -> None:
                 super().__init__()
                 self.rnote_stack: List[str] = []
+
+            def is_leaf_module(self, m, module_qualified_name):  # type: ignore[override]
+                return module_qualified_name in ext or super().is_leaf_module(m, module_qualified_name)
 
             def call_module(self, m, forward, args, kwargs):  # type: ignore[override]
                 self.rnote_stack.append(self.path_of_module(m))
@@ -3274,7 +3522,7 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
     except Exception as exc:
         arch["approximate"] = True
         arch["traceError"] = str(exc)[:300]
-        leaves = [n for n, m in named.items() if n and not list(m.children())]
+        leaves = [n for n, m in named.items() if n and not inside_external(n) and (n in ext or not list(m.children()))]
         order = [n for i, n in enumerate(call_order) if n in leaves and n not in call_order[:i]] or leaves
         nodes = [{"id": "input", "kind": "input", "type": "Input", "label": "input", "params": 0, "detail": "",
                   "outShape": input_shape, "group": "input"}]
@@ -3293,12 +3541,22 @@ def extract_architecture(model: Any, example_input: Any = None, max_nodes: int =
         arch["nodes"] = arch["nodes"][:max_nodes]
         arch["edges"] = [e for e in arch["edges"] if e[0] in keep and e[1] in keep]
 
-    # module tree (depth <= 3) so viewers can label groups ("layer1: Sequential of 2 BasicBlock")
+    # module tree (depth <= 3, and two levels inside an external model) so viewers can label
+    # blocks ("layer1: Sequential of 2 BasicBlock") and list what an external model holds
     tree = []
     for name, mod in named.items():
-        if name and name.count(".") < 3 and len(tree) < 1500:
-            tree.append({"path": name, "type": type(mod).__name__, "params": _count_params(mod),
-                         "outShape": shapes.get(name)})
+        if not name or len(tree) >= 1500:
+            continue
+        owner = next((p for p in ext if name.startswith(p + ".")), None)
+        if owner is not None and name.count(".") - owner.count(".") > 2:
+            continue
+        if owner is None and name.count(".") >= 3:
+            continue
+        entry = {"path": name, "type": type(mod).__name__, "params": _count_params(mod), "outShape": shapes.get(name)}
+        t = _trainable(mod)
+        if t != entry["params"]:
+            entry["trainable"] = t
+        tree.append(entry)
     arch["modules"] = tree
     try:
         arch["repr"] = repr(model)[:20000]
@@ -3357,7 +3615,9 @@ def _auto_dataflow(dataloader: Any, model: Any, loss_fn: Any = None) -> List[Dic
     if dataloader is not None:
         steps.append({"label": "DataLoader", "detail": f"batch {getattr(dataloader, 'batch_size', '?')}", "kind": "loader"})
     if model is not None:
-        steps.append({"label": "Model", "detail": type(model).__name__, "kind": "model"})
+        detail = " + ".join(f"{k}: {type(m).__name__}" for k, m in model.items()) if isinstance(model, dict) else \
+            " + ".join(type(m).__name__ for m in model) if isinstance(model, (list, tuple)) else type(model).__name__
+        steps.append({"label": "Model", "detail": detail, "kind": "model"})
     if loss_fn is not None:
         steps.append({"label": "Loss", "detail": type(loss_fn).__name__, "kind": "loss"})
     return steps
@@ -3860,9 +4120,16 @@ def log(
     name: Optional[str] = None,
     notes: str = "",
     root: Optional[str] = None,
+    external: Any = None,
+    links: Optional[Iterable[Any]] = None,
 ) -> Run:
     """Start recording a training run and return it. Attaches to `version`, $RNOTE_VERSION,
-    or the newest version (creating v001 when there is none). Never raises on capture errors."""
+    or the newest version (creating v001 when there is none). Never raises on capture errors.
+
+    `model` may be several models ({"generator": G, "discriminator": D}); `example_input` then
+    takes one input per name, and `links` says which model's output feeds which. Submodules from
+    installed libraries (a pretrained backbone) are drawn as one box; `external` marks more
+    ([paths] or {path: where the weights come from}), or False traces everything."""
     root = root or find_root()
     _ensure(root)
     # a trial, or training code an agent runs by hand (not through rnote.py run): measured, not
@@ -3895,7 +4162,7 @@ def log(
     arch = None
     if model is not None:
         try:
-            arch = extract_architecture(model, example_input)
+            arch = extract_architecture(model, example_input, external=external, links=links)
         except Exception as exc:
             print(f"rnote: architecture not recorded ({exc})", file=sys.stderr)
 

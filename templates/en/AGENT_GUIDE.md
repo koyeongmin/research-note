@@ -82,8 +82,27 @@ python .rnote/rnote.py update v004 --author claude \
   - The original is copied to `.rnote/media/<run>/<name>/<step>.*`, out of git. Keeping the same name and step again replaces it.
   - A video every step fills the disk; a rollout every few epochs is enough.
 
+- **Several models**: pass them as a dict with names. Each is traced on its own and drawn side by side, and the research
+  note can show one at a time. `example_input` takes one input per model name; `links` says which model's output goes
+  into which.
+
+  ```python
+  run = rnote.log({"generator": G, "discriminator": D}, example_input={"generator": z, "discriminator": real},
+                  links=[("generator", "discriminator")], hparams=config)
+  ```
+
+- **External pretrained models** (modules from installed libraries such as timm, transformers, torchvision) are drawn as
+  one box, not traced inside. The library, its source (a Hugging Face model name, a timm model tag) and whether it is
+  frozen are recorded with it. To box a pretrained module that lives in the project, pass
+  `external={"encoder": "where the weights come from"}`; to trace everything, `external=False`.
+- Modules inside modules group by path (`encoder.block1.conv`): the research note opens blocks one level at a time or
+  shows one block alone.
 - If you only designed an architecture without training code, you can write it directly:
   `--json '{"architecture": {"source": "agent", "nodes": [{"id": "conv1", "kind": "module", "type": "Conv2d", "label": "conv1", "params": 0, "detail": "3→64, k7 s2", "group": "stem"}], "edges": [["input", "conv1"]]}}'`
+  - Write `label` as a path (`encoder.block1.conv`) and blocks group level by level. For an external pretrained model,
+    give its one node `"external": {"lib": "timm", "source": "resnet50.a1_in1k", "frozen": true}`.
+  - With several models, start each path with the model's name (`generator.fc1`) and add
+    `"models": [{"name": "generator"}, {"name": "discriminator"}]`.
 
 ## Training: prepare it, the person starts it
 

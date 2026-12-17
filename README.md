@@ -268,6 +268,11 @@ language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is 
    run.finish(best_val_acc=best)
    ```
 
+   Several models go in as a dict (`rnote.log({"generator": G, "discriminator": D}, example_input={...},
+   links=[("generator", "discriminator")])`) and are drawn side by side. A pretrained model from an installed library
+   (timm, transformers, torchvision...) is one box with its library, source and frozen state, not traced inside;
+   `external={"path": "source"}` boxes more, `external=False` traces everything.
+
    Images and videos are copied to `.rnote/media/` (ignored by git) with a small thumbnail. The note embeds up to six
    thumbnails per run and name, evenly spaced over the steps and newest runs first (about 600 KB in all), so a PC
    connected to the server sees them too. `log_image` takes numpy arrays, torch tensors (a batch becomes a grid), PIL
@@ -293,6 +298,10 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   changed against the version it came from: new and changed layers in the architecture, new (green) and changed
   (orange) nodes in the data-flow graph (the design tab's graph, one copy per version), changed values in the
   hyperparameter table.
+- **Architecture** folds a big model into its top blocks. Click a block for its details (type, parameters, frozen or
+  trained, what it holds), click it again to open it one level, or **Show only this block** to draw its insides
+  alone (a path at the top leads back). With several models, a chip per model shows each one alone. External models
+  are dashed boxes.
 - **Metrics** draws each metric's curves (the version's runs side by side, the previous version dashed) and, below,
   **Images & videos**: one block per name with a step slider (dots mark steps with a preview) and the runs side by
   side; a video shows ▶ over its thumbnail. **Open original** (or the thumbnail) opens the file in an Orca tab.

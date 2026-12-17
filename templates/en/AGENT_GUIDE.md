@@ -13,6 +13,14 @@ python .rnote/rnote.py show          # details of the newest version (show v003 
 
 Check the history first so you don't repeat an attempt that already failed.
 
+## When a project holds several notes
+
+If the top `.rnote/notes.json` lists other notes' folders, each folder is a separate research note (a paper each).
+For a note in a folder, that folder (where its `.rnote/` is) is the note's project root: `cd <folder>` and run every
+command there. The note's versions keep only the code inside its folder, and the top note leaves the other notes'
+folders out. Don't change other notes' folders. List them with `python .rnote/rnote.py note`; new notes are the
+researcher's call (`note new <folder> --title "..."`).
+
 ## A version opens as a draft and is locked when training starts
 
 A version is one round of "idea → change → experiment". It opens as a **draft**, and starting training with it **locks** it.

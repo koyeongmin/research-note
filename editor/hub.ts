@@ -53,6 +53,7 @@ import { countedPages, countedSpan, findMainTex, isMainTex, laidById, lengthFit,
 import { cleanHpPath, hpFormat, parseHparams, type HpEntry, type HpFile } from '../src/hparams'
 import { builtinSkillText, parseSkill, SKILL_TEXT_EXT, skillFromFiles, skillMarkdown, stageSkill, type Skill } from '../src/skills'
 import { listZip, readZipTexts, writeZip, ZIP_MAX_BYTES } from './zip'
+import { noteDirProblem, noteLabel, suggestNoteDir } from '../src/notes'
 import { allTasks, defaultTaskFile, fillAgent, PLACE_STAGE, stageTaskIds, type SkillTask, type TaskPlace } from '../src/skill-tasks'
 import { canvasSize, edgeRefusal, newNodeId, placeNodes, removeNode } from '../src/flow'
 import { DOCKER_SCRIPT, dockerScriptTemplate, runnerProblem, runnerStart, type DockerContainer, type DockerImage, type ScriptUse } from '../src/runner'
@@ -166,6 +167,10 @@ const ui = {
   /** Codex's models as this computer's Codex lists them (the server helper's list wins). */
   codexLocal: [] as ModelOption[],
   notice: null as null | { tone: 'info' | 'error'; text: string; undo?: boolean },
+  /** "New note": the form's title and folder (folder '' follows the title), or null when closed. */
+  noteForm: null as null | { title: string; dir: string; error: string; busy: boolean },
+  /** New notes this screen queued for the server helper: request id → folder to open once made. */
+  noteWait: new Map<string, string>(),
   /** A reset waiting for "really?" (inline, since isolated frames may not show confirm()). */
   confirm: null as null | ResetKind,
   /** What a reset removed, for its Undo (Orca keeps no undo history for custom editors). */
@@ -310,6 +315,7 @@ function applyDoc(doc: Doc, outside: boolean): void {
       ui.started = !isPristine(hub)
     }
     const told = outside && noticeHelperOutcomes(before, hub)
+    if (outside) noteOutcomes()
     // a new answer in the conversation ends the wait (the chat itself shows it)
     const answers = (x: Hub) => x.design.chat.filter((m) => m.role !== 'me').length
     const answered = outside && answers(hub) > answers(before)
@@ -383,7 +389,7 @@ async function ask(task: Task): Promise<void> {
   ui.fallback = null
   ui.notice = null
   try {
-    const r = await orca.plugin.request('agent.ask', { agent, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt })
+    const r = await orca.plugin.request('agent.ask', { agent, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt, dir: hub.dir })
     if (r.ok) ui.notice = { tone: 'info', text: t('h.ask.sent', { agent: name }) }
     else if (helperReady()) queueRequest(agent, prompt, choice)
     else ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
@@ -419,7 +425,7 @@ async function chatTurn(fresh = false): Promise<void> {
   ui.thinking = { agent, at: Date.now() }
   render()
   try {
-    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt })
+    const r = await orca.plugin.request('chat.send', { agent, chat, prompt, model: choice.model, effort: choice.effort, note: hub.createdAt, dir: hub.dir })
     if (r.ok) {
       ui.launched.set(chat, { agent, at: Date.now() })
     } else if (helperReady()) {
@@ -1686,7 +1692,7 @@ function records(): Records | null {
   const rec = bundle ? { bundle, summaries: summarize(bundle.versions, bundle.runs), table: hparamTableOf(bundle.versions, bundle.runs) } : null
   recCache = { text: hub.records, rec }
   // the panel and status bar list a remote project's versions from what the note reports
-  if (rec) orca.plugin.request('bundle.report', { versions: rec.summaries }).catch(() => {})
+  if (rec) orca.plugin.request('bundle.report', { versions: rec.summaries, dir: hub.dir, notes: hub.notes }).catch(() => {})
   return rec
 }
 
@@ -1699,10 +1705,11 @@ function reportOverview(): void {
     overviewTimer = null
     if (ui.status !== 'ok') return
     const overview = hubOverview(hub, records()?.summaries ?? [])
-    const text = JSON.stringify(overview)
+    // the notes list rides along: the panel lists a remote project's notes from it
+    const text = JSON.stringify([overview, hub.dir, hub.notes])
     if (text === overviewSent) return
     overviewSent = text
-    orca.plugin.request('bundle.report', { overview }).catch(() => { overviewSent = '' })
+    orca.plugin.request('bundle.report', { overview, dir: hub.dir, notes: hub.notes }).catch(() => { overviewSent = '' })
   }, 1500)
 }
 
@@ -1851,7 +1858,7 @@ async function versionAction(a: { from?: string; discard?: string }): Promise<vo
   render()
   try {
     await session?.flush().catch(() => {})
-    const r = await orca.plugin.request('version.draft', { ...a, note: hub.createdAt })
+    const r = await orca.plugin.request('version.draft', { ...a, note: hub.createdAt, dir: hub.dir })
     if (r.ok) {
       ui.newVer = null
       ui.discardAsk = false
@@ -1990,7 +1997,7 @@ function pendingConfirm(id: string): HTMLElement {
 /** Opens a run's image or video (under .rnote/media/) in an Orca tab, through the worker. */
 async function openMedia(path: string): Promise<string | null> {
   try {
-    const r = await orca.plugin.request('media.open', { path })
+    const r = await orca.plugin.request('media.open', { path, dir: hub.dir })
     return r.opened ? null : r.reason ?? ''
   } catch (e) {
     return e instanceof Error ? e.message : String(e)
@@ -2225,7 +2232,7 @@ async function startTraining(version = ''): Promise<void> {
   }
   try {
     await session?.flush().catch(() => {})
-    const r = await orca.plugin.request('job.start', { command, ...job, note: hub.createdAt })
+    const r = await orca.plugin.request('job.start', { command, ...job, note: hub.createdAt, dir: hub.dir })
     if (r.ok) {
       ui.notice = { tone: 'info', text: t('h.run.started', { id: r.id ?? '' }) }
       f.title = ''
@@ -2308,7 +2315,7 @@ async function loadContainers(): Promise<void> {
   ui.containers = { list: ui.containers?.list ?? [], from: ui.containers?.from ?? 'here', loading: true }
   render()
   try {
-    const r = await orca.plugin.request('docker.containers')
+    const r = await orca.plugin.request('docker.containers', { dir: hub.dir })
     ui.containers = r.remote ? { list: [], from: 'helper' } : { list: r.containers, from: 'here', ...(r.error ? { error: r.error } : {}) }
   } catch (e) {
     ui.containers = { list: [], from: 'here', error: message(e) }
@@ -2452,7 +2459,7 @@ async function loadHparams(): Promise<void> {
   ui.hpLoading = true
   render()
   try {
-    const r = await orca.plugin.request('hparams.read', { file: hub.runner.config, note: hub.createdAt })
+    const r = await orca.plugin.request('hparams.read', { file: hub.runner.config, note: hub.createdAt, dir: hub.dir })
     ui.hpFrom = r.remote ? 'helper' : 'here'
     ui.hp = r.ok ? r.hparams ?? null : null
     ui.hpError = r.ok || r.remote ? '' : r.reason ?? ''
@@ -2494,7 +2501,7 @@ async function saveHparams(): Promise<boolean> {
   render()
   try {
     await session?.flush().catch(() => {})
-    const r = await orca.plugin.request('hparams.write', { file: f.file, edits, mtime: f.mtime, note: hub.createdAt })
+    const r = await orca.plugin.request('hparams.write', { file: f.file, edits, mtime: f.mtime, note: hub.createdAt, dir: hub.dir })
     if (r.ok && r.hparams) {
       ui.hp = r.hparams
       ui.hpEdits.clear()
@@ -3411,7 +3418,7 @@ function paperPdfPath(): string {
 async function openPaperPdf(path: string): Promise<void> {
   ui.pdfMsg = ''
   try {
-    const r = await orca.plugin.request('paper.pdf', { path })
+    const r = await orca.plugin.request('paper.pdf', { path, dir: hub.dir })
     if (!r.opened) ui.pdfMsg = r.reason || t('h.final.notOpened')
   } catch (e) {
     ui.pdfMsg = e instanceof Error ? e.message : String(e)
@@ -3694,6 +3701,7 @@ function header(): HTMLElement {
         ? input('title', hub.title, t('h.titlePlaceholder'), (v) => update((d) => { d.title = v }), { class: 'title', 'aria-label': t('h.titlePlaceholder') })
         : h('div', { class: 'title appname' }, t('h.title')),
       ui.started ? taskButton('title') : null,
+      notePick(),
       h(
         'div',
         { class: 'agentpick', role: 'group', 'aria-label': t('h.agentPick') },
@@ -3707,6 +3715,7 @@ function header(): HTMLElement {
       button(t('lang.toggle'), toggleLang, 'btn small', { title: t('lang.toggleHint'), 'aria-label': t('lang.toggleHint') })
     ),
     modelRow(),
+    noteFormRow(),
     titleCandidates(),
     h(
       'div',
@@ -3727,6 +3736,142 @@ function header(): HTMLElement {
       h('span', { class: 'muted small' }, t('h.progress', prog), ' · ', t('h.saveHint'))
     )
   )
+}
+
+// ------------------------------------------------------------------ several notes (src/notes.ts)
+
+/** The project's notes (when it has more than this one) and "New note". */
+function notePick(): HTMLElement {
+  const several = hub.notes.length > 1 || !!hub.dir
+  return h(
+    'div',
+    { class: 'notepick' },
+    several
+      ? h(
+          'select',
+          {
+            class: 'notesel',
+            title: t('h.note.pick'),
+            'aria-label': t('h.note.pick'),
+            onchange: (e: Event) => {
+              const sel = e.target as HTMLSelectElement
+              const dir = sel.value
+              sel.value = hub.dir
+              if (dir !== hub.dir) void openNoteDir(dir)
+            }
+          },
+          (hub.notes.some((n) => n.dir === hub.dir) ? hub.notes : [...hub.notes, { dir: hub.dir, title: hub.title, createdAt: hub.createdAt }]).map((n) =>
+            h('option', { value: n.dir, selected: n.dir === hub.dir }, `${noteLabel(n.dir === hub.dir ? { dir: n.dir, title: hub.title } : n, t('h.note.top'))}${n.dir ? ` · ${n.dir}/` : ''}`)
+          )
+        )
+      : null,
+    button(t('h.note.new'), () => { ui.noteForm = ui.noteForm ? null : { title: '', dir: '', error: '', busy: false }; render() }, `btn small ${ui.noteForm ? 'on' : ''}`, { title: t('h.note.newTip'), 'aria-expanded': ui.noteForm ? 'true' : 'false' })
+  )
+}
+
+async function openNoteDir(dir: string): Promise<void> {
+  try {
+    const r = await orca.plugin.request('note.open', { dir })
+    if (!r.opened) ui.notice = { tone: 'error', text: r.reason ?? t('h.note.openFailed') }
+  } catch (e) {
+    ui.notice = { tone: 'error', text: message(e) }
+  }
+  render()
+}
+
+/** The "New note" form: a title and the folder (made if missing; an existing code folder is fine). */
+function noteFormRow(): HTMLElement | null {
+  const f = ui.noteForm
+  if (!f) return null
+  const taken = hub.notes.map((n) => n.dir)
+  const dir = f.dir || suggestNoteDir(f.title, taken)
+  const problem = noteDirProblem(dir, taken)
+  const create = async () => {
+    // typing doesn't re-render: the folder as it is now
+    const dir = f.dir || suggestNoteDir(f.title, taken)
+    const problem = noteDirProblem(dir, taken)
+    if (problem) {
+      f.error = t(`h.note.p.${problem}` as MessageKey, { dir })
+      render()
+      return
+    }
+    if (f.busy) return
+    f.busy = true
+    f.error = ''
+    render()
+    try {
+      const r = await orca.plugin.request('note.create', { dir, title: f.title.trim() })
+      if (!r.ok) f.error = r.reason ?? t('h.note.openFailed')
+      else {
+        ui.noteForm = null
+        ui.notice = { tone: 'info', text: r.queued ? t('h.note.queued', { dir }) : t('h.note.made', { dir }) }
+      }
+    } catch (e) {
+      f.error = message(e)
+    }
+    if (ui.noteForm) ui.noteForm.busy = false
+    render()
+  }
+  return h(
+    'div',
+    { class: 'noteform' },
+    h('div', { class: 'muted small' }, t('h.note.formHelp')),
+    h(
+      'div',
+      { class: 'nrow' },
+      input('note:title', f.title, t('h.note.titlePh'), (v) => {
+        f.title = v
+        if (f.dir) return
+        // typing doesn't re-render: the suggested folder follows the title in place
+        const next = suggestNoteDir(v, taken)
+        const el = app.querySelector<HTMLInputElement>('[data-focus="note:dir"]')
+        if (el) el.placeholder = next
+        const where = app.querySelector<HTMLElement>('.noteform .nwhere')
+        if (where) where.textContent = t('h.note.where', { path: `${next}/` })
+      }, { class: 'ntitle', 'aria-label': t('h.note.titlePh') }),
+      input('note:dir', f.dir, dir, (v) => { f.dir = v.trim() }, { class: 'ndir mono', 'aria-label': t('h.note.dirPh'), onchange: () => render() }),
+      button(f.busy ? t('h.note.making') : t('h.note.create'), () => void create(), 'btn primary small', { disabled: (!!problem && !!f.dir) || f.busy }),
+      button(t('h.note.cancel'), () => { ui.noteForm = null; render() }, 'btn small')
+    ),
+    problem && f.dir ? h('div', { class: 'warnline small' }, t(`h.note.p.${problem}` as MessageKey, { dir })) : h('div', { class: 'muted small mono nwhere' }, t('h.note.where', { path: `${dir}/` })),
+    f.error ? h('div', { class: 'warnline small' }, f.error) : null
+  )
+}
+
+/** A remote project's new note, waiting in the worker: queued here for the server helper. */
+async function pickPendingNote(): Promise<void> {
+  if (ui.status !== 'ok' || ui.readOnly || !sawFile) return
+  let note: { dir: string; title: string } | null = null
+  try {
+    note = (await orca.plugin.request('note.pending')).note
+  } catch {
+    return
+  }
+  if (!note) return
+  if (!helperReady()) {
+    ui.notice = { tone: 'error', text: t('h.note.noHelper') }
+    render()
+    return
+  }
+  const id = newId('q')
+  const made = note
+  update((d) => {
+    d.requests.push({ id, agent: 'note', prompt: made.dir, status: 'pending', createdAt: new Date().toISOString(), nonce: hub.helper?.nonce ?? '', handledAt: '', error: '', kind: 'note', note: made })
+  }, true)
+  ui.noteWait.set(id, made.dir)
+  ui.notice = { tone: 'info', text: t('h.note.queued', { dir: made.dir }) }
+  render()
+}
+
+/** The helper made (or couldn't make) a note this screen queued: open it, or say why. */
+function noteOutcomes(): void {
+  for (const [id, dir] of ui.noteWait) {
+    const r = hub.requests.find((x) => x.id === id)
+    if (!r || r.status === 'pending') continue
+    ui.noteWait.delete(id)
+    if (r.status === 'sent') void openNoteDir(dir)
+    else ui.notice = { tone: 'error', text: t('h.note.failed', { dir, error: r.error || r.status }) }
+  }
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -4097,7 +4242,9 @@ async function boot(): Promise<void> {
   // a file dropped beside the skill drop zone must not replace the editor with the file
   for (const ev of ['dragover', 'drop']) document.addEventListener(ev, (e) => e.preventDefault())
   // the panel's "view" on a version opens the note here, on that version
-  orca.plugin.on('dashboard.select', ({ id }) => {
+  orca.plugin.on('dashboard.select', ({ id, dir }) => {
+    // another note's version (each note is its own tab)
+    if ((dir ?? '') !== hub.dir) return
     ui.stage = 'experiment'
     ui.vsel = id ?? ''
     render()
@@ -4133,6 +4280,9 @@ async function boot(): Promise<void> {
   document.addEventListener('pointerup', () => { keepCanvasSize(); saveView() }, true)
   reportSeen()
   s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })
+  // a remote project's new note, asked for in the panel, waits for an open note to queue it
+  orca.plugin.on('note.pending', () => void pickPendingNote())
+  void pickPendingNote()
 }
 
 void boot()

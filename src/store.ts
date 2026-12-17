@@ -7,6 +7,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { agentGuideEn, agentGuideKo, agentRulesEn, agentRulesKo, paperGuideEn, paperGuideKo, rnotePy } from './generated/assets'
 import { encodeHub, HUB_FILE, hubTemplate, JOB_ID_RE, normalizeHub, type Hub, type JobStart } from './hub'
 import type { Lang } from './i18n'
+import { cleanNoteDir, encodeNotes, normNotes, noteDirProblem, NOTES_FILE, type NoteEntry } from './notes'
 import { builtinSkillText, type SkillStage } from './skills'
 import { applyHparams, cleanHpPath, hpFormat, HP_CANDIDATES, HP_DIRS, HP_MAX_BYTES, type HpFile } from './hparams'
 import { DOCKER_IMAGES_FORMAT, DOCKER_PS_FORMAT, parseDockerContainers, parseDockerImages, type DockerContainer, type DockerImage } from './runner'
@@ -342,18 +343,30 @@ export async function setup(root: string, opts: { agentFiles: boolean; lang?: La
   await writeSkillFiles(root, lang)
   if (!(await exists(join(p.base, '.gitignore')))) await writeAtomic(join(p.base, '.gitignore'), GITIGNORE)
   await writeBundle(root)
-  if (opts.agentFiles) {
-    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-      const file = join(root, name)
-      let current: string | null = null
-      try {
-        current = await fs.readFile(file, 'utf8')
-      } catch {
-        current = null
-      }
-      const next = withRules(current, lang)
-      if (next !== current) await writeAtomic(file, next)
+  if (opts.agentFiles) await writeRules(root, lang)
+}
+
+/** Puts the rules block into the project's CLAUDE.md and AGENTS.md (made when missing). */
+export async function writeRules(root: string, lang: Lang): Promise<void> {
+  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+    const file = join(root, name)
+    let current: string | null = null
+    try {
+      current = await fs.readFile(file, 'utf8')
+    } catch {
+      current = null
     }
+    const next = withRules(current, lang)
+    if (next !== current) await writeAtomic(file, next)
+  }
+}
+
+/** The language the project's tools were set up in (its agent guide's), or null without one. */
+export async function toolsLang(root: string): Promise<Lang | null> {
+  try {
+    return isKo(await fs.readFile(paths(root).guide, 'utf8')) ? 'ko' : 'en'
+  } catch {
+    return null
   }
 }
 
@@ -651,4 +664,72 @@ export async function updateHub(root: string, change: (hub: Hub) => void): Promi
   await fs.writeFile(tmp, encodeHub(hub))
   await fs.rename(tmp, file)
   return true
+}
+
+// ------------------------------------------------------------------ several notes (src/notes.ts)
+
+/** A note's folder on disk: the project's root, or its folder in the project (null: not a folder a
+ *  note can be in). */
+export function noteRoot(projectRoot: string, dir: unknown): string | null {
+  const d = cleanNoteDir(dir)
+  if (d === null) return null
+  return d ? join(projectRoot, ...d.split('/')) : projectRoot
+}
+
+/** The registry: the notes in folders of the project (not the top one). */
+export async function readNotes(projectRoot: string): Promise<NoteEntry[]> {
+  try {
+    return normNotes(JSON.parse(await fs.readFile(join(paths(projectRoot).base, NOTES_FILE), 'utf8'))).filter((n) => n.dir)
+  } catch {
+    return []
+  }
+}
+
+/** Every note of the project whose file is there: the top one first, then the registry's, each
+ *  with the title its file has now. */
+export async function listNotes(projectRoot: string): Promise<NoteEntry[]> {
+  const out: NoteEntry[] = []
+  const top = await readHub(projectRoot)
+  if (top) out.push({ dir: '', title: top.title.trim(), createdAt: top.createdAt })
+  for (const n of await readNotes(projectRoot)) {
+    const root = noteRoot(projectRoot, n.dir)
+    const hub = root ? await readHub(root) : null
+    if (hub) out.push({ dir: n.dir, title: hub.title.trim() || n.title, createdAt: hub.createdAt || n.createdAt })
+  }
+  return out
+}
+
+export class NoteError extends Error {
+  constructor(public code: 'bad' | 'taken' | 'nested') {
+    super(code)
+  }
+}
+
+/**
+ * Starts a note in a folder of the project: the folder (an existing one keeps its files, which
+ * become the note's code), its .rnote/ with rnote.py, the guides and the note file (its folder
+ * and title), and the registry entry. A folder that holds a note, or sits in or around another
+ * note's folder, is refused.
+ */
+export async function createNote(projectRoot: string, req: { dir: string; title: string }, lang: Lang = 'ko', now = new Date()): Promise<NoteEntry> {
+  const registered = await readNotes(projectRoot)
+  const problem = noteDirProblem(req.dir, registered.map((n) => n.dir))
+  if (problem) throw new NoteError(problem)
+  const dir = cleanNoteDir(req.dir)!
+  const root = noteRoot(projectRoot, dir)!
+  if (await exists(paths(root).hub)) throw new NoteError('taken')
+  await fs.mkdir(root, { recursive: true })
+  // a link must not take the note out of the project
+  const [real, top] = await Promise.all([fs.realpath(root), fs.realpath(projectRoot)])
+  if (!real.startsWith(top + sep)) throw new NoteError('bad')
+  const title = req.title.trim().slice(0, 200)
+  const createdAt = now.toISOString()
+  await fs.mkdir(paths(root).base, { recursive: true })
+  await fs.writeFile(paths(root).hub, `${hubTemplate(createdAt, { dir, title })}\n`, { flag: 'wx' })
+  await setup(root, { agentFiles: false, lang })
+  await fs.mkdir(join(root, 'paper'), { recursive: true })
+  const entry: NoteEntry = { dir, title, createdAt }
+  await fs.mkdir(paths(projectRoot).base, { recursive: true })
+  await writeAtomic(join(paths(projectRoot).base, NOTES_FILE), encodeNotes([...(await readNotes(projectRoot)), entry]))
+  return entry
 }

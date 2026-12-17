@@ -12,6 +12,7 @@ import { cleanChoice, encodeModelList, type ModelChoice, type ModelOption } from
 import { AGENTS, type AgentId } from './prompts'
 import type { HpFile } from './hparams'
 import { parseDockerContainers, type DockerImage } from './runner'
+import type { NoteEntry } from './notes'
 import { promises as fs } from 'node:fs'
 import * as store from './store'
 
@@ -19,10 +20,14 @@ import * as store from './store'
 export type Launch = (agent: AgentId, prompt: string, choice: ModelChoice) => Promise<string | void>
 /** Starts a training run (rnote.py run) in the project; resolves to its job id. */
 export type StartJob = (command: string, job: JobStart) => Promise<string>
+/** Where this note is in the project and what notes the project has (stamped into the file), and
+ *  how to start a new one there (a `note` request). */
+export type NotePlace = { dir: string; notes: NoteEntry[]; create?: (note: { dir: string; title: string }) => Promise<void> }
 
 const isJob = (r: AgentRequest) => r.kind === 'job'
 const isHparams = (r: AgentRequest) => r.kind === 'hparams'
 const isVersion = (r: AgentRequest) => r.kind === 'version'
+const isNote = (r: AgentRequest) => r.kind === 'note'
 
 /** The config the note names (or one found), as the helper stamps it; null when there is none. */
 async function hparamsStamp(root: string, file: string): Promise<HpFile | null> {
@@ -64,8 +69,10 @@ export async function helperPass(
   /** The server's docker images, stamped so the PC can offer them (null: unknown, keep the stamp). */
   dockerImages: DockerImage[] | null = null,
   /** `docker ps -a` output (store.dockerPs), stamped as this project's container list (null: keep). */
-  dockerPs: string | null = null
-): Promise<{ launched: number; wrote: boolean }> {
+  dockerPs: string | null = null,
+  /** The note's folder and the project's notes (none: leave what the file says). */
+  place?: NotePlace
+): Promise<{ launched: number; wrote: boolean; notes?: boolean }> {
   let hub = await store.readHub(root)
   if (!hub) return { launched: 0, wrote: false }
   // the note shows the records it carries: put them there when it has none yet
@@ -91,12 +98,14 @@ export async function helperPass(
     (dockerImages !== null && JSON.stringify(hub.helper.dockerImages ?? []) !== JSON.stringify(dockerImages)) ||
     JSON.stringify(hub.helper.hparams ?? null) !== JSON.stringify(hparams) ||
     (containers !== null && JSON.stringify(hub.helper.dockerContainers ?? []) !== JSON.stringify(containers))
-  if (!pending.length && !stale) return { launched: 0, wrote: false }
+  const placeStale = !!place && (hub.dir !== place.dir || JSON.stringify(hub.notes) !== JSON.stringify(place.notes))
+  if (!pending.length && !stale && !placeStale) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
+  let createdNote = false
   for (const r of pending) {
     handled.add(r.id)
-    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : AGENTS.includes(r.agent as AgentId)
+    const valid = isJob(r) ? !!r.job && !!startJob : isHparams(r) ? !!r.hparams : isVersion(r) ? !!r.version : isNote(r) ? !!r.note && !!place?.create : AGENTS.includes(r.agent as AgentId)
     if (!valid || !requestRunnable(r, nonce, now())) {
       outcomes.set(r.id, { status: 'expired', error: '' })
       continue
@@ -118,6 +127,16 @@ export async function helperPass(
         outcomes.set(r.id, { status: 'sent', error: '' })
       } catch (e) {
         outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 1500) })
+      }
+      continue
+    }
+    if (isNote(r)) {
+      try {
+        await place!.create!(r.note!)
+        createdNote = true
+        outcomes.set(r.id, { status: 'sent', error: '' })
+      } catch (e) {
+        outcomes.set(r.id, { status: 'failed', error: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
       }
       continue
     }
@@ -164,6 +183,11 @@ export async function helperPass(
     if (hparams) h.helper.hparams = hparams
     const ctrs = containers ?? prevContainers
     if (ctrs.length) h.helper.dockerContainers = ctrs
+    if (place) {
+      h.dir = place.dir
+      h.notes = place.notes
+    }
   })
-  return { launched: [...outcomes.values()].filter((o) => o.status === 'sent').length, wrote }
+  const launched = pending.filter((r) => !isNote(r) && outcomes.get(r.id)?.status === 'sent').length
+  return { launched, wrote, ...(createdNote ? { notes: true } : {}) }
 }

@@ -13,6 +13,7 @@ import {
   env,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   on,
@@ -31,6 +32,7 @@ import {
 import { fmtValue, parseTime, statusLabel } from './format'
 import { LANG_KEY, resolveLang, setLang, t, type Lang, type MessageKey } from './i18n'
 import type { ProjectState } from './model'
+import { noteDirProblem, noteLabel, suggestNoteDir } from './notes'
 import { overviewEmpty, type HubOverview } from './overview'
 import './protocol'
 
@@ -100,6 +102,112 @@ const openHub = (created = false) =>
     if (r.opened) set(hubFail, r.manual ? { reason: r.reason ?? '', manual: r.manual, opened: true } : null)
     else set(hubFail, { reason: r.reason ?? t('p.openFailed'), ...(r.manual ? { manual: r.manual } : {}), ...(r.detail ? { detail: r.detail } : {}) })
   })
+
+// ------------------------------------------------------------------ several notes
+// A project may hold several notes, one per folder. The list shows them when there is more than one;
+// the one picked is what the overview, the status bar and "Open" follow.
+
+type NoteForm = { open: boolean; title: string; dir: string; error: string }
+const noteForm = atom<NoteForm>({ open: false, title: '', dir: '', error: '' })
+
+const pickNote = (dir: string) =>
+  runBusy(async () => {
+    const r = await plugin.request('note.open', { dir })
+    if (!r.opened) set(error, r.reason ?? t('p.openFailed'))
+    await reload()
+  })
+
+const createNote = (taken: string[]) =>
+  runBusy(async () => {
+    const f = read(noteForm)
+    const dir = f.dir.trim() || suggestNoteDir(f.title, taken)
+    const problem = noteDirProblem(dir, taken)
+    if (problem) {
+      set(noteForm, { ...f, error: t(`w.note.${problem}` as MessageKey, { dir }) })
+      return
+    }
+    const r = await plugin.request('note.create', { dir, title: f.title.trim() })
+    if (!r.ok) {
+      set(noteForm, { ...f, error: r.reason ?? t('p.openFailed') })
+      return
+    }
+    set(noteForm, { open: false, title: '', dir: '', error: '' })
+    set(noteMade, r.queued ? t('p.notes.queued', { dir }) : null)
+    await reload()
+  })
+
+/** Said once after a server project's note was queued for the server helper. */
+const noteMade = atom<string | null>(null)
+
+function Notes({ s }: { s: Extract<ProjectState, { kind: 'ok' | 'remote' }> }) {
+  const f = read(noteForm)
+  const made = read(noteMade)
+  const several = s.notes.length > 1 || !!s.dir
+  const taken = s.notes.map((n) => n.dir)
+  const dir = f.dir.trim() || suggestNoteDir(f.title, taken)
+  const problem = f.dir.trim() ? noteDirProblem(dir, taken) : ''
+  const list = s.notes.some((n) => n.dir === s.dir) ? s.notes : [...s.notes, { dir: s.dir, title: '', createdAt: '' }]
+  return (
+    <Stack gap="sm">
+      {several ? (
+        <List label={t('p.notes.title')}>
+          {list.map((n) => (
+            <ListItem
+              key={n.dir || '.'}
+              icon={n.dir ? 'folder' : 'book'}
+              title={noteLabel(n, t('p.notes.top'))}
+              description={n.dir ? `${n.dir}/` : t('p.notes.topDesc')}
+              current={n.dir === s.dir}
+              disabled={read(busy)}
+              onPress={() => (n.dir === s.dir ? openHub() : pickNote(n.dir))}
+            />
+          ))}
+        </List>
+      ) : null}
+      {made ? (
+        <Callout tone="neutral" icon="info">
+          <Text size="sm">{made}</Text>
+        </Callout>
+      ) : null}
+      {f.open ? (
+        <Card title={t('p.notes.new')} description={t('p.notes.newDesc')}>
+          <Stack gap="sm">
+            <Input label={t('p.notes.titleLabel')} value={f.title} placeholder={t('p.notes.titlePh')} maxLength={200} onChange={(v) => set(noteForm, { ...read(noteForm), title: v, error: '' })} />
+            <Input
+              label={t('p.notes.dirLabel')}
+              value={f.dir}
+              placeholder={dir}
+              maxLength={200}
+              invalid={!!problem}
+              onChange={(v) => set(noteForm, { ...read(noteForm), dir: v, error: '' })}
+              onSubmit={() => createNote(taken)}
+            />
+            <Text size="xs" muted>
+              {problem ? t(`w.note.${problem}` as MessageKey, { dir }) : t('p.notes.where', { path: `${dir}/` })}
+            </Text>
+            {f.error ? (
+              <Callout tone="warning" icon="warning">
+                <Text size="sm">{f.error}</Text>
+              </Callout>
+            ) : null}
+            <Row gap="xs">
+              <Button size="sm" icon="add" onPress={() => createNote(taken)} disabled={read(busy) || !!problem}>
+                {t('p.notes.create')}
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => set(noteForm, { open: false, title: '', dir: '', error: '' })}>
+                {t('p.notes.cancel')}
+              </Button>
+            </Row>
+          </Stack>
+        </Card>
+      ) : (
+        <Button size="sm" variant="outline" icon="add" onPress={() => { set(noteMade, null); set(noteForm, { open: true, title: '', dir: '', error: '' }) }} disabled={read(busy)}>
+          {t('p.notes.new')}
+        </Button>
+      )}
+    </Stack>
+  )
+}
 
 function HubCard({ hasNote }: { hasNote: boolean }) {
   const fail = read(hubFail)
@@ -326,6 +434,7 @@ export default function Panel() {
         </Stack>
       ) : null}
       {s?.kind === 'remote' || s?.kind === 'ok' ? <HubCard hasNote={!!s.overview} /> : null}
+      {s?.kind === 'remote' || (s?.kind === 'ok' && s.initialized) ? <Notes s={s} /> : null}
       {s?.kind === 'remote' ? <Remote s={s} /> : null}
       {s?.kind === 'ok' ? (
         <Stack gap="md">

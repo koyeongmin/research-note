@@ -9,6 +9,7 @@
 // conversation in its own memory: later turns send nothing but the message, through the file.
 import { designSkill, encodeHub, flowStages, HUB_FILE, ideaPending, legacyFields, type Hub } from './hub'
 import type { Lang } from './i18n'
+import { cleanNoteDir } from './notes'
 import type { Skill, SkillStage } from './skills'
 import { fillAgent, findTask, isTaskFile } from './skill-tasks'
 
@@ -186,10 +187,36 @@ const NOTE_RE = /^[0-9TZ:.-]{10,40}$/
  * project (whose note has another createdAt) stops before writing anything there.
  */
 function noteGuard(hub: Hub, lang: Lang): string {
-  if (!hub.createdAt) return ''
-  return lang === 'ko'
+  const place = notePlace(hub, lang)
+  if (!hub.createdAt) return place
+  const check = lang === 'ko'
     ? `먼저 확인: 이 요청은 createdAt이 "${hub.createdAt}"인 연구노트에서 왔어요. 이 프로젝트의 ${PATH}에서 createdAt이 다르면(비어 있는 건 괜찮아요) 다른 프로젝트의 요청이니, 어떤 파일도 고치지 말고 "다른 프로젝트의 연구노트 요청이라 멈췄어요"라고만 알리고 끝내요. 파일이 아예 없을 때도 마찬가지예요.`
     : `Check first: this request comes from the research note whose createdAt is "${hub.createdAt}". If ${PATH} in this project has a different createdAt (empty is fine), the request belongs to another project: change no file, just say "Stopped: this request is for another project's research note", and finish. Do the same if the file doesn't exist.`
+  return place ? `${place}\n${check}` : check
+}
+
+/** The other notes' folders of the project (each its own note), for "leave them alone". */
+function siblingDirs(hub: Hub): string[] {
+  const mine = cleanNoteDir(hub.dir) ?? ''
+  return hub.notes.map((n) => cleanNoteDir(n.dir)).filter((d): d is string => !!d && d !== mine)
+}
+
+/**
+ * Where the note lives. The agent starts at the project folder, but a note in a folder of it keeps
+ * its .rnote/, code and paper there: every path in the prompt is that folder's, so it works there.
+ */
+function notePlace(hub: Hub, lang: Lang): string {
+  const dir = cleanNoteDir(hub.dir)
+  const others = siblingDirs(hub).map((d) => `${d}/`).join(', ')
+  if (!dir) {
+    if (!others) return ''
+    return lang === 'ko'
+      ? `이 프로젝트에는 다른 연구노트 폴더(${others})도 있어요. 각자의 노트이니 그 폴더의 파일은 읽기만 하고 고치지 마세요.`
+      : `This project also holds other research notes' folders (${others}). They are separate notes: read their files if useful, but don't change them.`
+  }
+  return lang === 'ko'
+    ? `이 연구노트는 프로젝트의 ${dir}/ 폴더에 있어요. 먼저 cd ${dir} 로 이동해서 모든 명령을 그 폴더에서 실행해요(명령마다 셸이 새로 시작되면 cd ${dir} && 를 앞에 붙여요). 아래의 .rnote/…, paper/…, 코드 경로는 모두 ${dir}/ 기준이고, 이 노트의 코드·버전·논문도 그 폴더 안의 것만이에요. ${dir}/ 바깥의 파일은 읽기만 하고${others ? `, 다른 노트 폴더(${others})는` : ''} 고치지 마세요.`
+    : `This research note lives in the project's ${dir}/ folder. First cd ${dir} and run every command there (if each command starts a new shell, prefix it with cd ${dir} && ). The .rnote/…, paper/… and code paths below are all relative to ${dir}/, and this note's code, versions and paper are only what is inside it. Read files outside ${dir}/ if useful, but don't change them${others ? ` (other notes live in ${others})` : ''}.`
 }
 
 /** The command the conversation's agent waits with; `after` is the message the launch answers. */
@@ -197,7 +224,8 @@ export function waitCommand(hub: Hub, agent: AgentId, lang: Lang): string {
   const after = lastMineId(hub)
   // Claude Code waits in the background (no tokens meanwhile), so one run may last ~2 hours
   const note = NOTE_RE.test(hub.createdAt) ? ` --note ${hub.createdAt}` : ''
-  return `python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${note}${after ? ` --after ${after}` : ''}${agent === 'claude' ? ' --minutes 110' : ''}`
+  const dir = cleanNoteDir(hub.dir)
+  return `${dir ? `cd ${dir} && ` : ''}python3 .rnote/agent/chat_wait.py --chat ${hub.design.chatId} --agent ${agent} --lang ${lang}${note}${after ? ` --after ${after}` : ''}${agent === 'claude' ? ' --minutes 110' : ''}`
 }
 
 /** How to run the wait: in the background where the agent supports it, so waiting costs nothing. */

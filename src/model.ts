@@ -3,6 +3,7 @@
 // `type` aliases (not interfaces) so they stay assignable to JSON in plugin requests.
 
 import type { HubOverview } from './overview'
+import type { NoteEntry } from './notes'
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
@@ -194,7 +195,7 @@ export type ProjectState =
   | { kind: 'unsupported'; name: string; reason: string; detail?: string }
   /** A workspace on another machine (SSH or a paired Orca server): the worker cannot read its
    *  disk, so versions are what the dashboard last read from the bundle file, if it was open. */
-  | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null; overview: HubOverview | null }
+  | { kind: 'remote'; name: string; workspaceId: string; versions: VersionSummary[] | null; reportedAt: number | null; overview: HubOverview | null; dir: string; notes: NoteEntry[] }
   | {
       kind: 'ok'
       name: string
@@ -207,6 +208,10 @@ export type ProjectState =
       error: string | null
       /** The research note in a few lines; null when the project has none yet. */
       overview: HubOverview | null
+      /** The note shown (its folder; '' the project's own) and every note of the project. `root`
+       *  and the rest are that note's. */
+      dir: string
+      notes: NoteEntry[]
     }
 
 /** Everything the dashboard needs to draw one version. */

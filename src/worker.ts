@@ -8,7 +8,7 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mediaPathOk } from './derive'
 import { statusLabel } from './format'
@@ -18,6 +18,7 @@ import { cleanHpEdit, cleanJobStart, cleanVersionAction, HUB_FILE, hubTemplate, 
 import type { DockerImage } from './runner'
 import type { ProjectState, VersionSummary } from './model'
 import { cleanOverview, hubOverview, type HubOverview } from './overview'
+import { cleanNoteDir, normNotes, noteDirProblem, noteHubPath, type NoteEntry } from './notes'
 import { applyChoice, cleanChoice, codexModelsFromCache, isDefault, type ModelChoice, type ModelOption } from './models'
 import { AGENT_NAME, AGENTS, LAUNCH_PROMPT_MAX, promptPointer, type AgentId } from './prompts'
 import './protocol'
@@ -31,11 +32,17 @@ type Project =
   | { kind: 'remote'; name: string; workspaceId: string; contextId?: string; guessed?: boolean; hostId?: string | null }
   | { kind: 'ok'; name: string; root: string; workspaceId: string }
 
-type Report = { versions: VersionSummary[] | null; at: number; overview?: HubOverview | null }
+type Report = { versions: VersionSummary[] | null; at: number; overview?: HubOverview | null; notes?: NoteEntry[] }
 
 const STATUS_ITEM = 'rnote'
 const SELECTED_KEY = 'selected'
-const REPORT_KEY = (workspaceId: string) => `report:${workspaceId}`
+/** What a remote note last reported, per note folder ('' keeps the key it had before notes). */
+const REPORT_KEY = (workspaceId: string, dir = '') => (dir ? `report:${workspaceId}:${dir}` : `report:${workspaceId}`)
+/** The note the panel shows and the status bar follows, per workspace (its folder). */
+const NOTE_KEY = (workspaceId: string) => `note:${workspaceId}`
+/** A remote project's new note waiting for an open note to queue it for the server helper. */
+const PENDING_NOTE_KEY = (workspaceId: string) => `pendingNote:${workspaceId}`
+const PENDING_NOTE_MS = 10 * 60 * 1000
 const HUB_PATH = `${store.DIR}/${HUB_FILE}`
 /** Set once the hub file is known to exist in a remote workspace, so later opens skip the terminal. */
 const HUB_KEY = (workspaceId: string) => `hub:${workspaceId}`
@@ -115,15 +122,15 @@ export async function resolveProject(orca: OrcaWorkerApi): Promise<Project> {
   return { kind: 'ok', name: row.name, root: row.path, workspaceId: row.id }
 }
 
-export async function projectState(project: Project, report?: Report | null): Promise<ProjectState> {
+export async function projectState(project: Project, report?: Report | null, dir = '', notes?: NoteEntry[]): Promise<ProjectState> {
   if (project.kind === 'remote') {
-    return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null, overview: cleanOverview(report?.overview) }
+    return { kind: 'remote', name: project.name, workspaceId: project.workspaceId, versions: report?.versions ?? null, reportedAt: report?.at ?? null, overview: cleanOverview(report?.overview), dir, notes: notes ?? [] }
   }
   if (project.kind === 'unsupported') {
     return project.detail ? { kind: 'unsupported', name: project.name, reason: project.reason, detail: project.detail } : { kind: 'unsupported', name: project.name, reason: project.reason }
   }
   if (project.kind !== 'ok') return project
-  const { root } = project
+  const root = store.noteRoot(project.root, dir) ?? project.root
   const initialized = await store.isInitialized(root)
   let versions: VersionSummary[] = []
   let error: string | null = null
@@ -143,13 +150,16 @@ export async function projectState(project: Project, report?: Report | null): Pr
     workspaceId: project.workspaceId,
     initialized,
     helperOutdated: initialized && (await store.helperOutdated(root)),
+    // the agent rules live at the top of the project, for every note
     agentFiles: {
-      claude: await store.hasRules(join(root, 'CLAUDE.md')),
-      agents: await store.hasRules(join(root, 'AGENTS.md'))
+      claude: await store.hasRules(join(project.root, 'CLAUDE.md')),
+      agents: await store.hasRules(join(project.root, 'AGENTS.md'))
     },
     versions,
     error,
-    overview: hub ? hubOverview(hub, versions) : null
+    overview: hub ? hubOverview(hub, versions) : null,
+    dir,
+    notes: notes ?? (await store.listNotes(project.root))
   }
 }
 
@@ -215,7 +225,7 @@ export default function activate(orca: OrcaWorkerApi): void {
    * agent.launch.before hook, which adds them to this launch only (a person's own launches are
    * never touched).
    */
-  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, root?: string): Promise<string> {
+  async function launchAgent(workspaceId: string, agent: AgentId, prompt: string, choice: ModelChoice, root?: string, base?: string): Promise<string> {
     // .rnote/agent/ holds what the agent may need (chat_wait.py for the design conversation)
     if (root) await store.prepareAgentDir(root)
     if (prompt.length > LAUNCH_PROMPT_MAX) {
@@ -223,7 +233,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       // the agent is told to read it. Without the project's disk (a remote one) this fails, and the
       // hub hands the request to the server's helper, which has it.
       if (!root) throw new Error(t('w.promptTooLong', { length: prompt.length }))
-      prompt = promptPointer(await store.writePromptFile(root, prompt), prompt)
+      // the agent starts at the top of the project: the path is from there (a note in a folder)
+      const file = await store.writePromptFile(root, prompt)
+      const from = base && base !== root ? relative(base, root).split(sep).join('/') : ''
+      prompt = promptPointer(from ? `${from}/${file}` : file, prompt)
     }
     const c = cleanChoice(agent, choice)
     const entry = { agent, workspaceId, choice: c, at: Date.now() }
@@ -260,20 +273,45 @@ export default function activate(orca: OrcaWorkerApi): void {
     setLang(resolveLang(await orca.storage.get(LANG_KEY), Intl.DateTimeFormat().resolvedOptions().locale))
   }
 
-  async function reportFor(project: Project): Promise<Report | null> {
+  async function reportFor(project: Project, dir = ''): Promise<Report | null> {
     if (project.kind !== 'remote') return null
-    const hit = reports.get(project.workspaceId)
+    const key = REPORT_KEY(project.workspaceId, dir)
+    const hit = reports.get(key)
     if (hit) return hit
-    const stored = (await orca.storage.get(REPORT_KEY(project.workspaceId))) as Report | null
+    const stored = (await orca.storage.get(key)) as Report | null
     const ok = !!stored && typeof stored === 'object' && (Array.isArray(stored.versions) || !!stored.overview)
     if (!ok) return null
-    const report: Report = { versions: Array.isArray(stored.versions) ? stored.versions : null, at: Number(stored.at) || 0, overview: cleanOverview(stored.overview) }
-    reports.set(project.workspaceId, report)
+    const report: Report = { versions: Array.isArray(stored.versions) ? stored.versions : null, at: Number(stored.at) || 0, overview: cleanOverview(stored.overview), notes: normNotes(stored.notes) }
+    reports.set(key, report)
     return report
   }
 
+  /** The project's notes: on this computer from its disk; a remote one's as its notes last said. */
+  async function notesOf(project: Project): Promise<NoteEntry[]> {
+    if (project.kind === 'ok') return store.listNotes(project.root)
+    if (project.kind !== 'remote') return []
+    return normNotes(await orca.storage.get(`notes:${project.workspaceId}`))
+  }
+
+  /** The note the person picked in this workspace (its folder), if it is still one of its notes. */
+  async function selectedDir(project: Project, notes?: NoteEntry[]): Promise<string> {
+    if (project.kind !== 'ok' && project.kind !== 'remote') return ''
+    const dir = cleanNoteDir(await orca.storage.get(NOTE_KEY(project.workspaceId))) ?? ''
+    if (!dir) return ''
+    const list = notes ?? (await notesOf(project))
+    // a remote project whose notes aren't known yet keeps the pick
+    return list.some((n) => n.dir === dir) || (project.kind === 'remote' && !list.length) ? dir : ''
+  }
+
   async function stateOf(project: Project): Promise<ProjectState> {
-    return projectState(project, await reportFor(project))
+    const notes = await notesOf(project)
+    const dir = await selectedDir(project, notes)
+    return projectState(project, await reportFor(project, dir), dir, notes)
+  }
+
+  /** The folder of the focused project's picked note on this disk. */
+  async function noteDirOf(project: Extract<Project, { kind: 'ok' }>): Promise<string> {
+    return store.noteRoot(project.root, await selectedDir(project)) ?? project.root
   }
 
   async function refreshStatusBar(project: Project): Promise<void> {
@@ -301,7 +339,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         }
         orca.panels.post('history.changed', { root })
-        if (lastProject.kind === 'ok' && lastProject.root === root) await refreshStatusBar(lastProject)
+        if (lastProject.kind === 'ok' && root.startsWith(lastProject.root)) await refreshStatusBar(lastProject)
       })()
     }, 250)
   }
@@ -338,7 +376,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     await applyLang()
     const project = await resolveProject(orca)
     lastProject = project
-    if (project.kind === 'ok') startWatch(project.root, await store.hasDir(project.root))
+    if (project.kind === 'ok') {
+      const root = await noteDirOf(project)
+      startWatch(root, await store.hasDir(root))
+    }
     return project
   }
 
@@ -363,10 +404,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const project = await current()
     let r: { opened: boolean; reason?: string }
+    const dir = await selectedDir(project)
     if (project.kind === 'remote') {
       // the versions came from the note there, so it exists: just open it
       try {
-        await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: HUB_PATH }))
+        await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: noteHubPath(dir) }))
         r = { opened: true }
       } catch (e) {
         r = { opened: false, reason: message(e) }
@@ -374,7 +416,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } else {
       r = await openHub()
     }
-    if (r.opened) orca.panels.post('dashboard.select', { id: selected })
+    if (r.opened) orca.panels.post('dashboard.select', { id: selected, dir })
     return r.reason ? { opened: r.opened, reason: r.reason } : { opened: r.opened }
   }
 
@@ -455,6 +497,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function openHub(created = false): Promise<HubOpen> {
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { opened: false, reason: notLocal(project) }
+    const dir = await selectedDir(project)
+    if (dir) return openNote(project, dir)
     const attempts: Attempt[] = []
     try {
       if (project.kind === 'ok') {
@@ -496,27 +540,48 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   }
 
-  /**
-   * The note the request came from is the focused project's own (same `createdAt`). The editor
-   * doesn't know its workspace, and an agent starts in the focused one: should they differ, the
-   * request must not run there. Only checkable on this computer's disk; remote prompts carry the
-   * same check for the agent to make.
-   */
-  async function otherProject(project: Project, note: string | undefined): Promise<string | null> {
-    if (project.kind !== 'ok' || !note) return null
-    const hub = await store.readHub(project.root)
-    return !hub || (hub.createdAt && hub.createdAt !== note) ? t('w.otherProject', { name: project.name }) : null
+  /** Opens a note in a folder of the project (its file is there: the folder's note was started
+   *  with "New note"). */
+  async function openNote(project: Extract<Project, { kind: 'ok' | 'remote' }>, dir: string): Promise<HubOpen> {
+    const attempts: Attempt[] = []
+    if (project.kind === 'ok') {
+      const root = store.noteRoot(project.root, dir)
+      if (!root || !(await store.readHub(root))) return { opened: false, reason: t('w.noteMissing', { dir }) }
+      if (await store.isInitialized(root)) await store.writeBundle(root).catch(() => false)
+      startWatch(root, true)
+    }
+    try {
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: noteHubPath(dir) }), attempts)
+    } catch (e) {
+      return { opened: false, reason: message(e), detail: diagnostics(project, attempts) }
+    }
+    return { opened: true }
   }
 
-  async function askAgent(agent: AgentId, prompt: string, choice: ModelChoice, note?: string): Promise<{ ok: boolean; reason?: string; detail?: string }> {
+  /**
+   * The note the request came from (its folder `dir`) is one of the focused project's (same
+   * `createdAt`). The editor doesn't know its workspace, and an agent starts in the focused one:
+   * should they differ, the request must not run there. Only checkable on this computer's disk;
+   * remote prompts carry the same check for the agent to make. Resolves to that note's folder on
+   * this disk, or why not.
+   */
+  async function noteFor(project: Extract<Project, { kind: 'ok' }>, note: string | undefined, dir: unknown): Promise<{ root: string } | { reason: string }> {
+    const root = store.noteRoot(project.root, dir ?? '')
+    if (!root) return { reason: t('w.otherProject', { name: project.name }) }
+    if (!note) return { root }
+    const hub = await store.readHub(root)
+    return !hub || (hub.createdAt && hub.createdAt !== note) ? { reason: t('w.otherProject', { name: project.name }) } : { root }
+  }
+
+  async function askAgent(agent: AgentId, prompt: string, choice: ModelChoice, note?: string, dir?: string): Promise<{ ok: boolean; reason?: string; detail?: string }> {
     if (!AGENTS.includes(agent)) return { ok: false, reason: `unknown agent: ${String(agent)}` }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, note)
-    if (other) return { ok: false, reason: other }
+    const at = project.kind === 'ok' ? await noteFor(project, note, dir) : null
+    if (at && 'reason' in at) return { ok: false, reason: at.reason }
     const attempts: Attempt[] = []
     try {
-      await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice, project.kind === 'ok' ? project.root : undefined), attempts)
+      await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, prompt, choice, at?.root, project.kind === 'ok' ? project.root : undefined), attempts)
       return { ok: true }
     } catch (e) {
       const reason = project.kind === 'remote' && project.guessed
@@ -526,7 +591,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  type ChatSend = { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string; note?: string }
+  type ChatSend = { agent: AgentId; chat: string; prompt: string; model?: string; effort?: string; note?: string; dir?: string }
 
   /**
    * The first turn of a design conversation: an agent starts with the whole context. Later turns
@@ -539,11 +604,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!CHAT_ID_RE.test(chat)) return { ok: false, reason: 'bad conversation id' }
     const project = await current()
     if (project.kind === 'no-workspace' || project.kind === 'unsupported') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, input.note)
-    if (other) return { ok: false, reason: other }
+    const at = project.kind === 'ok' ? await noteFor(project, input.note, input.dir) : null
+    if (at && 'reason' in at) return { ok: false, reason: at.reason }
     const attempts: Attempt[] = []
     try {
-      const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }, project.kind === 'ok' ? project.root : undefined), attempts)
+      const terminalId = await withWorkspace(project, 'agent.launch', (workspaceId) => launchAgent(workspaceId, agent, input.prompt, { model: input.model ?? '', effort: input.effort ?? '' }, at?.root, project.kind === 'ok' ? project.root : undefined), attempts)
       return { ok: true, terminalId }
     } catch (e) {
       const reason = project.kind === 'remote' && project.guessed
@@ -598,74 +663,74 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true }
   })
 
-  orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort, note }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }, note))
-  orca.panels.handle('job.start', async ({ command, title, version, gpu, docker, note }) => {
+  orca.panels.handle('agent.ask', async ({ agent, prompt, model, effort, note, dir }) => askAgent(agent, prompt, { model: model ?? '', effort: effort ?? '' }, note, dir))
+  orca.panels.handle('job.start', async ({ command, title, version, gpu, docker, note, dir }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
     if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, note)
-    if (other) return { ok: false, reason: other }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
     const job = cleanJobStart({ title, version, gpu, docker })
     // a run script file on the server may start a run with no command of its own
     if (!job || (!String(command ?? '').trim() && !job.docker?.scriptFile)) return { ok: false, reason: t('w.job.bad') }
     try {
-      const id = await store.startJob(project.root, String(command ?? ''), job)
-      log(`job ${id} started in ${project.root}`)
+      const id = await store.startJob(at.root, String(command ?? ''), job)
+      log(`job ${id} started in ${at.root}`)
       return { ok: true, id }
     } catch (e) {
       const failed = e instanceof store.JobStartError && e.code === 'failed'
       return { ok: false, reason: failed ? (e as Error).message : jobError(e), ...(failed ? { failed } : {}) }
     }
   })
-  orca.panels.handle('version.draft', async ({ from, discard, note }) => {
+  orca.panels.handle('version.draft', async ({ from, discard, note, dir }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
     if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, note)
-    if (other) return { ok: false, reason: other }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
     const action = cleanVersionAction(discard ? 'discard' : 'new', { from, discard })
     if (!action) return { ok: false, reason: 'bad version id' }
     try {
-      const id = await store.draftVersion(project.root, { ...action, author: 'user' })
-      await store.writeBundle(project.root)
+      const id = await store.draftVersion(at.root, { ...action, author: 'user' })
+      await store.writeBundle(at.root)
       return { ok: true, id }
     } catch (e) {
       return { ok: false, reason: message(e) }
     }
   })
 
-  orca.panels.handle('hparams.read', async ({ file, note }) => {
+  orca.panels.handle('hparams.read', async ({ file, note, dir }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
     if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, note)
-    if (other) return { ok: false, reason: other }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
     try {
-      const hp = await store.readHparams(project.root, file ?? '')
+      const hp = await store.readHparams(at.root, file ?? '')
       return hp ? { ok: true, hparams: hp } : { ok: true }
     } catch (e) {
       return { ok: false, reason: hparamsError(e) }
     }
   })
-  orca.panels.handle('hparams.write', async ({ file, edits, mtime, note }) => {
+  orca.panels.handle('hparams.write', async ({ file, edits, mtime, note, dir }) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true }
     if (project.kind !== 'ok') return { ok: false, reason: notLocal(project) }
-    const other = await otherProject(project, note)
-    if (other) return { ok: false, reason: other }
+    const at = await noteFor(project, note, dir)
+    if ('reason' in at) return { ok: false, reason: at.reason }
     const hp = cleanHpEdit({ file, edits, mtime })
     if (!hp) return { ok: false, reason: t('w.hp.bad') }
     try {
-      return { ok: true, hparams: await store.writeHparams(project.root, hp.file, hp.edits, hp.mtime) }
+      return { ok: true, hparams: await store.writeHparams(at.root, hp.file, hp.edits, hp.mtime) }
     } catch (e) {
       return { ok: false, reason: hparamsError(e), ...(e instanceof store.HparamsError && e.code === 'changed' ? { changed: true } : {}) }
     }
   })
-  orca.panels.handle('docker.containers', async () => {
+  orca.panels.handle('docker.containers', async (input) => {
     const project = await current()
     if (project.kind === 'remote') return { ok: false, remote: true, containers: [] }
     if (project.kind !== 'ok') return { ok: false, containers: [], error: notLocal(project) }
-    const r = await store.dockerContainers(project.root)
+    const r = await store.dockerContainers(store.noteRoot(project.root, input.dir ?? '') ?? project.root)
     return { ok: !r.error, containers: r.containers, ...(r.error ? { error: r.error } : {}) }
   })
   orca.panels.handle('docker.images', async () => {
@@ -679,41 +744,47 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('project.setup', async ({ agentFiles }) => {
     const project = await requireLocal()
-    await store.setup(project.root, { agentFiles, lang: getLang() })
-    startWatch(project.root, true)
+    const root = await noteDirOf(project)
+    // the agent rules go at the top of the project, whichever note is set up
+    await store.setup(root, { agentFiles: agentFiles && root === project.root, lang: getLang() })
+    if (agentFiles && root !== project.root) await store.writeRules(project.root, getLang())
+    startWatch(root, true)
     await refreshStatusBar(project)
     return stateOf(project)
   })
 
   orca.panels.handle('version.detail', async ({ id }) => {
     const project = await requireLocal()
-    return store.versionDetail(project.root, id ?? null)
+    return store.versionDetail(await noteDirOf(project), id ?? null)
   })
 
   orca.panels.handle('version.update', async ({ id, status, result }) => {
     const project = await requireLocal()
-    await store.updateVersion(project.root, id, { status, result })
+    await store.updateVersion(await noteDirOf(project), id, { status, result })
     return stateOf(project)
   })
 
   orca.panels.handle('dashboard.open', async ({ id }) => openDashboard(id))
 
   // an image or video a run kept: only a path under .rnote/media/, and locally only a file there
-  orca.panels.handle('media.open', async ({ path }) => {
+  orca.panels.handle('media.open', async ({ path, dir }) => {
     if (!mediaPathOk(path)) return { opened: false, reason: t('w.mediaBad') }
+    const folder = cleanNoteDir(dir ?? '')
+    if (folder === null) return { opened: false, reason: t('w.mediaBad') }
     const project = await current()
     if (project.kind !== 'ok' && project.kind !== 'remote') return { opened: false, reason: notLocal(project) }
     if (project.kind === 'ok') {
+      const root = store.noteRoot(project.root, folder)!
       try {
-        const base = (await realpath(join(project.root, store.DIR, 'media'))) + sep
-        const file = join(project.root, ...path.split('/'))
+        const base = (await realpath(join(root, store.DIR, 'media'))) + sep
+        const file = join(root, ...path.split('/'))
         if (!(await realpath(file)).startsWith(base) || !(await stat(file)).isFile()) return { opened: false, reason: t('w.mediaBad') }
       } catch {
         return { opened: false, reason: t('w.mediaMissing') }
       }
     }
     try {
-      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path }))
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: folder ? `${folder}/${path}` : path }))
       return { opened: true }
     } catch (e) {
       return { opened: false, reason: message(e) }
@@ -721,21 +792,24 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // the paper's PDF: a .pdf inside the project (not under .rnote/), and locally only a file there
-  orca.panels.handle('paper.pdf', async ({ path }) => {
+  orca.panels.handle('paper.pdf', async ({ path, dir }) => {
     if (!paperPdfPathOk(path)) return { opened: false, reason: t('w.pdfBad') }
+    const folder = cleanNoteDir(dir ?? '')
+    if (folder === null) return { opened: false, reason: t('w.pdfBad') }
     const project = await current()
     if (project.kind !== 'ok' && project.kind !== 'remote') return { opened: false, reason: notLocal(project) }
     if (project.kind === 'ok') {
+      const root = store.noteRoot(project.root, folder)!
       try {
-        const base = (await realpath(project.root)) + sep
-        const file = await realpath(join(project.root, ...path.split('/')))
+        const base = (await realpath(root)) + sep
+        const file = await realpath(join(root, ...path.split('/')))
         if (!file.startsWith(base) || file.startsWith(join(base, store.DIR) + sep) || !(await stat(file)).isFile()) return { opened: false, reason: t('w.pdfBad') }
       } catch {
         return { opened: false, reason: t('w.pdfMissing') }
       }
     }
     try {
-      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path }))
+      await withWorkspace(project, 'editor.open', (workspaceId) => orca.host.call('editor.open', { workspaceId, path: folder ? `${folder}/${path}` : path }))
       return { opened: true }
     } catch (e) {
       return { opened: false, reason: message(e) }
@@ -750,21 +824,88 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { id: selected }
   })
 
-  orca.panels.handle('bundle.report', async ({ versions, overview }) => {
+  orca.panels.handle('bundle.report', async ({ versions, overview, dir, notes }) => {
     const project = await current()
     if (project.kind !== 'remote') return { ok: true } // local projects are read from disk
+    const folder = cleanNoteDir(dir ?? '')
+    if (folder === null) return { ok: false }
     // the note reports its versions when its records change, and its overview when the note does
-    const before = await reportFor(project)
+    const before = await reportFor(project, folder)
     const report: Report = {
       versions: Array.isArray(versions) ? versions : before?.versions ?? null,
       at: Date.now(),
       overview: overview !== undefined ? cleanOverview(overview) : before?.overview ?? null
     }
-    reports.set(project.workspaceId, report)
-    await orca.storage.set(REPORT_KEY(project.workspaceId), report)
+    reports.set(REPORT_KEY(project.workspaceId, folder), report)
+    await orca.storage.set(REPORT_KEY(project.workspaceId, folder), report)
+    // the notes the server helper wrote into it: the panel lists them
+    if (Array.isArray(notes)) await orca.storage.set(`notes:${project.workspaceId}`, normNotes(notes))
     orca.panels.post('history.changed', { root: project.workspaceId })
     await refreshStatusBar(project)
     return { ok: true }
+  })
+
+  // ---------------------------------------------------------------- several notes
+  // A project may hold several notes, one per folder (src/notes.ts). The panel lists them; the
+  // one picked is what it shows, what the status bar follows and what "Open" opens.
+
+  orca.panels.handle('note.open', async ({ dir }) => {
+    const folder = cleanNoteDir(dir)
+    if (folder === null) return { opened: false, reason: t('w.noteBad') }
+    const project = await current()
+    if (project.kind !== 'ok' && project.kind !== 'remote') return { opened: false, reason: notLocal(project) }
+    await orca.storage.set(NOTE_KEY(project.workspaceId), folder)
+    const r = folder ? await openNote(project, folder) : await openHub()
+    await current() // watch the note now picked
+    orca.panels.post('history.changed', { root: project.workspaceId })
+    await refreshStatusBar(project)
+    return r.reason ? { opened: r.opened, reason: r.reason } : { opened: r.opened }
+  })
+
+  /**
+   * "New note": here, the folder and its note are made and opened at once. A project on another
+   * computer can't be written from here: the note open there queues it for the server helper
+   * (it asks with `note.pending`), which makes it and the note then opens the new one.
+   */
+  orca.panels.handle('note.create', async ({ dir, title }) => {
+    const project = await current()
+    if (project.kind !== 'ok' && project.kind !== 'remote') return { ok: false, reason: notLocal(project) }
+    const folder = cleanNoteDir(dir)
+    const notes = await notesOf(project)
+    const problem = folder === null ? 'bad' : noteDirProblem(folder, notes.map((n) => n.dir))
+    if (problem) return { ok: false, reason: t(`w.note.${problem}` as MessageKey, { dir: String(dir ?? '') }) }
+    const name = String(title ?? '').trim().slice(0, 200)
+    if (project.kind === 'ok') {
+      try {
+        await store.createNote(project.root, { dir: folder!, title: name }, getLang())
+      } catch (e) {
+        return { ok: false, reason: e instanceof store.NoteError ? t(`w.note.${e.code}` as MessageKey, { dir: folder! }) : message(e) }
+      }
+      await orca.storage.set(NOTE_KEY(project.workspaceId), folder!)
+      const r = await openNote(project, folder!)
+      await current()
+      orca.panels.post('history.changed', { root: project.workspaceId })
+      await refreshStatusBar(project)
+      return r.opened ? { ok: true, dir: folder! } : { ok: false, reason: r.reason }
+    }
+    await orca.storage.set(PENDING_NOTE_KEY(project.workspaceId), { dir: folder!, title: name, at: Date.now() })
+    // the note open (or the project's, opened now) picks it up
+    const r = await openHub()
+    orca.panels.post('note.pending', {})
+    return r.opened ? { ok: true, queued: true, dir: folder! } : { ok: false, reason: r.reason ?? t('w.cannotOpen') }
+  })
+
+  /** A remote project's new note, waiting: handed once to the note that asks (it queues it). */
+  orca.panels.handle('note.pending', async () => {
+    const project = await current()
+    if (project.kind !== 'remote') return { note: null }
+    const key = PENDING_NOTE_KEY(project.workspaceId)
+    const p = (await orca.storage.get(key)) as { dir?: unknown; title?: unknown; at?: unknown } | null
+    if (!p) return { note: null }
+    await orca.storage.set(key, null)
+    const folder = cleanNoteDir(p.dir)
+    if (!folder || Date.now() - Number(p.at) > PENDING_NOTE_MS) return { note: null }
+    return { note: { dir: folder, title: typeof p.title === 'string' ? p.title : '' } }
   })
 
   orca.commands.register('rnote.open', async () => {
@@ -774,8 +915,10 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.commands.register('rnote.setup', async () => {
     const project = await requireLocal()
-    await store.setup(project.root, { agentFiles: true, lang: getLang() })
-    startWatch(project.root, true)
+    const root = await noteDirOf(project)
+    await store.setup(root, { agentFiles: root === project.root, lang: getLang() })
+    if (root !== project.root) await store.writeRules(project.root, getLang())
+    startWatch(root, true)
     await refreshStatusBar(project)
     return t('w.setupDone', { name: project.name })
   })
@@ -799,6 +942,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return imagesCache
   }
 
+  /** Each note's folder → its project's folder and its own folder name there. */
+  const helperNotes = new Map<string, { base: string; dir: string }>()
+
   function helperSchedule(root: string, workspaceId: string): void {
     const prev = helperDebounce.get(root)
     if (prev) clearTimeout(prev)
@@ -806,9 +952,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       root,
       setTimeout(() => {
         helperDebounce.delete(root)
-        Promise.all([codexModels(), helperImages()])
-          .then(([models, docker]) =>
-            helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root), PLUGIN_VERSION, () => Date.now(), models, async (command, job) => {
+        const at = helperNotes.get(root) ?? { base: root, dir: '' }
+        Promise.all([codexModels(), helperImages(), store.listNotes(at.base)])
+          .then(([models, docker, notes]) =>
+            helperPass(root, (agent, prompt, choice) => launchAgent(workspaceId, agent, prompt, choice, root, at.base), PLUGIN_VERSION, () => Date.now(), models, async (command, job) => {
               try {
                 const id = await store.startJob(root, command, job)
                 log(`helper: job ${id} started in ${root}`)
@@ -816,9 +963,21 @@ export default function activate(orca: OrcaWorkerApi): void {
               } catch (e) {
                 throw new Error(jobError(e))
               }
-            }, docker.images, docker.ps)
+            }, docker.images, docker.ps, {
+              dir: at.dir,
+              // a lone note in .rnote/ has no list to show
+              notes: notes.length > 1 || at.dir ? notes : [],
+              create: async (note) => {
+                await store.createNote(at.base, note, (await store.toolsLang(at.base)) ?? getLang())
+                log(`helper: started note ${note.dir} in ${at.base}`)
+              }
+            })
           )
-          .then((r) => (r.launched ? log(`helper: launched ${r.launched} agent request(s) in ${root}`) : undefined))
+          .then((r) => {
+            if (r.launched) log(`helper: launched ${r.launched} agent request(s) in ${root}`)
+            // a new note: watch it, and every note's list gains it
+            if (r.notes) setTimeout(() => void helperScan(), 200)
+          })
           .catch((e: unknown) => log(`helper ${root}: ${message(e)}`))
       }, 300)
     )
@@ -848,33 +1007,39 @@ export default function activate(orca: OrcaWorkerApi): void {
     const seen = new Set<string>()
     for (const w of rows) {
       if ((w.hostId && w.hostId !== 'local') || !w.path || isWslPath(w.path)) continue
-      seen.add(w.path)
-      // a pass now and then also re-reads the config an agent may have changed
-      if (helperWatches.has(w.path)) {
-        helperSchedule(w.path, w.id)
-        continue
+      // the project's own note, and each note in a folder of it
+      const roots = [{ root: w.path, dir: '' }, ...(await store.readNotes(w.path)).map((n) => ({ root: store.noteRoot(w.path, n.dir)!, dir: n.dir }))]
+      for (const { root, dir } of roots) {
+        seen.add(root)
+        helperNotes.set(root, { base: w.path, dir })
+        // a pass now and then also re-reads the config an agent may have changed
+        if (helperWatches.has(root)) {
+          helperSchedule(root, w.id)
+          continue
+        }
+        if (!(await store.hasDir(root))) continue
+        if (gen !== generation) return
+        if (helperWatches.has(root)) continue
+        try {
+          const watcher = watch(join(root, store.DIR), (_event, file) => {
+            if (String(file ?? '') === HUB_FILE) helperSchedule(root, w.id)
+          })
+          watcher.on('error', (e) => log(`helper watch ${root}: ${e.message}`))
+          helperWatches.set(root, watcher)
+        } catch (e) {
+          log(`helper cannot watch ${root}: ${message(e)}`)
+          continue
+        }
+        helperSchedule(root, w.id)
+        store.refreshChatWait(root).then((done) => (done ? log(`helper: updated chat_wait.py in ${root}`) : undefined)).catch((e: unknown) => log(`chat_wait.py ${root}: ${message(e)}`))
+        store.refreshTools(root).then((files) => (files.length ? log(`helper: updated ${files.length} rnote file(s) in ${root}`) : undefined)).catch((e: unknown) => log(`rnote tools ${root}: ${message(e)}`))
       }
-      if (!(await store.hasDir(w.path))) continue
-      if (gen !== generation) return
-      if (helperWatches.has(w.path)) continue
-      try {
-        const watcher = watch(join(w.path, store.DIR), (_event, file) => {
-          if (String(file ?? '') === HUB_FILE) helperSchedule(w.path, w.id)
-        })
-        watcher.on('error', (e) => log(`helper watch ${w.path}: ${e.message}`))
-        helperWatches.set(w.path, watcher)
-      } catch (e) {
-        log(`helper cannot watch ${w.path}: ${message(e)}`)
-        continue
-      }
-      helperSchedule(w.path, w.id)
-      store.refreshChatWait(w.path).then((done) => (done ? log(`helper: updated chat_wait.py in ${w.path}`) : undefined)).catch((e: unknown) => log(`chat_wait.py ${w.path}: ${message(e)}`))
-      store.refreshTools(w.path).then((files) => (files.length ? log(`helper: updated ${files.length} rnote file(s) in ${w.path}`) : undefined)).catch((e: unknown) => log(`rnote tools ${w.path}: ${message(e)}`))
     }
     for (const [root, watcher] of helperWatches) {
       if (seen.has(root)) continue
       watcher.close()
       helperWatches.delete(root)
+      helperNotes.delete(root)
     }
   }
 

@@ -169,18 +169,18 @@ def git_info(root: str, since_commit: Optional[str] = None) -> Optional[Dict[str
     info: Dict[str, Any] = {
         "commit": commit,
         "branch": _git(root, "rev-parse", "--abbrev-ref", "HEAD"),
-        "dirty": bool(_git(root, "status", "--porcelain", "--", ".", ":(exclude).rnote")),
+        "dirty": bool(_git(root, "status", "--porcelain", "--", *_scope(root))),
     }
     base = since_commit if since_commit and _git(root, "cat-file", "-e", f"{since_commit}^{{commit}}") is not None else None
     if base is None and commit:
         base = "HEAD"
     if base:
-        stat = _git(root, "diff", "--stat", base, "--", ".", ":(exclude).rnote")
-        names = _git(root, "diff", "--name-only", base, "--", ".", ":(exclude).rnote")
+        stat = _git(root, "diff", "--stat", base, "--", *_scope(root))
+        names = _git(root, "diff", "--name-only", base, "--", *_scope(root))
         info["base"] = base if base != "HEAD" else commit
         info["diffStat"] = (stat or "")[-4000:]
         info["changedFiles"] = [n for n in (names or "").splitlines() if n][:200]
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).rnote")
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", *_scope(root))
     if untracked:
         info["untrackedFiles"] = untracked.splitlines()[:100]
     return info
@@ -437,6 +437,93 @@ SNAP_FILE_MAX = 5 * 1024 * 1024  # bigger new files (data, checkpoints) stay out
 _GIT_WHO = {"GIT_AUTHOR_NAME": "rnote", "GIT_AUTHOR_EMAIL": "rnote@localhost",
             "GIT_COMMITTER_NAME": "rnote", "GIT_COMMITTER_EMAIL": "rnote@localhost"}
 
+# ---------------------------------------------------------------------------- several notes
+#
+# A project may hold several notes, one per folder (a paper each, say). The project's own note is
+# .rnote/ at the top; every other note is a folder with its own .rnote/, code and paper/, listed in
+# the top folder's .rnote/notes.json. A note's folder is its whole project: its versions keep and
+# restore only that folder's code, and the top note leaves the other notes' folders out.
+
+NOTES_FILE = "notes.json"
+NOTES_SCHEMA = "rnote.notes/1"
+NOTES_MAX = 50
+_NOTE_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+_NOTE_RESERVED = {".git", ".rnote", "node_modules", "__pycache__", "venv", ".venv", "site-packages"}
+
+
+def clean_note_dir(v: Any) -> Optional[str]:
+    """A note's folder relative to the project ('/'-separated), '' for the top note, or None when
+    it can't be one: up to three plain names, no '.'/'..', nothing hidden or reserved."""
+    if not isinstance(v, str):
+        return None
+    d = re.sub(r"/+$", "", re.sub(r"^\./+", "", v.strip().replace("\\", "/")))
+    if not d:
+        return ""
+    parts = d.split("/")
+    if len(parts) > 3 or any(not _NOTE_SEGMENT.match(x) or x in _NOTE_RESERVED or ".." in x or x.endswith(".") for x in parts):
+        return None
+    return "/".join(parts)
+
+
+def read_notes(root: str) -> List[Dict[str, str]]:
+    """The notes the project's registry lists (not the top one), cleaned."""
+    try:
+        data = _read_json(os.path.join(_dirs(root)["base"], NOTES_FILE))
+    except Exception:
+        return []
+    items = data.get("notes") if isinstance(data, dict) else data
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for x in items if isinstance(items, list) else []:
+        if not isinstance(x, dict):
+            continue
+        d = clean_note_dir(x.get("dir"))
+        if not d or d in seen:
+            continue
+        seen.add(d)
+        out.append({"dir": d, "title": str(x.get("title") or "")[:200], "createdAt": str(x.get("createdAt") or "")[:40]})
+        if len(out) >= NOTES_MAX:
+            break
+    return out
+
+
+def note_dir_problem(d: Optional[str], existing: List[str]) -> str:
+    """Why a new note can't go in `d`: bad, taken, nested; '' when it can."""
+    if not d:
+        return "bad"
+    for e in existing:
+        if not e:
+            continue
+        if e == d:
+            return "taken"
+        if d.startswith(e + "/") or e.startswith(d + "/"):
+            return "nested"
+    return ""
+
+
+def _scope(root: str) -> List[str]:
+    """The git pathspec of this note's code: its folder without .rnote/ and the other notes'
+    folders (the top note may hold them)."""
+    return [".", ":(exclude).rnote"] + [f":(exclude,literal){n['dir']}" for n in read_notes(root)]
+
+
+def _snap_ref(root: str, name: str) -> str:
+    """Where a snapshot is kept. A note below the repository's top (a folder of the project, or a
+    project inside a bigger repository) keeps its own under refs/rnote/at/<folder>/, so two notes'
+    v001 don't overwrite each other."""
+    prefix = (_git(root, "rev-parse", "--show-prefix") or "").strip().strip("/")
+    if not prefix:
+        return SNAP_REF + name
+    parts = []
+    for part in prefix.split("/"):
+        part = re.sub(r"[^A-Za-z0-9_.-]", "_", part).replace("..", "_")
+        if part.startswith("."):
+            part = "_" + part
+        if part.endswith(".lock") or part.endswith("."):
+            part += "_"
+        parts.append(part or "_")
+    return SNAP_REF + "at/" + "/".join(parts) + "/" + name
+
 
 def _git_env(root: str, env: Dict[str, str], *args: str) -> Optional[str]:
     try:
@@ -531,7 +618,7 @@ def _code_tree(root: str) -> Optional[Dict[str, Any]]:
         head = _git(root, "rev-parse", "--verify", "-q", "HEAD")
         if head and _git_env(root, env, "read-tree", head) is None:
             return None
-        others = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).rnote") or ""
+        others = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", *_scope(root)) or ""
         skipped = []
         for rel in [x for x in others.split("\0") if x]:
             try:
@@ -540,7 +627,7 @@ def _code_tree(root: str) -> Optional[Dict[str, Any]]:
             except OSError:
                 pass
         excludes = [f":(exclude,literal){rel}" for rel in skipped[:500]]
-        if _git_env(root, env, "add", "-A", "--", ".", ":(exclude).rnote", *excludes) is None:
+        if _git_env(root, env, "add", "-A", "--", *_scope(root), *excludes) is None:
             return None
         tree = _git_env(root, env, "write-tree")
         return {"tree": tree, "head": head, "skipped": skipped} if tree else None
@@ -558,9 +645,10 @@ def snapshot_code(root: str, name: str) -> Optional[Dict[str, Any]]:
         return None
     head = now["head"]
     commit = _git_env(root, _GIT_WHO, "commit-tree", now["tree"], "-m", f"rnote {name}", *(["-p", head] if head else []))
-    if not commit or _git(root, "update-ref", SNAP_REF + name, commit) is None:
+    ref = _snap_ref(root, name)
+    if not commit or _git(root, "update-ref", ref, commit) is None:
         return None
-    snap: Dict[str, Any] = {"ref": SNAP_REF + name, "commit": commit, "at": _now()}
+    snap: Dict[str, Any] = {"ref": ref, "commit": commit, "at": _now()}
     if now["skipped"]:
         snap["skipped"] = now["skipped"][:50]
     return snap
@@ -578,7 +666,7 @@ def code_changed_since(root: str, rec: Dict[str, Any]) -> bool:
     if now["tree"] == then:
         return False
     # the snapshot holds the whole repository; compare only this project's part of it
-    diff = _git(root, "diff", "--name-only", "--relative", then, now["tree"], "--", ".", ":(exclude).rnote")
+    diff = _git(root, "diff", "--name-only", "--relative", then, now["tree"], "--", *_scope(root))
     return bool(diff)
 
 
@@ -597,7 +685,7 @@ def restore_code(root: str, commit: str) -> Dict[str, Any]:
     os.remove(index)
     try:
         extra = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", "--relative",
-                     commit, backup["commit"], "--", ".", ":(exclude).rnote") or ""
+                     commit, backup["commit"], "--", *_scope(root)) or ""
         removed = 0
         for rel in [x for x in extra.split("\0") if x]:
             try:
@@ -605,7 +693,7 @@ def restore_code(root: str, commit: str) -> Dict[str, Any]:
                 removed += 1
             except OSError:
                 pass
-        if _git_env(root, {"GIT_INDEX_FILE": index}, "checkout", commit, "--", ".", ":(exclude).rnote") is None:
+        if _git_env(root, {"GIT_INDEX_FILE": index}, "checkout", commit, "--", *_scope(root)) is None:
             raise SystemExit(_say(f"코드를 되돌리지 못했어요. 지금 코드는 {backup['ref']}에 백업돼 있어요.",
                                   f"Could not restore the code. The current code is backed up at {backup['ref']}."))
     finally:
@@ -723,7 +811,7 @@ def draft_changes(root: str) -> str:
         tree = _code_tree(root)
         then_tree = _git(root, "rev-parse", "-q", "--verify", f"{commit}^{{tree}}")
         if tree and then_tree and tree["tree"] != then_tree:
-            stat = _git(root, "diff", "--stat", "--relative", then_tree, tree["tree"], "--", ".", ":(exclude).rnote")
+            stat = _git(root, "diff", "--stat", "--relative", then_tree, tree["tree"], "--", *_scope(root))
             if stat:
                 told = True
                 lines.append(_say(f"## 코드 ({parent} 학습 때와 비교, git diff {commit[:12]})", f"## Code (against {parent}'s training, git diff {commit[:12]})"))
@@ -5373,6 +5461,97 @@ def cmd_install(args: argparse.Namespace) -> None:
                "Open .rnote/project.rnote (the research note) in Orca and look at the Experiments tab.", args.lang))
 
 
+def project_top(root: str) -> str:
+    """The project a note belongs to: the folder whose .rnote/notes.json lists this one, else the
+    note's own folder (the top note)."""
+    root = os.path.abspath(root)
+    probe = os.path.dirname(root)
+    while True:
+        if os.path.isfile(os.path.join(probe, ".rnote", NOTES_FILE)):
+            rel = os.path.relpath(root, probe).replace(os.sep, "/")
+            if any(n["dir"] == rel for n in read_notes(probe)):
+                return probe
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return root
+        probe = parent
+
+
+def create_note(top: str, folder: str, title: str = "", lang: Optional[str] = None) -> str:
+    """Starts a note in a folder of the project (made when missing; one holding code is fine):
+    its research note file, the helper and guides in its .rnote/, and a line in the registry."""
+    top = os.path.abspath(top)
+    d = clean_note_dir(folder)
+    problem = note_dir_problem(d, [n["dir"] for n in read_notes(top)])
+    if not problem and os.path.exists(os.path.join(top, *d.split("/"), ".rnote", HUB_FILE)):
+        problem = "taken"
+    if problem:
+        raise SystemExit({
+            "bad": _say(f'"{folder}"은(는) 노트 폴더로 쓸 수 없어요. 영문·숫자·_·-·.로 된 프로젝트 안의 폴더(최대 3단계)를 적어 주세요.',
+                        f'"{folder}" can\'t be a note folder: use a folder inside the project made of letters, digits, _, - and . (up to 3 levels).', lang),
+            "taken": _say(f"{d}/ 에는 이미 연구노트가 있어요.", f"{d}/ already has a research note.", lang),
+            "nested": _say(f"{d}/ 은(는) 다른 노트 폴더와 겹쳐요.", f"{d}/ overlaps another note's folder.", lang),
+        }[problem])
+    target = os.path.join(top, *d.split("/"))
+    os.makedirs(target, exist_ok=True)
+    real_top = os.path.realpath(top)
+    if not os.path.realpath(target).startswith(real_top + os.sep):
+        raise SystemExit(_say(f"{d}/ 이(가) 프로젝트 바깥을 가리켜요.", f"{d}/ points outside the project.", lang))
+    os.makedirs(os.path.join(target, ".rnote"), exist_ok=True)
+    created = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    hub: Dict[str, Any] = {"schema": "rnote.project/1"}
+    if title.strip():
+        hub["title"] = title.strip()[:200]
+    hub.update({"createdAt": created, "dir": d})
+    fd = os.open(os.path.join(target, ".rnote", HUB_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(hub, ensure_ascii=False))
+    install(target, agent_files=False, lang=lang)
+    # a project's copy of this file has no templates beside it: the guides come from the top note
+    src, dst = _dirs(top)["base"], os.path.join(target, ".rnote")
+    for dirpath, _subdirs, files in os.walk(os.path.join(src, "skills")):
+        for name in files:
+            rel = os.path.relpath(os.path.join(dirpath, name), src)
+            if name.endswith(".md") and not os.path.exists(os.path.join(dst, rel)):
+                os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
+                shutil.copyfile(os.path.join(src, rel), os.path.join(dst, rel))
+    for name in ("AGENT_GUIDE.md", "PAPER_GUIDE.md"):
+        if os.path.exists(os.path.join(src, name)) and not os.path.exists(os.path.join(dst, name)):
+            shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
+    os.makedirs(os.path.join(target, "paper"), exist_ok=True)
+    notes = [n for n in read_notes(top) if n["dir"] != d] + [{"dir": d, "title": title.strip()[:200], "createdAt": created}]
+    _ensure(top)
+    _write_json(os.path.join(_dirs(top)["base"], NOTES_FILE), {"schema": NOTES_SCHEMA, "notes": notes[-NOTES_MAX:]})
+    return d
+
+
+def cmd_note(args: argparse.Namespace) -> None:
+    """Lists the project's notes, or starts one in a folder (rnote.py note new <folder>)."""
+    root = os.path.abspath(args.root)
+    top = project_top(root)
+    if args.action == "new":
+        if not args.dir:
+            raise SystemExit(_say("폴더를 적어 주세요: rnote.py note new <폴더> --title \"...\"",
+                                  "Give the folder: rnote.py note new <folder> --title \"...\"", args.lang))
+        d = create_note(top, args.dir, args.title or "", args.lang)
+        print(_say(f"{d}/ 에 새 연구노트를 만들었어요. Orca에서 {d}/.rnote/project.rnote 를 열거나 연구노트 패널에서 고르세요.",
+                   f"Started a research note in {d}/. Open {d}/.rnote/project.rnote in Orca, or pick it in the Research Note panel.", args.lang))
+        return
+    here = os.path.relpath(root, top).replace(os.sep, "/")
+    here = "" if here == "." else here
+    top_hub = _read_hub(top) or {}
+    rows = [("", str(top_hub.get("title") or ""))] if os.path.exists(_hub_path(top)) or os.path.isdir(_dirs(top)["base"]) else []
+    for n in read_notes(top):
+        hub = _read_hub(os.path.join(top, *n["dir"].split("/"))) or {}
+        rows.append((n["dir"], str(hub.get("title") or n["title"] or "")))
+    for d, title in rows:
+        mark = "*" if d == here else " "
+        where = f"{d}/" if d else _say("(프로젝트 폴더)", "(project folder)")
+        print(f"{mark} {where:<28} {title}")
+    if len(rows) <= 1:
+        print(_say("새 노트: rnote.py note new <폴더> --title \"...\"", "New note: rnote.py note new <folder> --title \"...\""))
+
+
 def cmd_bundle(args: argparse.Namespace) -> None:
     print(f"wrote {write_bundle(args.root)}")
 
@@ -5907,6 +6086,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--count-refs", choices=["yes", "no"], help="whether the references count toward the page limit (default no)")
     sp.add_argument("--count-appendix", choices=["yes", "no"], help="whether the appendix counts toward the page limit (default no)")
     sp.set_defaults(func=cmd_paper)
+
+    sp = sub.add_parser("note", help="the project's research notes (one per folder): list them, or start one with `note new <folder>`")
+    sp.add_argument("action", nargs="?", choices=["list", "new"], default="list")
+    sp.add_argument("dir", nargs="?", help="the new note's folder, inside the project (made when missing)")
+    sp.add_argument("--title", help="the new note's title")
+    sp.add_argument("--lang", choices=list(LANGS), help="the language of the new note's guides")
+    sp.set_defaults(func=cmd_note)
 
     sp = sub.add_parser("skill", help="the skill the AI follows in a tab of the research note (the researcher's own, else the built-in one); no tab: list them")
     sp.add_argument("stage", nargs="?", choices=list(SKILL_STAGES), help="design | experiment | analysis | paper | library")

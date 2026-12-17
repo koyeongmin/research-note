@@ -9,6 +9,8 @@ const base = {
   name: 'cifar-lab',
   root: '/home/me/cifar-lab',
   workspaceId: 'w1',
+  dir: '',
+  notes: [] as { dir: string; title: string; createdAt: string }[],
   helperOutdated: false,
   agentFiles: { claude: true, agents: true },
   error: null
@@ -59,19 +61,34 @@ export default defineCheck({
   noNote: { requests: { 'project.state': () => ({ ...base, initialized: false, versions: [], overview: null }) } },
   emptyNote: { requests: { 'project.state': () => ({ ...base, initialized: true, versions: [], overview: fresh }) } },
   remoteFresh: {
-    requests: { 'project.state': () => ({ kind: 'remote', name: 'gpu-project', workspaceId: 'w2', versions: null, reportedAt: null, overview: null }) }
+    requests: { 'project.state': () => ({ kind: 'remote', name: 'gpu-project', workspaceId: 'w2', versions: null, reportedAt: null, overview: null, dir: '', notes: [] }) }
   },
   remoteReported: {
     requests: {
       'project.state': () => ({
         kind: 'remote', name: 'gpu-project', workspaceId: 'w2',
-        versions: tracked.kind === 'ok' ? tracked.versions : [], reportedAt: 1764550000000, overview
+        versions: tracked.kind === 'ok' ? tracked.versions : [], reportedAt: 1764550000000, overview, dir: '', notes: []
       })
     }
   },
   tracked: { requests: { 'project.state': () => tracked } },
   trackedKorean: { requests: { 'project.state': () => tracked }, storage: { lang: 'ko' } },
   trackedEnglish: { requests: { 'project.state': () => tracked }, storage: { lang: 'en' } },
+  // two papers in one project: the second picked
+  severalNotes: {
+    requests: {
+      'project.state': () => ({
+        ...tracked,
+        dir: 'paper-b',
+        root: '/home/me/cifar-lab/paper-b',
+        notes: [
+          { dir: '', title: '소규모 데이터 증강 비교', createdAt: '2026-11-30T09:00:00+09:00' },
+          { dir: 'paper-b', title: '증강과 보정의 관계', createdAt: '2026-12-10T09:00:00+09:00' },
+          { dir: 'paper-c', title: '', createdAt: '2026-12-16T09:00:00+09:00' }
+        ]
+      })
+    }
+  },
   noNoteEnglish: {
     requests: { 'project.state': () => ({ ...base, initialized: false, versions: [], overview: null }) },
     storage: { lang: 'en' }

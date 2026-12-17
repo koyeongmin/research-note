@@ -12,5 +12,6 @@
 - 하이퍼파라미터는 config 파일 하나(예: `configs/train.yaml`)에 모으고 학습 코드가 그 파일을 읽게 한 뒤 `python .rnote/rnote.py config <경로>`로 등록한다. 사람이 연구노트에서 값을 보고 고친다.
 - 실험 결과가 나오면 `python .rnote/rnote.py update <버전> --status ... --result ...`로 같은 버전을 갱신한다.
 - 연구 중에 논문·자료를 참고했으면 `python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<어디서>" --what "<무엇에>"`로 남긴다(확인한 문헌만). 논문은 `.rnote/PAPER_GUIDE.md`를 따라 올라온 LaTeX 양식에 맞춰 쓴다.
+- 연구노트가 여러 개일 수 있다(논문마다 하나, `.rnote/notes.json`에 폴더 목록). 폴더에 있는 노트는 그 폴더가 하나의 프로젝트다: 그 노트의 일은 그 폴더 안에서 하고(`cd <폴더>` 뒤 `python .rnote/rnote.py ...`), 다른 노트의 폴더는 건드리지 않는다.
 - 자세한 규칙과 예시: `.rnote/AGENT_GUIDE.md`
 <!-- rnote:end -->

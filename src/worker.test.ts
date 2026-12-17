@@ -51,7 +51,7 @@ test('a remote workspace lists what the note reported and opens the note there',
   const host = hostFor(root, { hostId: 'runtime:gpu-server' })
   const worker = await mountWorker(main, { host })
   let state = await worker.request('project.state')
-  assert.deepEqual(state, { kind: 'remote', name: 'demo', workspaceId: 'list-1', versions: null, reportedAt: null, overview: null })
+  assert.deepEqual(state, { kind: 'remote', name: 'demo', workspaceId: 'list-1', versions: null, reportedAt: null, overview: null, dir: '', notes: [] })
   // the worker never touches a remote disk
   await assert.rejects(worker.request('project.setup', { agentFiles: true }))
   const versions = summarize([version(1), version(2)], [])
@@ -92,7 +92,7 @@ test('dashboard.open opens the research note at that version', async () => {
   const worker = await mountWorker(main, { host })
   assert.deepEqual(await worker.request('dashboard.open', { id: 'v001' }), { opened: true })
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'list-1', path: '.rnote/project.rnote' })
-  assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'dashboard.select', payload: { id: 'v001' } })
+  assert.deepEqual(worker.posts[worker.posts.length - 1], { event: 'dashboard.select', payload: { id: 'v001', dir: '' } })
   assert.deepEqual(await worker.request('dashboard.selected'), { id: 'v001' })
   // opening refreshes the records the note carries
   const hub = JSON.parse(await fs.readFile(join(root, '.rnote/project.rnote'), 'utf8'))
@@ -163,7 +163,7 @@ test('an unlisted workspace is treated as remote and opened by its context id', 
   })
   const worker = await mountWorker(main, { host })
   const state = await worker.request('project.state')
-  assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null, overview: null })
+  assert.deepEqual(state, { kind: 'remote', name: 'far-away', workspaceId: 'ctx-remote', versions: null, reportedAt: null, overview: null, dir: '', notes: [] })
   assert.deepEqual(await worker.request('dashboard.open', { id: null }), { opened: true })
   assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ctx-remote', path: '.rnote/project.rnote' })
   await worker.deactivate()

@@ -5,6 +5,7 @@
 // normalizeHub() turns any JSON into a complete Hub, and mergeHub() reconciles an outside write
 // (an agent, git, another editor) with unsaved edits in the tab.
 
+import { cleanNoteDir, normNotes, type NoteEntry } from './notes'
 import { encodeModelList, normModelList, type ModelOption } from './models'
 import type { Lang } from './i18n'
 import { encodeSkill, normSkills, SKILL_STAGES, stageSkill, type Skill, type SkillStage } from './skills'
@@ -416,8 +417,9 @@ export type AgentRequest = {
   /** The first turn of a design conversation (later turns reach its agent through the file); or
    *  `job`: start a training run, `prompt` being its command (no agent involved);
    *  `hparams`: change values in the config file, `prompt` being its path;
-   *  `version`: open a draft ("New version") or discard one, `prompt` being 'new' or 'discard'. */
-  kind?: 'chat' | 'job' | 'hparams' | 'version'
+   *  `version`: open a draft ("New version") or discard one, `prompt` being 'new' or 'discard';
+   *  `note`: start a new note in a folder of the project, `prompt` being its folder. */
+  kind?: 'chat' | 'job' | 'hparams' | 'version' | 'note'
   chat?: string
   /** For a job: what `rnote.py run` gets besides the command. */
   job?: JobStart
@@ -425,6 +427,8 @@ export type AgentRequest = {
   hparams?: HpEdit
   /** For version: the version to copy, or the draft to discard. */
   version?: VersionAction
+  /** For note: the new note's folder and title. */
+  note?: { dir: string; title: string }
   /** The terminal the agent was launched in, written by the helper. */
   terminalId?: string
 }
@@ -601,6 +605,11 @@ export type Hub = {
   analysis: Analysis
   /** The paper tab: its template, plan and sections (the text itself is LaTeX in the project). */
   paper: Paper
+  /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
+   *  of the project: written by the worker or server helper, which know where the file is (the
+   *  note itself is only handed its text). */
+  dir: string
+  notes: NoteEntry[]
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -729,6 +738,12 @@ function normRequest(v: unknown, i: number): AgentRequest | null {
     // a request whose version was dropped as malformed must not read back as "copy the newest"
     const va = o.version && typeof o.version === 'object' ? cleanVersionAction(r.prompt, o.version) : null
     if (va) r.version = va
+  }
+  if (o.kind === 'note') {
+    r.kind = 'note'
+    const n = obj(o.note)
+    const dir = cleanNoteDir(n.dir)
+    if (dir) r.note = { dir, title: str(n.title).trim().slice(0, 200) }
   }
   if (str(o.terminalId)) r.terminalId = str(o.terminalId)
   return r
@@ -909,6 +924,8 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     nextRun: null,
     analysis: emptyAnalysis(),
     paper: emptyPaper(),
+    dir: '',
+    notes: [],
     extra: {}
   }
 }
@@ -965,7 +982,9 @@ export function normalizeHub(input: unknown): Hub {
   hub.nextRun = normNextRun(o.nextRun)
   hub.analysis = normAnalysis(o.analysis)
   hub.paper = normPaper(o.paper)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper'].includes(k)) hub.extra[k] = v
+  hub.dir = cleanNoteDir(o.dir) ?? ''
+  hub.notes = normNotes(o.notes)
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'dir', 'notes'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1009,14 +1028,18 @@ export function encodeHub(hub: Hub): string {
   }
   const head: Record<string, unknown> = { schema: HUB_SCHEMA, title: hub.title }
   if (hub.titleCandidates.length) head.titleCandidates = hub.titleCandidates
+  if (hub.dir) tail.dir = hub.dir
+  if (hub.notes.length) tail.notes = hub.notes
   // the records last: one long line agents can skip
   const records = hub.records ? { records: hub.records } : {}
   return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra, ...records }, null, 2)}\n`
 }
 
-/** The tiny file the worker creates; the editor fills in the rest on first edit. */
-export function hubTemplate(createdAt = new Date().toISOString()): string {
-  return JSON.stringify({ schema: HUB_SCHEMA, createdAt })
+/** The tiny file the worker creates; the editor fills in the rest on first edit. A note in a
+ *  folder of the project says which (and its title, when it was started with one). */
+export function hubTemplate(createdAt = new Date().toISOString(), note?: { dir: string; title?: string }): string {
+  const dir = note ? cleanNoteDir(note.dir) : ''
+  return JSON.stringify({ schema: HUB_SCHEMA, ...(note?.title?.trim() ? { title: note.title.trim().slice(0, 200) } : {}), createdAt, ...(dir ? { dir } : {}) })
 }
 
 /** Nothing written yet: the editor shows the start screen. */
@@ -1158,6 +1181,8 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
       versions: mergeNotes(base.analysis.versions, outside.analysis.versions, mine.analysis.versions) as Record<string, VersionVerdict>
     },
     paper: mergePaper(base.paper, outside.paper, mine.paper),
+    dir: pick(base.dir, outside.dir, mine.dir),
+    notes: pick(base.notes, outside.notes, mine.notes),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

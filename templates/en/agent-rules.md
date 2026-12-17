@@ -12,5 +12,6 @@ This project records its experiment history, version by version, in `.rnote/`.
 - Gather hyperparameters into one config file (e.g. `configs/train.yaml`) that the training code reads, and register it with `python .rnote/rnote.py config <path>`. The person sees and changes the values in the research note.
 - When an experiment has a result, update the same version with `python .rnote/rnote.py update <version> --status ... --result ...`.
 - When you consult a paper or resource during the research, record it with `python .rnote/rnote.py ref add --title "..." --url "..." --research --where "<where>" --what "<what for>"` (verified literature only). Write the paper in the uploaded LaTeX template, following `.rnote/PAPER_GUIDE.md`.
+- There may be several research notes (one per paper; their folders are listed in `.rnote/notes.json`). A note in a folder treats that folder as its whole project: do its work inside it (`cd <folder>`, then `python .rnote/rnote.py ...`) and leave other notes' folders alone.
 - Full rules and examples: `.rnote/AGENT_GUIDE.md`
 <!-- rnote:end -->

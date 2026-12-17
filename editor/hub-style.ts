@@ -67,6 +67,14 @@ p { margin: 0; }
 .modelrow .modelinput { width: 200px; font-size: 12px; padding: 3px 8px; }
 .modelrow .modelinput.bad { border-color: var(--err); }
 .modelrow .hint { flex: 1; min-width: 200px; }
+.notepick { display: inline-flex; align-items: center; gap: 6px; }
+.notesel { font: inherit; font-size: 12px; max-width: 220px; text-overflow: ellipsis; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.notepick .btn.on { border-color: var(--primary); color: var(--primary); }
+.noteform { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.noteform .nrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.noteform .ntitle { flex: 2; min-width: 220px; font-size: 13px; padding: 4px 8px; }
+.noteform .ndir { flex: 1; min-width: 140px; padding: 4px 8px; }
+.warnline { color: var(--err); }
 
 main { flex: 1; overflow-y: auto; }
 .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 48px; }

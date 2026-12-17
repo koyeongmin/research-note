@@ -248,6 +248,28 @@ with your usual permission settings.
 Both create the `.rnote/` folder, the agent guide, rules in `CLAUDE.md` and `AGENTS.md` (a marked section only). The guide and rules are written in the chosen language (`--lang ko|en`; from the panel, the current UI
 language). A `.dlvt/` folder from the plugin's old name (DL Version Tracker) is moved to `.rnote/` with its records.
 
+## Several notes in one project (several papers)
+
+When one project yields several papers, keep one note per folder. The note at the top of the project (`.rnote/`)
+stays as it is; a new note takes a folder of the project as its own project.
+
+- **Start a new note**: use **Start a new note** in the right panel or **+ New note** at the top of the research
+  note, and give a title and a folder. The folder is made if it doesn't exist; one that already has code is fine.
+  It gets its own `.rnote/` (records, guides) and `paper/`, and the list is kept in the top `.rnote/notes.json`.
+  From a terminal: `python .rnote/rnote.py note new <folder> --title "..."`.
+- **Picking**: with more than one note, the panel lists them. The picked note is what the overview, the status bar
+  and **Open Research Note** follow. The note picker at the top of the research note switches too. List them with
+  `python .rnote/rnote.py note`.
+- **What is separate**: each note has its own versions, runs, code snapshots, paper, references and skills. A note's
+  versions keep and restore **only the code inside its folder**; the top note leaves the other notes' folders out. So
+  shared code outside a note's folder is not part of that note's versions.
+- **AI**: agents start in the project folder, and the request tells them to `cd <folder>` first and work there. They
+  leave other notes' folders alone.
+- **Docker**: the training container mounts the note's folder (`RNOTE_PROJECT`). If it needs code outside it, mount
+  that in the run environment's docker command yourself.
+- **A project on a server**: a new note made from a PC is handed by the open research note to the server helper; once
+  saved, the server makes it and it opens. Without the plugin on the server, run `rnote.py note new` in a server terminal.
+
 ## How records build up (hybrid)
 
 1. **Agents**: before working, Claude and Codex read the history with `python .rnote/rnote.py list`; they change the

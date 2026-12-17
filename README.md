@@ -285,6 +285,10 @@ stays as it is; a new note takes a folder of the project as its own project.
   note, and give a title and a folder. The folder is made if it doesn't exist; one that already has code is fine.
   It gets its own `.rnote/` (records, guides) and `paper/`, and the list is kept in the top `.rnote/notes.json`.
   From a terminal: `python .rnote/rnote.py note new <folder> --title "..."`.
+- **Moving the top note into a folder**: to give every paper a folder of its own, run
+  `python .rnote/rnote.py note move <folder>` before the first training. The design, conversation, documents and
+  `paper/` go there, and opening the note at the top leads to it. Code is not moved. A note with versions or runs
+  can't move (its records are tied to the code where it is).
 - **Picking**: with more than one note, the panel lists them. The picked note is what the overview, the status bar
   and **Open Research Note** follow. The note picker at the top of the research note switches too. List them with
   `python .rnote/rnote.py note`.

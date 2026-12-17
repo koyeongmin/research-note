@@ -6567,8 +6567,68 @@ def create_note(top: str, folder: str, title: str = "", lang: Optional[str] = No
     return d
 
 
+def move_note(top: str, folder: str, lang: Optional[str] = None) -> str:
+    """Moves the project's top note into a folder of it, before any training: the note file, its
+    documents and media, and its paper folder. Versions are tied to the code where they trained, so
+    a note with records stays. What is left at the top points to the folder, so a screen or an agent
+    still using the old place finds (or stops at) it."""
+    top = os.path.abspath(top)
+    d = clean_note_dir(folder)
+    hub = _read_hub(top)
+    if hub is None or hub.get("movedTo"):
+        raise SystemExit(_say("프로젝트 맨 위에 옮길 연구노트가 없어요.", "There is no research note at the top of the project to move.", lang))
+    base = _dirs(top)["base"]
+    if hub.get("jobs") or any(n.endswith(".json") for k in ("versions", "runs") if os.path.isdir(os.path.join(base, k))
+                              for n in os.listdir(os.path.join(base, k))):
+        raise SystemExit(_say("이미 버전이나 학습 기록이 있는 노트는 옮길 수 없어요. 기록이 지금 위치의 코드에 묶여 있어요.",
+                              "A note with versions or runs can't move: its records are tied to the code where it is.", lang))
+    problem = note_dir_problem(d, [n["dir"] for n in read_notes(top)])
+    target = os.path.join(top, *(d or "x").split("/"))
+    dst = os.path.join(target, ".rnote")
+    if not problem and os.path.lexists(dst):
+        problem = "taken"
+    if not problem and not os.path.realpath(target).startswith(os.path.realpath(top) + os.sep):
+        problem = "bad"
+    if problem:
+        raise SystemExit({
+            "bad": _say(f'"{folder}"은(는) 노트 폴더로 쓸 수 없어요.', f'"{folder}" can\'t be a note folder.', lang),
+            "taken": _say(f"{d}/ 에는 이미 연구노트가 있어요.", f"{d}/ already has a research note.", lang),
+            "nested": _say(f"{d}/ 은(는) 다른 노트 폴더와 겹쳐요.", f"{d}/ overlaps another note's folder.", lang),
+        }[problem])
+    os.makedirs(dst)
+    registry = os.path.join(base, NOTES_FILE)
+    others = read_notes(top)
+
+    def change(hub: Dict[str, Any]) -> bool:
+        # requests, the helper's stamp and the waiting agent belong to the old place
+        moved = {k: v for k, v in hub.items() if k not in ("requests", "helper", "listener", "notes", "dir")}
+        _write_json(os.path.join(dst, HUB_FILE), {**moved, "dir": d})
+        _write_json(registry, {"schema": NOTES_SCHEMA, "notes": (others + [
+            {"dir": d, "title": str(hub.get("title") or "")[:200], "createdAt": str(hub.get("createdAt") or "")}])[-NOTES_MAX:]})
+        created = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        hub.clear()
+        hub.update({"schema": "rnote.project/1", "title": _say(f"{d}/ 로 옮긴 노트", f"Moved to {d}/", lang), "createdAt": created, "movedTo": d})
+        return True
+
+    if not _update_hub(top, change):
+        shutil.rmtree(dst)
+        _write_json(registry, {"schema": NOTES_SCHEMA, "notes": others})
+        raise SystemExit(_say("연구노트가 계속 바뀌고 있어서 옮기지 못했어요. 잠시 뒤 다시 해 주세요.",
+                              "The note kept changing, so it wasn't moved. Try again in a moment.", lang))
+    for name in ("docs", "media"):
+        if os.path.isdir(os.path.join(base, name)):
+            os.rename(os.path.join(base, name), os.path.join(dst, name))
+    if os.path.isdir(os.path.join(top, "paper")) and not os.path.lexists(os.path.join(target, "paper")):
+        os.rename(os.path.join(top, "paper"), os.path.join(target, "paper"))
+    os.makedirs(os.path.join(target, "paper"), exist_ok=True)
+    if os.path.exists(os.path.join(base, "rnote.py")):
+        install(target, agent_files=False, lang=lang, git=False)
+    return d
+
+
 def cmd_note(args: argparse.Namespace) -> None:
-    """Lists the project's notes, or starts one in a folder (rnote.py note new <folder>)."""
+    """Lists the project's notes, starts one in a folder (note new <folder>), or moves the top one
+    into a folder (note move <folder>)."""
     root = os.path.abspath(args.root)
     top = project_top(root)
     if args.action == "new":
@@ -6579,10 +6639,17 @@ def cmd_note(args: argparse.Namespace) -> None:
         print(_say(f"{d}/ 에 새 연구노트를 만들었어요. Orca에서 {d}/.rnote/project.rnote 를 열거나 연구노트 패널에서 고르세요.",
                    f"Started a research note in {d}/. Open {d}/.rnote/project.rnote in Orca, or pick it in the Research Note panel.", args.lang))
         return
+    if args.action == "move":
+        if not args.dir:
+            raise SystemExit(_say("폴더를 적어 주세요: rnote.py note move <폴더>", "Give the folder: rnote.py note move <folder>", args.lang))
+        d = move_note(top, args.dir, args.lang)
+        print(_say(f"프로젝트 맨 위의 연구노트를 {d}/ 로 옮겼어요. 코드는 옮기지 않았어요.",
+                   f"Moved the project's top note to {d}/. Code was not moved.", args.lang))
+        return
     here = os.path.relpath(root, top).replace(os.sep, "/")
     here = "" if here == "." else here
     top_hub = _read_hub(top) or {}
-    rows = [("", str(top_hub.get("title") or ""))] if os.path.exists(_hub_path(top)) or os.path.isdir(_dirs(top)["base"]) else []
+    rows = [("", str(top_hub.get("title") or ""))] if not top_hub.get("movedTo") and (os.path.exists(_hub_path(top)) or os.path.isdir(_dirs(top)["base"])) else []
     for n in read_notes(top):
         hub = _read_hub(os.path.join(top, *n["dir"].split("/"))) or {}
         rows.append((n["dir"], str(hub.get("title") or n["title"] or "")))
@@ -7355,9 +7422,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--part", type=int, default=1, help="which part of a long document (%d characters each)" % 20000)
     sp.set_defaults(func=cmd_docs)
 
-    sp = sub.add_parser("note", help="the project's research notes (one per folder): list them, or start one with `note new <folder>`")
-    sp.add_argument("action", nargs="?", choices=["list", "new"], default="list")
-    sp.add_argument("dir", nargs="?", help="the new note's folder, inside the project (made when missing)")
+    sp = sub.add_parser("note", help="the project's research notes (one per folder): list them, start one with `note new <folder>`, or move the top one into a folder with `note move <folder>`")
+    sp.add_argument("action", nargs="?", choices=["list", "new", "move"], default="list")
+    sp.add_argument("dir", nargs="?", help="the note's folder, inside the project (made when missing)")
     sp.add_argument("--title", help="the new note's title")
     sp.add_argument("--lang", choices=list(LANGS), help="the language of the new note's guides")
     sp.set_defaults(func=cmd_note)

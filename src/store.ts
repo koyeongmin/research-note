@@ -777,12 +777,12 @@ export async function readNotes(projectRoot: string): Promise<NoteEntry[]> {
   }
 }
 
-/** Every note of the project whose file is there: the top one first, then the registry's, each
+/** Every note of the project whose file is there: the top one first (unless it moved to a folder), then the registry's, each
  *  with the title its file has now. */
 export async function listNotes(projectRoot: string): Promise<NoteEntry[]> {
   const out: NoteEntry[] = []
   const top = await readHub(projectRoot)
-  if (top) out.push({ dir: '', title: top.title.trim(), createdAt: top.createdAt })
+  if (top && !top.movedTo) out.push({ dir: '', title: top.title.trim(), createdAt: top.createdAt })
   for (const n of await readNotes(projectRoot)) {
     const root = noteRoot(projectRoot, n.dir)
     const hub = root ? await readHub(root) : null

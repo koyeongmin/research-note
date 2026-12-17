@@ -637,6 +637,8 @@ export type Hub = {
    *  note itself is only handed its text). */
   dir: string
   notes: NoteEntry[]
+  /** The folder this note moved to (rnote.py note move): what is left at the top only points there. */
+  movedTo: string
   /** Keys this version doesn't know, kept so an older plugin never drops a newer one's data. */
   extra: Record<string, unknown>
 }
@@ -970,6 +972,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     codeView: null,
     dir: '',
     notes: [],
+    movedTo: '',
     extra: {}
   }
 }
@@ -1033,7 +1036,8 @@ export function normalizeHub(input: unknown): Hub {
   hub.codeView = normCodeView(o.codeView)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'codeView', 'dir', 'notes'].includes(k)) hub.extra[k] = v
+  hub.movedTo = cleanNoteDir(o.movedTo) ?? ''
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'codeView', 'dir', 'notes', 'movedTo'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1083,6 +1087,7 @@ export function encodeHub(hub: Hub): string {
   if (hub.docs.length) tail.docs = hub.docs.map(encodeDoc)
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
+  if (hub.movedTo) tail.movedTo = hub.movedTo
   // the records last: one long line agents can skip
   const records = { ...(hub.codeView ? { codeView: hub.codeView } : {}), ...(hub.records ? { records: hub.records } : {}) }
   return `${JSON.stringify({ ...head, createdAt: hub.createdAt, design, filledBy: hub.filledBy, ...tail, ...extra, ...records }, null, 2)}\n`
@@ -1241,6 +1246,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     codeView: pick(base.codeView, outside.codeView, mine.codeView),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
+    movedTo: pick(base.movedTo, outside.movedTo, mine.movedTo),
     extra: pickObj(base.extra, outside.extra, mine.extra) as Record<string, unknown>
   }
 }

@@ -226,3 +226,65 @@ test('the panel lists the notes, makes one here and opens the one picked', async
   assert.deepEqual(await worker.request('note.open', { dir: 'nope' }), { opened: false, reason: "Couldn't find a research note in nope/. It may have been removed or not made yet." })
   await worker.deactivate()
 })
+
+test('rnote.py note move: the top note goes into a folder before any training, and its old place leads there', async () => {
+  resetHelperState()
+  const root = await fs.mkdtemp(join(tmpdir(), 'rnote-move-'))
+  const hub = emptyHub('2026-12-17T00:00:00.000Z')
+  hub.title = 'First paper'
+  hub.design.question = 'why'
+  hub.design.chatId = 'c-abc123'
+  hub.helper = { protocol: HELPER_PROTOCOL, version: PLUGIN_VERSION, nonce: 'n1', seenAt: '' }
+  await fs.mkdir(join(root, '.rnote/docs'), { recursive: true })
+  await fs.writeFile(join(root, '.rnote/docs/spec.pdf'), 'pdf')
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(hub))
+  await store.prepareAgentDir(root)
+  const tool = join(root, 'tool.py')
+  await fs.writeFile(tool, rnotePy)
+  const py = (file: string, ...args: string[]) => {
+    try {
+      return execFileSync('python3', [file, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, RNOTE_LANG: 'en' }, stdio: 'pipe' })
+    } catch (e) {
+      return `FAILED ${(e as { stderr: string }).stderr}`
+    }
+  }
+  assert.match(py(tool, 'note', 'move', '../out'), /FAILED.*can't be a note folder/)
+  assert.match(py(tool, 'note', 'move', 'paper-a'), /Moved the project's top note to paper-a/)
+  const at = join(root, 'paper-a')
+  const moved = (await store.readHub(at))!
+  assert.deepEqual([moved.title, moved.design.question, moved.createdAt, moved.dir, moved.helper], ['First paper', 'why', hub.createdAt, 'paper-a', null])
+  assert.equal(await fs.readFile(join(at, '.rnote/docs/spec.pdf'), 'utf8'), 'pdf')
+  const left = (await store.readHub(root))!
+  assert.equal(left.movedTo, 'paper-a')
+  assert.equal(normalizeHub(encodeHub(left)).movedTo, 'paper-a')
+  assert.equal(left.design.question, '')
+  // the lists name it once, and an agent still waiting at the old place stops
+  assert.deepEqual((await store.listNotes(root)).map((n) => [n.dir, n.title]), [['paper-a', 'First paper']])
+  assert.ok(!py(tool, 'note').includes('project folder'))
+  assert.match(py(join(root, '.rnote/agent/chat_wait.py'), '--chat', 'c-abc123', '--agent', 'claude', '--lang', 'en', '--minutes', '0.02', '--note', hub.createdAt), /STOP/)
+  // the server helper stamps the moved note, and the panel opens it
+  await helperPass(at, async () => assert.fail('no agent'), PLUGIN_VERSION, () => NOW, [], undefined, null, null, { dir: 'paper-a', notes: await store.listNotes(root) })
+  assert.ok((await store.readHub(at))!.helper?.nonce)
+  const host = mockHost({
+    storage: { lang: 'en' },
+    results: {
+      'workspace.readContext': { workspaceId: 'ctx-1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'list-1', kind: 'folder', name: 'demo', path: root, branch: 'main', hostId: 'local' }], truncated: false },
+      'statusBar.update': { ok: true },
+      'editor.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  assert.deepEqual(await worker.request('hub.open', {}), { opened: true })
+  assert.equal((host.callsOf('editor.open')[0] as { path: string }).path, 'paper-a/.rnote/project.rnote')
+  await worker.deactivate()
+  // a second move has nothing to move; a note with records stays
+  assert.match(py(tool, 'note', 'move', 'paper-b'), /FAILED.*no research note at the top/)
+  const other = await fs.mkdtemp(join(tmpdir(), 'rnote-move-'))
+  await fs.mkdir(join(other, '.rnote/versions'), { recursive: true })
+  await fs.writeFile(join(other, '.rnote/project.rnote'), encodeHub(hub))
+  await fs.writeFile(join(other, '.rnote/versions/v001.json'), '{}')
+  assert.match(py(tool, '--root', other, 'note', 'move', 'a'), /FAILED.*versions or runs/)
+  await fs.rm(root, { recursive: true, force: true })
+  await fs.rm(other, { recursive: true, force: true })
+})

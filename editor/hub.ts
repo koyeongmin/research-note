@@ -4608,10 +4608,31 @@ function resetControl(kind: ResetKind): HTMLElement | null {
   return button(t(RESET_TEXT[kind].button), () => { ui.confirm = kind; render() }, 'btn small ghost reset', { disabled: !editable() })
 }
 
+/** A note that moved to a folder: what opens from its old place is the note there. */
+function movedCard(): HTMLElement {
+  return h(
+    'section',
+    { class: 'sec' },
+    h('h2', null, t('h.note.movedTitle', { dir: hub.movedTo })),
+    h('p', { class: 'muted' }, t('h.note.movedText', { dir: hub.movedTo })),
+    button(t('h.note.movedOpen'), () => void openNoteDir(hub.movedTo), 'btn primary')
+  )
+}
+
+let followed = false
+/** Opens the note where it moved to, once, when this tab is on screen (the plugin opens it in the
+ *  focused project). */
+function followMove(): void {
+  if (!hub.movedTo || followed || !app.clientWidth) return
+  followed = true
+  void openNoteDir(hub.movedTo)
+}
+
 function body(): HTMLElement {
   if (ui.status === 'loading') return h('p', { class: 'muted pad' }, t('h.loading'))
   if (ui.status === 'none') return h('p', { class: 'muted pad' }, t('h.notInOrca'))
   if (ui.status === 'bad') return h('p', { class: 'note error pad' }, t('h.badFile', { error: ui.badError }))
+  if (hub.movedTo) return movedCard()
   if (ui.stage === 'design') return designStage()
   if (ui.stage === 'experiment') return experimentStage()
   if (ui.stage === 'analysis') return analysisStage()
@@ -4775,7 +4796,7 @@ function render(): void {
   const grew = count !== lastChatCount
   lastChatCount = count
   app.replaceChildren(
-    header(),
+    hub.movedTo ? '' : header(),
     h('main', null, h('div', { class: 'wrap' }, ui.readOnly ? h('p', { class: 'note' }, t('h.readOnly')) : null, noticeBar(), fallbackBox(), body()))
   )
   const main = app.querySelector('main')
@@ -4876,7 +4897,8 @@ async function boot(): Promise<void> {
   // the end of a drag on the graph's corner
   document.addEventListener('pointerup', () => { keepCanvasSize(); saveView() }, true)
   reportSeen()
-  s.onReplace((doc) => { applyDoc(doc, true); reportSeen() })
+  followMove()
+  s.onReplace((doc) => { applyDoc(doc, true); reportSeen(); followMove() })
   // a remote project's new note, asked for in the panel, waits for an open note to queue it
   orca.plugin.on('note.pending', () => void pickPendingNote())
   void pickPendingNote()

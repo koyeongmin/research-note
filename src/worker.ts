@@ -304,10 +304,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function selectedDir(project: Project, notes?: NoteEntry[]): Promise<string> {
     if (project.kind !== 'ok' && project.kind !== 'remote') return ''
     const dir = cleanNoteDir(await orca.storage.get(NOTE_KEY(project.workspaceId))) ?? ''
-    if (!dir) return ''
-    const list = notes ?? (await notesOf(project))
+    const list = dir ? notes ?? (await notesOf(project)) : []
     // a remote project whose notes aren't known yet keeps the pick
-    return list.some((n) => n.dir === dir) || (project.kind === 'remote' && !list.length) ? dir : ''
+    if (dir && (list.some((n) => n.dir === dir) || (project.kind === 'remote' && !list.length))) return dir
+    // the top note moved to a folder: that is the project's note now (a remote one's file opens it)
+    return project.kind === 'ok' ? (await store.readHub(project.root))?.movedTo ?? '' : ''
   }
 
   async function stateOf(project: Project): Promise<ProjectState> {
@@ -1023,7 +1024,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             }, docker.images, docker.ps, {
               dir: at.dir,
               // a lone note in .rnote/ has no list to show
-              notes: notes.length > 1 || at.dir ? notes : [],
+              notes: notes.some((n) => n.dir) ? notes : [],
               prepare: async (lang) => {
                 try {
                   await store.prepareProject(at.base, root, lang)

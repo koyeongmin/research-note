@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { emptyHub, encodeHub, liveListener, normalizeHub, type ChatMessage, type Hub } from './hub'
+import { emptyHub, encodeHub, liveListener, normalizeHub, pendingTurn, PENDING_TURN_MS, type ChatMessage, type Hub } from './hub'
 import * as store from './store'
 
 const msg = (id: string, role: string, text: string, createdAt = new Date().toISOString()): ChatMessage => ({ id, role, text, createdAt })
@@ -185,4 +185,24 @@ test('a waiting chat_wait.py hands over to a newer copy of itself after a plugin
   assert.ok(r.out.includes('was updated') && r.out.includes('--token'), r.out)
   assert.equal(await store.refreshChatWait(root), false)
   await fs.rm(root, { recursive: true, force: true })
+})
+
+test('an unanswered message still shows as being answered when the screen opens again', () => {
+  const now = Date.parse('2026-12-18T10:00:00Z')
+  const ago = (ms: number) => new Date(now - ms).toISOString()
+  const h = emptyHub()
+  h.design.chatId = 'c-1'
+  assert.equal(pendingTurn(h, 'claude', now), null)
+  h.design.chat.push(msg('m-1', 'me', 'question', ago(60000)))
+  // a new agent was started for it (nothing waits in the file yet)
+  assert.deepEqual(pendingTurn(h, 'claude', now), { agent: 'claude', at: now - 60000, relay: false, msgId: 'm-1' })
+  // the agent waiting in this conversation takes it
+  h.listener = { chat: 'c-1', agent: 'codex', token: 't', until: ago(-60000), busy: true, seen: 'm-1', ideas: {} }
+  assert.deepEqual(pendingTurn(h, 'claude', now), { agent: 'codex', at: now - 60000, relay: true, msgId: 'm-1' })
+  // answered: nothing to wait for
+  h.design.chat.push(msg('m-2', 'codex', 'answer', ago(1000)))
+  assert.equal(pendingTurn(h, 'claude', now), null)
+  // a message left unanswered for long isn't shown as being worked on
+  h.design.chat.push(msg('m-3', 'me', 'old question', ago(PENDING_TURN_MS + 1000)))
+  assert.equal(pendingTurn(h, 'claude', now), null)
 })

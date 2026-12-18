@@ -21,6 +21,7 @@ import {
   legacyFields,
   ideaPending,
   liveListener,
+  pendingTurn,
   mergeHub,
   newId,
   normalizeHub,
@@ -160,6 +161,8 @@ const ui = {
   /** A conversation turn was sent and its answer hasn't arrived; `relay`: the waiting agent takes
    *  it from the file (rather than a new agent starting). */
   thinking: null as null | { agent: AgentId; at: number; relay?: boolean; msgId?: string },
+  /** The message whose wait the person stopped (or whose sending failed): not rebuilt from the file. */
+  stoppedTurn: '',
   /** The tab whose skill panel is open, and the skill text being edited per tab (unsaved). */
   skillOpen: '' as Stage | '',
   skillDraft: {} as Partial<Record<Stage, string>>,
@@ -467,11 +470,11 @@ async function chatTurn(fresh = false): Promise<void> {
     } else if (helperReady()) {
       queueRequest(agent, prompt, choice, chat)
     } else {
-      ui.thinking = null
+      stopThinking()
       ui.fallback = { agent, prompt, reason: r.reason ?? t('h.ask.failed', { agent: name, error: '' }), helperHint: true, ...(r.detail ? { detail: r.detail } : {}) }
     }
   } catch (e) {
-    ui.thinking = null
+    stopThinking()
     ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
   }
   render()
@@ -1136,6 +1139,22 @@ function chatMessage(m: ChatMessage): HTMLElement {
 
 const THINKING_HINT_MS = 120000
 
+/** Ends the wait on the newest message; reopening the screen doesn't bring it back. */
+function stopThinking(): void {
+  ui.thinking = null
+  ui.stoppedTurn = lastMineId(hub)
+}
+
+/** The wait shown under the conversation: this screen's own, or (after the screen was opened again)
+ *  rebuilt from the file while the newest message is still unanswered. */
+function shownThinking(): typeof ui.thinking {
+  if (ui.thinking) return ui.thinking
+  const p = pendingTurn(hub, ui.agent)
+  if (!p || p.msgId === ui.stoppedTurn) return null
+  const agent = (AGENTS as readonly string[]).includes(p.agent) ? (p.agent as AgentId) : ui.agent
+  return { agent, at: p.at, relay: p.relay, msgId: p.msgId }
+}
+
 /** The waiting agent took the message (it reached the saved file); until then it needs a save. */
 function relayed(msgId: string | undefined): boolean {
   const l = hub.listener
@@ -1168,7 +1187,7 @@ function chatLog(): HTMLElement {
   // the dataset starter belongs to the built-in data-flow skill
   const keys: MessageKey[] = ui.stage !== 'design' ? TAB_STARTERS[ui.stage] : skill().source === 'builtin' ? ['h.chat.starter1', 'h.chat.starter2', 'h.chat.starter3'] : ['h.chat.starter1', 'h.chat.starter3']
   const starters = keys.map((k) => button(t(k), () => sendChat(t(k)), 'chip starter', { disabled: !editable() }))
-  const th = ui.thinking
+  const th = shownThinking()
   return h(
     'div',
     { class: 'chatlog', dataset: { scroll: 'chat' } },
@@ -1191,7 +1210,7 @@ function chatLog(): HTMLElement {
               'div',
               { class: 'row' },
               th.relay && !relayed(th.msgId) && Date.now() - th.at > THINKING_HINT_MS ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
-              button(t('h.chat.stop'), () => { ui.thinking = null; render() }, 'btn small ghost')
+              button(t('h.chat.stop'), () => { stopThinking(); render() }, 'btn small ghost')
             )
           )
         )
@@ -4792,7 +4811,7 @@ function render(): void {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
   })
-  const count = hub.design.chat.length + (ui.thinking ? 1 : 0)
+  const count = hub.design.chat.length + (shownThinking() ? 1 : 0)
   const grew = count !== lastChatCount
   lastChatCount = count
   app.replaceChildren(

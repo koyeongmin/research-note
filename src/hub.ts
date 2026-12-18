@@ -934,6 +934,27 @@ export function liveListener(hub: Hub, agent: string, now = Date.now()): Listene
   return Number.isFinite(until) && until > now ? l : null
 }
 
+/** How long an unanswered message still counts as being worked on when the screen opens again. */
+export const PENDING_TURN_MS = 30 * 60 * 1000
+
+/**
+ * The person's newest message has no answer yet: rebuilt from the file, so the "writing an answer"
+ * line comes back when the screen is opened again (it lives only in the screen otherwise).
+ * `relay`: an agent waits in this conversation and takes the message from the file.
+ */
+export function pendingTurn(hub: Hub, fallbackAgent: string, now = Date.now()): { agent: string; at: number; relay: boolean; msgId: string } | null {
+  const list = hub.design.chat
+  const last = list[list.length - 1]
+  if (!last || last.role !== 'me') return null
+  const at = Date.parse(last.createdAt)
+  if (!Number.isFinite(at) || now - at > PENDING_TURN_MS || at - now > 60000) return null
+  const l = hub.listener
+  if (l && l.chat === hub.design.chatId && hub.design.chatId) return { agent: l.agent, at, relay: true, msgId: last.id }
+  let agent = fallbackAgent
+  for (const r of hub.requests) if (r.kind === 'chat' && r.chat === hub.design.chatId && r.status !== 'failed') agent = r.agent
+  return { agent, at, relay: false, msgId: last.id }
+}
+
 function uniqueIds<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>()
   return items.map((it, i) => {

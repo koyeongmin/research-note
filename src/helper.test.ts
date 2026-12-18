@@ -1,7 +1,9 @@
 import { promises as fs, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { hostname } from 'node:os'
 import { assert, test } from 'orca/testing'
-import { helperPass, resetHelperState, type Launch } from './helper'
+import { helperPass, listenerGone, resetHelperState, type Launch } from './helper'
 import { emptyHub, encodeHub, HELPER_PROTOCOL, mergeHub, normalizeHub, requestRunnable, type AgentRequest, type Hub } from './hub'
 import { makeProject } from './fixtures'
 import * as store from './store'
@@ -164,4 +166,29 @@ test('"New version" queued from the PC opens a draft on the server; a bad id nev
   const draft = JSON.parse(await fs.readFile(join(root, '.rnote/versions/v003.json'), 'utf8'))
   assert.deepEqual([draft.status, draft.parent, draft.locked], ['draft', 'v002', false])
   assert.ok(after.records.includes('"v003"'), 'the records in the note show the draft')
+})
+
+test('a conversation whose agent process is gone is freed, so the next message starts a new agent', async () => {
+  resetHelperState()
+  const l = { chat: 'c-1', agent: 'claude', token: 't1', until: new Date(NOW + 600000).toISOString(), busy: true, seen: 'm-1', ideas: {}, pid: 4242, host: 'box' }
+  assert.equal(listenerGone(null), false)
+  assert.equal(listenerGone(l, 'box', () => true), false)
+  assert.equal(listenerGone(l, 'box', () => false), true)
+  // another machine's process, or an older listener without one: can't tell, keep it
+  assert.equal(listenerGone(l, 'other', () => false), false)
+  assert.equal(listenerGone({ ...l, pid: undefined }, 'box', () => false), false)
+
+  const root = await projectWith(emptyHub('t0'))
+  const { launch } = recorder()
+  await helperPass(root, launch, PLUGIN_VERSION, () => NOW)
+  // still running (this process): kept
+  await store.updateHub(root, (h) => { h.listener = { ...l, pid: process.pid, host: hostname() } })
+  await helperPass(root, launch, PLUGIN_VERSION, () => NOW)
+  assert.equal((await store.readHub(root))!.listener?.token, 't1')
+  // its process ended (the agent's terminal was closed): freed
+  const dead = spawnSync('true').pid
+  await store.updateHub(root, (h) => { h.listener = { ...l, pid: dead, host: hostname() } })
+  const r = await helperPass(root, launch, PLUGIN_VERSION, () => NOW)
+  assert.equal(r.wrote, true)
+  assert.equal((await store.readHub(root))!.listener, null)
 })

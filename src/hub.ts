@@ -465,6 +465,10 @@ export type Listener = {
   seen: string
   /** Idea statuses already handed to the agent (id → status), so none is handed over twice. */
   ideas: Record<string, string>
+  /** The agent's process and the machine it runs on: the helper there frees the conversation once
+   *  the process is gone (its terminal was closed). */
+  pid?: number
+  host?: string
 }
 /**
  * A long command (training) started with `rnote.py run`: its detached runner keeps this summary
@@ -889,6 +893,8 @@ function normListener(v: unknown): Listener | null {
   const ideas: Record<string, string> = {}
   for (const [k, v] of Object.entries(obj(o.ideas))) if (typeof v === 'string') ideas[k] = v
   const l: Listener = { chat: str(o.chat), agent: str(o.agent), token: str(o.token), until: str(o.until), busy: o.busy === true, seen: str(o.seen), ideas }
+  if (typeof o.pid === 'number' && Number.isInteger(o.pid) && o.pid > 1) l.pid = o.pid
+  if (str(o.host)) l.host = str(o.host).slice(0, 255)
   return l.chat && l.agent && l.token && l.until ? l : null
 }
 

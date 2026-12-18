@@ -206,3 +206,34 @@ test('an unanswered message still shows as being answered when the screen opens 
   h.design.chat.push(msg('m-3', 'me', 'old question', ago(PENDING_TURN_MS + 1000)))
   assert.equal(pendingTurn(h, 'claude', now), null)
 })
+
+test('chat_wait.py left behind by a closed agent frees the conversation and takes nothing', async () => {
+  const hub = emptyHub('t0')
+  hub.design.chatId = 'c-abc123'
+  hub.design.chat = [msg('m-1', 'me', 'first'), msg('m-2', 'claude', 'answer')]
+  const root = await project(hub)
+  // a stand-in for the agent: starts the wait in the background, then its terminal closes
+  const bin = join(root, 'bin')
+  await fs.mkdir(bin)
+  await fs.writeFile(join(bin, 'claude'), '#!/bin/sh\npython3 .rnote/agent/chat_wait.py --chat c-abc123 --agent claude --lang en --after m-1 --minutes 0.5 >/dev/null 2>&1 &\nsleep 3\n', { mode: 0o755 })
+  const agent = new Promise<void>((resolve) => execFile(join(bin, 'claude'), [], { cwd: root, timeout: 20000 }, () => resolve()))
+  let h = await read(root)
+  for (let i = 0; i < 20 && !h.listener; i++) {
+    await new Promise((r) => setTimeout(r, 200))
+    h = await read(root)
+  }
+  assert.ok(h.listener, 'the wait started')
+  assert.ok(h.listener!.pid && h.listener!.pid > 1, JSON.stringify(h.listener))
+  assert.ok(h.listener!.host)
+  await agent
+  for (let i = 0; i < 40 && h.listener; i++) {
+    await new Promise((r) => setTimeout(r, 250))
+    h = await read(root)
+  }
+  assert.equal(h.listener, null)
+  // a message sent now is left for a new agent
+  h.design.chat.push(msg('m-3', 'me', 'what are you doing?'))
+  await fs.writeFile(join(root, '.rnote/project.rnote'), encodeHub(h))
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.equal((await read(root)).listener, null)
+})

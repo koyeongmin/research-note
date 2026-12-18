@@ -163,6 +163,8 @@ const ui = {
   thinking: null as null | { agent: AgentId; at: number; relay?: boolean; msgId?: string },
   /** The message whose wait the person stopped (or whose sending failed): not rebuilt from the file. */
   stoppedTurn: '',
+  /** Messages sent again to a new agent after the waiting one was closed (each only once). */
+  resent: new Set<string>(),
   /** The tab whose skill panel is open, and the skill text being edited per tab (unsaved). */
   skillOpen: '' as Stage | '',
   skillDraft: {} as Partial<Record<Stage, string>>,
@@ -359,6 +361,8 @@ function applyDoc(doc: Doc, outside: boolean): void {
     const answers = (x: Hub) => x.design.chat.filter((m) => m.role !== 'me').length
     const answered = outside && answers(hub) > answers(before)
     if (answered) ui.thinking = null
+    // the conversation's agent was closed (its terminal) and freed the conversation
+    if (outside && before.listener && !hub.listener && before.listener.chat === hub.design.chatId) resendFreed()
     if (outside && ui.waiting && !told && !ui.queued.size && !answered) {
       ui.notice = { tone: 'info', text: t('h.ask.arrived') }
       ui.waiting = false
@@ -478,6 +482,16 @@ async function chatTurn(fresh = false): Promise<void> {
     ui.fallback = { agent, prompt, reason: t('h.ask.failed', { agent: name, error: message(e) }) }
   }
   render()
+}
+
+/** A message the closed agent never answered goes to a new agent (once; not when the person
+ *  stopped waiting for it). */
+function resendFreed(): void {
+  const p = pendingTurn(hub, ui.agent)
+  if (!p || p.msgId === ui.stoppedTurn || ui.resent.has(p.msgId) || !editable()) return
+  ui.resent.add(p.msgId)
+  ui.thinking = null
+  void chatTurn(true)
 }
 
 /** The skill's AI buttons in the screen's language (built-in ones as the skill changed them). */
@@ -1138,6 +1152,8 @@ function chatMessage(m: ChatMessage): HTMLElement {
 }
 
 const THINKING_HINT_MS = 120000
+/** The agent took the message but no answer came for this long: offer a new agent. */
+const TAKEN_HINT_MS = 10 * 60 * 1000
 
 /** Ends the wait on the newest message; reopening the screen doesn't bring it back. */
 function stopThinking(): void {
@@ -1209,7 +1225,7 @@ function chatLog(): HTMLElement {
             h(
               'div',
               { class: 'row' },
-              th.relay && !relayed(th.msgId) && Date.now() - th.at > THINKING_HINT_MS ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
+              th.relay && Date.now() - th.at > (relayed(th.msgId) ? TAKEN_HINT_MS : THINKING_HINT_MS) ? button(t('h.chat.fresh', { agent: AGENT_NAME[th.agent] }), () => void chatTurn(true), 'btn small', { disabled: !editable() }) : null,
               button(t('h.chat.stop'), () => { stopThinking(); render() }, 'btn small ghost')
             )
           )
@@ -4660,6 +4676,7 @@ function body(): HTMLElement {
 }
 
 let composing = false
+let waitTick: ReturnType<typeof setTimeout> | undefined
 let lastChatCount = -1
 let renderDeferred = false
 /** A node is being dragged or connected in the graph. */
@@ -4811,7 +4828,10 @@ function render(): void {
     const el = app.querySelector<HTMLElement>(`[data-scroll="${k}"]`)
     return [k, el ? [el.scrollLeft, el.scrollTop] : null] as const
   })
-  const count = hub.design.chat.length + (shownThinking() ? 1 : 0)
+  const waitShown = shownThinking()
+  const count = hub.design.chat.length + (waitShown ? 1 : 0)
+  // the wait's hints and buttons change with time
+  if (waitShown && !waitTick) waitTick = setTimeout(() => { waitTick = undefined; render() }, 20000)
   const grew = count !== lastChatCount
   lastChatCount = count
   app.replaceChildren(

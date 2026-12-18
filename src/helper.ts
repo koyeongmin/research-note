@@ -16,6 +16,7 @@ import type { Lang } from './i18n'
 import { parseDockerContainers, type DockerImage } from './runner'
 import type { NoteEntry } from './notes'
 import { promises as fs } from 'node:fs'
+import { hostname } from 'node:os'
 import * as store from './store'
 
 /** Starts the agent; resolves to its terminal when known. */
@@ -69,6 +70,24 @@ function trimHandled(hub: Hub): void {
  * One pass over one project's hub: launch what may run, expire what may not, and keep the helper
  * stamp (protocol, version, nonce) current. Writes the file only when something changed.
  */
+/** A process on this machine is still running. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as { code?: string }).code === 'EPERM'
+  }
+}
+
+/**
+ * The conversation's agent ran on this machine and its process is gone (its terminal was closed
+ * while it answered): its listener is stale, so the next message must start a new agent.
+ */
+export function listenerGone(l: Hub['listener'], host = hostname(), alive = processAlive): boolean {
+  return !!l && !!l.pid && !!l.host && l.host === host && !alive(l.pid)
+}
+
 export async function helperPass(
   root: string,
   launch: Launch,
@@ -114,7 +133,8 @@ export async function helperPass(
   const placeStale = !!place && (hub.dir !== place.dir || JSON.stringify(hub.notes) !== JSON.stringify(place.notes))
   // an uploaded PDF goes into the project, and out of the note file
   const docsWritten = await store.writeDocs(root, hub.docs).catch(() => new Map<string, string>())
-  if (!pending.length && !stale && !placeStale && !docsWritten.size) return { launched: 0, wrote: false }
+  const gone = listenerGone(hub.listener) ? hub.listener!.token : ''
+  if (!pending.length && !stale && !placeStale && !docsWritten.size && !gone) return { launched: 0, wrote: false }
 
   const outcomes = new Map<string, { status: 'sent' | 'failed' | 'expired'; error: string; terminalId?: string }>()
   let createdNote = false
@@ -212,6 +232,7 @@ export async function helperPass(
       if (o.terminalId) r.terminalId = o.terminalId
     }
     trimHandled(h)
+    if (gone && h.listener?.token === gone) h.listener = null
     const images = dockerImages ?? h.helper?.dockerImages ?? []
     const prevContainers = h.helper?.dockerContainers ?? []
     h.helper = {

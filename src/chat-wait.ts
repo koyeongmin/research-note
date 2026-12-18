@@ -6,9 +6,11 @@
 //
 // While it waits it keeps `listener` in the file fresh (a heartbeat every few minutes), which tells
 // the hub not to start another agent. There is no idle limit: training runs for hours and the
-// conversation should still be there after. It ends when the agent's terminal closes (the heartbeat
-// stops), when a newer agent takes over (the older one gets STOP) or when the conversation is
-// cleared. Claude Code waits in the background (no tokens while it waits, re-run every ~2 hours);
+// conversation should still be there after. It ends when the agent's terminal closes, when a newer
+// agent takes over (the older one gets STOP) or when the conversation is cleared. A closed terminal
+// frees the conversation at once: the script, left behind, sees its agent process gone and clears
+// `listener`; if the agent died while answering, the helper on that machine sees the process (pid and
+// host in `listener`) gone. Either way the next message starts a new agent. Claude Code waits in the background (no tokens while it waits, re-run every ~2 hours);
 // Codex waits in the foreground, re-running every 8 minutes.
 //
 // Written by the worker (or the server helper) next to the prompts it hands over; plain Python 3,
@@ -26,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -144,6 +147,37 @@ def save(data):
     os.replace(tmp, HUB)
 
 
+def agent_process():
+    """The claude or codex process this runs under (Linux: among the ancestors), as (pid, its
+    command line), or None. Once it is gone, nobody reads what this prints."""
+    pid = os.getppid()
+    for _ in range(40):
+        if pid <= 1:
+            return None
+        try:
+            with open('/proc/%d/cmdline' % pid, 'rb') as f:
+                raw = f.read()
+            with open('/proc/%d/stat' % pid, 'rb') as f:
+                ppid = int(f.read().rsplit(b')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        for arg in [x.decode('utf-8', 'replace') for x in raw.split(b'\0')[:2] if x]:
+            name = os.path.basename(arg).lower()
+            path = arg.replace('\\', '/').rstrip('/')
+            if name in ('claude', 'codex') or name.startswith('codex-') or path.endswith(('/claude-code/cli.js', '/claude-code/cli.mjs', '/codex/bin/codex.js')):
+                return pid, raw
+        pid = ppid
+    return None
+
+
+def still_there(agent):
+    try:
+        with open('/proc/%d/cmdline' % agent[0], 'rb') as f:
+            return f.read() == agent[1]
+    except OSError:
+        return False
+
+
 def chat_of(data):
     design = data.get('design') if isinstance(data.get('design'), dict) else {}
     chat = design.get('chat') if isinstance(design.get('chat'), list) else []
@@ -250,10 +284,27 @@ def main():
             'chat': a.chat, 'agent': a.agent, 'token': token,
             'until': iso(now() + timedelta(minutes=BUSY_MIN if busy else ALIVE_MIN)), 'busy': busy, 'seen': seen,
         }
+        if agent:
+            # the server's research note checks this process: a closed agent tab frees the conversation
+            listener['pid'] = agent[0]
+            listener['host'] = socket.gethostname()
         if reported:
             listener['ideas'] = dict(reported)
         data['listener'] = listener
         save(data)
+
+    agent = agent_process()
+
+    def release():
+        """The agent's terminal was closed: frees the conversation so the next message starts a
+        new agent, and takes nothing (no one would answer it)."""
+        cur = load()
+        if cur is not None:
+            mine = cur.get('listener') if isinstance(cur.get('listener'), dict) else None
+            if mine and mine.get('token') == token:
+                cur['listener'] = None
+                save(cur)
+        sys.exit(0)
 
     start = time.time()
     me = os.path.abspath(__file__)
@@ -281,6 +332,8 @@ def main():
 
     last_mtime = None
     while True:
+        if agent and not still_there(agent):
+            release()
         if time.time() - beat > HEARTBEAT_S:
             beat = time.time()
             data = load()

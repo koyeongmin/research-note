@@ -390,6 +390,13 @@ table.hptable { border-collapse: separate; border-spacing: 0; width: 100%; font-
 .taskpill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px dashed var(--border); color: var(--muted-fg); background: var(--card); cursor: help; }
 .liveline { flex-basis: 100%; display: flex; align-items: center; gap: 6px; }
 .livedot { width: 7px; height: 7px; border-radius: 50%; background: #2f9e44; }
+.sughint { flex-basis: 100%; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sugbtn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; color: var(--muted-fg); }
+.sugbtn:hover { color: var(--ai); }
+.sugbtn:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; border-radius: 4px; }
+.sughint[hidden] { display: none; }
+.sughint kbd { font: 11px/1.4 var(--mono, monospace); padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--card); }
+.composer textarea.ghost::placeholder { color: var(--muted-fg); opacity: .75; font-style: italic; }
 .thinking .row { display: flex; gap: 6px; margin-top: 6px; }
 .composer textarea { min-height: 3.2em; max-height: 200px; overflow-y: auto; }
 .dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--border); flex-shrink: 0; }

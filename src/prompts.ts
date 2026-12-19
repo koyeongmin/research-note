@@ -323,7 +323,8 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
   return lang === 'ko'
     ? [
         '매 턴 할 일:',
-        `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>"}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
+        `1. 사람의 새 메시지에 답하고, 그 답을 design.chat 배열 끝에 {"id": "m-<임의 문자>", "role": "${agent}", "text": "답", "createdAt": "<ISO 시간>", "suggest": ["..."]}로 추가해요. 화면에는 이 답만 보이니 답 전체를 여기에 써 주세요(터미널에 같은 답을 써도 돼요).`,
+        '   - "suggest"에는 연구자가 이 답을 읽고 다음에 보낼 법한 메시지 1~3개를 연구자의 말투로 써요(각 한 문장, 60자 안쪽, 가장 그럴듯한 것부터). 채팅창에 희미하게 보이고 Tab으로 채워져요. 답에서 연구자에게 물은 것이 있으면 그 답이 될 말을 먼저 넣어요.',
         '2. 대화로 정해지거나 바뀐 내용을 design.flow(연결도)에 반영해요. 필요하면 노드를 더하거나 나누고 연결을 고쳐요. 논의 중인 노드는 status를 "discussing"으로, 확정된 노드는 "decided"로 해요. 연구자가 연결도를 고치라고 하면 그대로 고쳐요.',
         '3. 새 연구 방향이나 대안이 나오면 design.ideas에 카드로 남기고, 이미 있는 아이디어가 구체화되면 그 카드를 고쳐요(아래 아이디어 카드 규칙).',
         `4. 파일에 답을 쓴 다음, 이 명령으로 사람의 다음 메시지를 기다려요: ${wait}`,
@@ -335,7 +336,8 @@ function chatTurn(hub: Hub, agent: AgentId, lang: Lang): string {
       ].join('\n')
     : [
         'Each turn:',
-        `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>"}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
+        `1. Answer the person's new message and append the answer to the design.chat array as {"id": "m-<random>", "role": "${agent}", "text": "answer", "createdAt": "<ISO time>", "suggest": ["..."]}. The screen shows only this, so put the whole answer there (repeating it in the terminal is fine).`,
+        '   - In "suggest", write 1–3 messages the researcher would likely send next after reading the answer, in the researcher\'s voice (one sentence each, under 80 characters, likeliest first). They show faintly in the chat box and Tab fills one in. If the answer asked the researcher something, put a reply to it first.',
         '2. Reflect what the conversation decided or changed in design.flow (the graph): add or split nodes and fix connections when needed. Set a node being discussed to "discussing" and a settled one to "decided". When the researcher asks for a change to the graph, make it.',
         '3. When a new direction or alternative comes up, add it to design.ideas as a card; when an existing idea gets more concrete, update its card (idea card rules below).',
         `4. Once your answer is in the file, wait for the person's next message with this command: ${wait}`,

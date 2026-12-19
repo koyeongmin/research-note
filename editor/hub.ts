@@ -22,6 +22,7 @@ import {
   ideaPending,
   liveListener,
   pendingTurn,
+  chatSuggestions,
   mergeHub,
   newId,
   normalizeHub,
@@ -157,6 +158,8 @@ const ui = {
   /** The width the person dragged the graph to (beside the node details). */
   flowWidth: '',
   chatDraft: '',
+  /** Which of the newest answer's suggested next messages the empty chat box shows faintly. */
+  sugAt: { id: '', i: 0 },
   /** Agents this screen started for a conversation, until they wait in the file (listener). */
   launched: new Map<string, { agent: AgentId; at: number }>(),
   /** A conversation turn was sent and its answer hasn't arrived; `relay`: the waiting agent takes
@@ -1235,13 +1238,57 @@ function chatLog(): HTMLElement {
   )
 }
 
+/** The suggested next messages for the empty chat box (none while an answer is awaited). */
+function suggestions(): { list: string[]; i: number } {
+  const list = editable() && !shownThinking() ? chatSuggestions(hub) : []
+  const id = hub.design.chat[hub.design.chat.length - 1]?.id ?? ''
+  if (ui.sugAt.id !== id) ui.sugAt = { id, i: 0 }
+  return { list, i: list.length ? ui.sugAt.i % list.length : 0 }
+}
+
 function composer(): HTMLElement {
   const send = () => sendChat(ui.chatDraft)
-  const box = textarea('chat:draft', ui.chatDraft, t('h.chat.placeholder'), (v) => { ui.chatDraft = v }, 2)
+  const sug = suggestions()
+  const ghost = () => sug.list[sug.i] ?? ''
+  const box = textarea('chat:draft', ui.chatDraft, ghost() || t('h.chat.placeholder'), (v) => { ui.chatDraft = v }, 2)
+  const hint = sug.list.length ? h('div', { class: 'sughint muted small', 'aria-live': 'polite' }) : null
+  const showHint = () => {
+    if (!hint) return
+    box.placeholder = ghost()
+    box.classList.toggle('ghost', !ui.chatDraft)
+    hint.hidden = !!ui.chatDraft
+    hint.replaceChildren(
+      button([h('kbd', null, 'Tab'), ' ', t('h.chat.sugTake')], take, 'sugbtn', { title: t('h.chat.sugTip') }),
+      ...(sug.list.length > 1 ? [button([h('kbd', null, '→'), ' ', t('h.chat.sugNext', { i: String(sug.i + 1), n: String(sug.list.length) })], next, 'sugbtn')] : [])
+    )
+  }
+  // takes the suggestion into the box to edit or send (Enter)
+  const take = () => {
+    ui.chatDraft = box.value = ghost()
+    grow(box)
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    showHint()
+  }
+  const next = () => {
+    sug.i = ui.sugAt.i = (sug.i + 1) % sug.list.length
+    showHint()
+  }
+  showHint()
+  box.addEventListener('input', showHint)
   box.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
       send()
+      return
+    }
+    if (ui.chatDraft || !sug.list.length || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+    if (e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault()
+      take()
+    } else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && sug.list.length > 1) {
+      e.preventDefault()
+      next()
     }
   })
   const live = liveListener(hub, ui.agent)
@@ -1253,6 +1300,7 @@ function composer(): HTMLElement {
     { class: 'composer' },
     quick,
     live ? h('div', { class: 'liveline muted small' }, h('span', { class: 'livedot', 'aria-hidden': 'true' }), t('h.chat.live', { agent: AGENT_NAME[ui.agent] })) : null,
+    hint,
     box,
     button(t('h.chat.send'), send, 'btn primary', { disabled: !editable() })
   )

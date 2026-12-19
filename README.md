@@ -51,6 +51,8 @@ The **Experiments, Analysis and Paper** tabs have the same conversation on the r
 so what you discussed in the design carries on while you look at the results. A message sent from another tab carries
 the tab's name, and the AI answers for that tab (on Experiments it reads the runs and versions, on Analysis it compares
 metrics). Each tab offers a few common questions above the message box.
+With each answer the AI suggests one to three things you might send next. While the message box is empty the first
+shows there faintly; **Tab** fills it in (edit it, then Enter sends), and **→** shows the next suggestion.
 
 - **Design documents**: upload files made elsewhere, such as a design brief written with another AI or an earlier
   grant proposal, under **Design documents** above the idea board (dropping them works too), and the AI designs the

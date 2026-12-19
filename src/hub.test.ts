@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { cleanVersionAction, emptyHub, encodeHub, hubTemplate, isPristine, mergeHub, normalizeHub, type Hub } from './hub'
+import { chatSuggestions, cleanVersionAction, emptyHub, encodeHub, hubTemplate, isPristine, mergeHub, normalizeHub, type Hub } from './hub'
 import { buildPrompt } from './prompts'
 import { hubCommand } from './worker'
 
@@ -176,4 +176,37 @@ test('a prepared run: kept when whole, dropped when it has no command', () => {
   assert.deepEqual(normalizeHub(encodeHub(ok)).nextRun, ok.nextRun)
   assert.equal(normalizeHub(JSON.stringify({ nextRun: { command: ' ', at: 'x' } })).nextRun, null)
   assert.equal(normalizeHub(JSON.stringify({ nextRun: { command: 'x', at: 'y', version: '../v1' } })).nextRun?.version, '')
+})
+
+test('an answer keeps the next messages the agent suggests, and only the last answer offers them', () => {
+  const long = 'x'.repeat(201)
+  const hub = normalizeHub({
+    design: {
+      chat: [
+        { id: 'm1', role: 'me', text: 'hi', suggest: ['not mine'] },
+        { id: 'm2', role: 'claude', text: 'answer', suggest: ['  Use  ResNet-50\nplease ', 'Use ResNet-50 please', 3, '', long, 'Try ViT', 'Keep both', 'fourth'] }
+      ]
+    }
+  })
+  assert.equal(hub.design.chat[0].suggest, undefined)
+  assert.deepEqual(hub.design.chat[1].suggest, ['Use ResNet-50 please', 'Try ViT', 'Keep both'])
+  assert.deepEqual(chatSuggestions(hub), ['Use ResNet-50 please', 'Try ViT', 'Keep both'])
+  // they survive the file
+  assert.deepEqual(chatSuggestions(normalizeHub(JSON.parse(encodeHub(hub)))), ['Use ResNet-50 please', 'Try ViT', 'Keep both'])
+  // once the person answers, nothing is offered
+  hub.design.chat.push({ id: 'm3', role: 'me', text: 'ok', createdAt: '' })
+  assert.deepEqual(chatSuggestions(hub), [])
+  assert.deepEqual(chatSuggestions(emptyHub()), [])
+  // an answer without suggestions offers none
+  const plain = normalizeHub({ design: { chat: [{ id: 'a', role: 'codex', text: 'hi', suggestions: 'nope' }] } })
+  assert.deepEqual(chatSuggestions(plain), [])
+})
+
+test('the conversation prompt asks the agent for suggested next messages', () => {
+  const hub = normalizeHub({ design: { chatId: 'c1', chat: [{ id: 'm1', role: 'me', text: 'hi' }] } })
+  for (const lang of ['ko', 'en'] as const) {
+    const p = buildPrompt({ kind: 'chat' }, hub, 'claude', lang)
+    assert.match(p, /"suggest": \["\.\.\."\]/)
+    assert.match(p, lang === 'ko' ? /Tab으로 채워져요/ : /Tab fills one in/)
+  }
 })

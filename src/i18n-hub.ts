@@ -15,6 +15,9 @@ export const HUB_KO = {
 
   'h.sub.chat': 'AI와 대화',
   'h.chat.placeholder': '메시지를 입력하세요. Enter로 보내고, Shift+Enter로 줄을 바꿔요.',
+  'h.chat.sugTake': '제안 채우기',
+  'h.chat.sugTip': 'AI가 제안한 다음 메시지를 입력칸에 채워요. 고친 뒤 Enter로 보내요.',
+  'h.chat.sugNext': '다른 제안 {i}/{n}',
   'h.chat.send': '보내기',
   'h.chat.emptyTitle': '아이디어에서 시작해요',
   'h.chat.emptyDesc': '{agent}가 "{skill}" 스킬을 따라 질문하며 실험 설계를 함께 구체화해요. 정해진 내용은 왼쪽 데이터 흐름 연결도에 바로 그려져요.',
@@ -932,6 +935,9 @@ export const HUB_EN: Record<HubKey, string> = {
 
   'h.sub.chat': 'Talk with AI',
   'h.chat.placeholder': 'Type a message. Enter sends, Shift+Enter adds a line.',
+  'h.chat.sugTake': 'use suggestion',
+  'h.chat.sugTip': 'Puts the next message the AI suggested into the box. Edit it, then Enter sends.',
+  'h.chat.sugNext': 'next {i}/{n}',
   'h.chat.send': 'Send',
   'h.chat.emptyTitle': 'Start from an idea',
   'h.chat.emptyDesc': '{agent} follows the "{skill}" skill, asking questions to make the experiment design concrete with you. What gets settled is drawn in the data-flow graph right away.',

@@ -358,7 +358,12 @@ export const DESIGN_SECTIONS: { id: 'question' | 'ideas' | 'plan' | 'refs'; fiel
  * conversation's agent like a message; the screen shows it as a small label.
  */
 /** One conversation serves every tab; `stage` is the tab a message was sent from (absent: design). */
-export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: string; stage?: SkillStage }
+/** `suggest`: on an agent's answer, what the person might send next (shown faintly in the empty chat box). */
+export type ChatMessage = { id: string; role: string; text: string; createdAt: string; task?: string; stage?: SkillStage; suggest?: string[] }
+
+/** At most this many suggested next messages, each at most this long. */
+export const SUGGEST_MAX = 3
+export const SUGGEST_LEN = 200
 
 export const FLOW_STATUSES = ['todo', 'discussing', 'decided'] as const
 export type FlowStatus = (typeof FLOW_STATUSES)[number]
@@ -825,7 +830,16 @@ function normChat(v: unknown, i: number): ChatMessage | null {
   const m: ChatMessage = { id: str(o.id) || `m-${i}`, role: !role || role === 'user' || role === 'person' ? 'me' : role, text, createdAt: str(o.createdAt ?? o.at) }
   if (typeof o.task === 'string' && TASK_ID_RE.test(o.task)) m.task = o.task
   if (SKILL_STAGES.includes(o.stage as SkillStage) && o.stage !== 'design') m.stage = o.stage as SkillStage
+  const sug = Array.isArray(o.suggest) ? o.suggest : Array.isArray(o.suggestions) ? o.suggestions : []
+  const suggest = [...new Set(sug.filter((x): x is string => typeof x === 'string').map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x && x.length <= SUGGEST_LEN))].slice(0, SUGGEST_MAX)
+  if (m.role !== 'me' && suggest.length) m.suggest = suggest
   return m
+}
+
+/** What the person might send next: the newest answer's suggestions, while it is the last message. */
+export function chatSuggestions(hub: Hub): string[] {
+  const last = hub.design.chat[hub.design.chat.length - 1]
+  return last && last.role !== 'me' ? last.suggest ?? [] : []
 }
 
 function normFlow(v: unknown, i: number): FlowStage | null {

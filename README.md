@@ -418,6 +418,35 @@ The **Experiments** tab keeps experiments as versions, with the conversation on 
   longer need.
 - With several notes, each one's code, results and records stay in its own folder.
 
+### Evaluation (quantitative and qualitative)
+
+Apart from the training metrics, a trained model's results on the test data gather in the version's **Evaluation** tab.
+
+- **Evaluation metrics**: pick the design's evaluation metrics as chips (↑ higher is better, ↓ lower is better; click to
+  switch). The AI can also choose them from the design with `rnote.py eval --metrics "abs_rel:lower, d1:higher"`. Picking
+  `ate_m` also gathers values recorded per group such as `09/val_ate_m` and `10/val_ate_m`. With none picked, every recorded
+  metric is shown.
+- **Quantitative**: the results on the same evaluation data (`name`), one row per version and run. A version with several
+  runs (seeds) gets a **mean ± std** row, and the best value per column is green. Switch between **All versions** and **This
+  version and its ancestors**, and **Copy table** copies a tab-separated table for a spreadsheet or a paper table.
+- **Qualitative**: pick a sample (e.g. `000123`) and compare the result pictures side by side across versions: this one, its
+  ancestors, then the newest, up to 6 versions; click one to open the original. The thumbnails of an evaluation's first 8
+  samples go into the note before training images, so a PC shows them too.
+- **Recording**: in the evaluation code
+
+  ```python
+  ev = rnote.evaluate(checkpoint="outputs/v006/<run>/best.pt", name="test")   # the run and version come from the path
+  ev.log(abs_rel=0.117, d1=0.86)
+  ev.log(group="09", ate_m=15.9)
+  ev.log_image("depth", pred, sample="000123")
+  ev.finish()
+  ```
+
+  At the end of the training code use `run.evaluate("test")`; a baseline without training uses `rnote.evaluate(version="v001")`.
+  An existing evaluation script that writes JSON needn't change: `rnote.py eval --checkpoint <checkpoint> --json <results.json>
+  --image depth=<pictures folder>`. Each evaluation is a file in `.rnote/evals/`, its pictures in `.rnote/media/` (out of
+  git). With no evaluation yet, **Ask the AI to evaluate** fills the conversation box with a request.
+
 ## Analysis tab
 
 The **Analysis** tab gathers every version that finished training (drafts are left out) and reads the results as a whole.

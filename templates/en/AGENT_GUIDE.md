@@ -114,6 +114,28 @@ python .rnote/rnote.py update v004 --author claude \
   no version or seed overwrites another's. Don't save to a fixed path such as `checkpoints/best.pt`. It stays out of git, and
   when the run ends its file names and sizes show in the version's Overview in the research note. A trial run (`--trial`)
   overwrites `outputs/trial/`. Don't delete anything in `outputs/` unless the researcher says so.
+- **Record the evaluation of a trained model with `rnote.evaluate`.** The version's **Evaluation** tab in the research note
+  shows a table of the chosen evaluation metrics (per version and run, mean ± std over seeds) and the result pictures side by
+  side across versions. Don't leave an evaluation only in a JSON file or in `print` output.
+
+  ```python
+  ev = rnote.evaluate(checkpoint="outputs/v006/<run>/best.pt", name="KITTI 09/10")   # the run is found from the path
+  ev.log(abs_rel=0.117, d1=0.86)                     # overall (a dict gives keys like "depth/abs_rel")
+  ev.log(group="09", ate_m=15.9, t_rel_pct=7.7)      # per sequence / class: "09/ate_m"
+  ev.log_image("depth", pred, sample="000123")       # qualitative: the same samples under the same name in every version
+  ev.finish()
+  ```
+
+  - Testing at the end of the training code: `ev = run.evaluate("test")`. A model trained elsewhere, or a method without
+    training (a baseline): `rnote.evaluate(version="v003", ...)`.
+  - An evaluation script that already writes its results as JSON needn't change: `python .rnote/rnote.py eval --checkpoint
+    <checkpoint> --json <results.json> --image depth=<pictures folder>` (numbers become metrics, nested keys `a/b/c`, each
+    picture file in the folder a sample).
+  - Use the same evaluation name (`name`) in every version: evaluations with the same name are compared in one table.
+  - Choose the metrics the table shows from the design's evaluation metrics with
+    `python .rnote/rnote.py eval --metrics "abs_rel:lower, d1:higher, ate_m:lower"` (the researcher can change them in the
+    Evaluation tab). Leave them alone when they are already set. `rnote.py eval` lists what is recorded.
+  - Inside a trial run (`--trial`) no evaluation is kept either.
 - **An earlier version's code**: `python .rnote/rnote.py code <version>` shows what changed since the version it came from;
   `--base <version>` compares with another, `--file train.py` prints that file as it was, and `--export` copies it all into
   `.rnote/code/<version>/`. The working files don't change. Only read the copy: don't import from it or edit it.

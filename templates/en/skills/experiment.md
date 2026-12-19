@@ -73,6 +73,9 @@ Without being told, the training code keeps the following, with `rnote.log` / `r
   - Best and final values: `run.finish(best_val_acc=..., final_val_acc=...)`.
   - Checkpoints: inside `run.out_dir` (a folder per run). A fixed path is overwritten by the next run. Keep the best and the
     last, not every one.
+  - The trained model's evaluation: the design's evaluation metrics with `rnote.evaluate(checkpoint=..., name=...)` (`ev.log`),
+    and result pictures to compare on the same samples in every version (`ev.log_image(..., sample=...)`). They show as a table
+    and pictures in the research note's Evaluation tab (the evaluation section of AGENT_GUIDE).
 - **Hypothesis diagnostics**: the measures settled in section 2, under the same names. E.g. `train_val_gap`, `n_params`,
   accuracy per condition.
 - **Failure diagnostics (advised)**: gradient norm (`grad_norm`), NaN or inf in the loss, data sizes (`n_train`, `n_val`),

@@ -71,6 +71,7 @@ import { architectureTab, hparamsAcrossTab, metricsTab, overviewTab, statusChip,
 import { vviewCss } from './vview-style'
 import { cleanCodeAsk, fmtBytes, type CodeAsk, type CodeView } from '../src/code'
 import { codeCss, codeView, type CodePick } from './code-view'
+import { evalCss, evalTab } from './eval-view'
 import { analysisCss, resultChart, type ChartRow } from './analysis-view'
 import { paperCss } from './paper-view'
 import { analysisRows, higherIsBetter, metricBases, VERDICTS, type Judged, type Verdict } from '../src/analysis'
@@ -81,7 +82,7 @@ import { hubCss } from './hub-style'
 
 type Stage = 'design' | 'experiment' | 'analysis' | 'paper' | 'library'
 type PaperTab = 'outline' | 'write'
-type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics' | 'code'
+type VTab = 'overview' | 'arch' | 'flow' | 'hparams' | 'metrics' | 'eval' | 'code'
 const STAGES: [Stage, MessageKey][] = [
   ['design', 'h.stage.design'],
   ['experiment', 'h.stage.experiment'],
@@ -2231,6 +2232,7 @@ const VTABS: [VTab, MessageKey][] = [
   ['flow', 'e.tab.flow'],
   ['hparams', 'e.tab.hparams'],
   ['metrics', 'e.tab.metrics'],
+  ['eval', 'h.eval.tab'],
   ['code', 'h.code.tab']
 ]
 
@@ -2368,6 +2370,21 @@ function versionStage(id: string, notSetUp: boolean): Child[] {
   } else if (ui.vtab === 'flow') body = versionFlowTab(v, ctx)
   else if (ui.vtab === 'hparams') body = open ? [hparamsBlock(id), h('h3', { class: 'subhead' }, t('h.ver.hpAcross')), hparamsAcrossTab(ctx)] : [hparamsAcrossTab(ctx)]
   else if (ui.vtab === 'metrics') body = [metricsTab(ctx)]
+  else if (ui.vtab === 'eval') {
+    body = evalTab({
+      version: v,
+      versions: rec.bundle.versions,
+      evals: rec.bundle.evals ?? [],
+      chosen: hub.evalMetrics,
+      editable: editable(),
+      setChosen: (m) => update((d) => { d.evalMetrics = m }, true),
+      rerender: render,
+      openMedia,
+      copy: copyText,
+      ask: (text) => { ui.chatDraft = text; render(); app.querySelector<HTMLTextAreaElement>('[data-focus="chat:draft"]')?.focus() },
+      runLabel: (run) => run.slice(-6)
+    })
+  }
   else if (ui.vtab === 'code') body = codeTab(v, open)
   else body = [overviewTab(ctx, [h('h2', null, t('h.hyp.title')), hypothesesBlock(id, false), h('h2', null, t('h.ver.runs')), runs.length ? h('ul', { class: 'jobs' }, runs.map(jobRow)) : h('p', { class: 'muted small' }, t('h.ver.noRuns')), outputsBlock(v.id)])]
   return [head, h('section', { class: 'sec vbody' }, tabs, h('div', { class: 'vview' }, body))]
@@ -4875,7 +4892,7 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss + paperCss + codeCss))
+  document.head.appendChild(h('style', null, hubCss + vviewCss + analysisCss + paperCss + codeCss + evalCss))
   document.body.appendChild(app)
   document.addEventListener('compositionstart', () => { composing = true })
   document.addEventListener('compositionend', () => {

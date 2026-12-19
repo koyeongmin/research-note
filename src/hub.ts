@@ -15,6 +15,7 @@ import type { Lang } from './i18n'
 import { encodeSkill, normSkills, SKILL_STAGES, stageSkill, type Skill, type SkillStage } from './skills'
 import { TASK_ID_RE } from './skill-tasks'
 import { VERDICTS, type Verdict } from './analysis'
+import { normEvalMetrics, type EvalMetric } from './evals'
 import { cleanHpPath, HP_MAX_ENTRIES, HP_VALUE_MAX, normHpFile, type HpFile } from './hparams'
 import { CONTAINER_RE, normDockerContainers, WORKDIR_RE, type DockerContainer, type DockerStart } from './runner'
 import { cleanScriptPath, DOCKER_IMAGE_RE, DOCKER_SCRIPT_MAX, defaultRunner, normDockerImages, normRunner, runnerIsDefault, type DockerImage, type Runner } from './runner'
@@ -636,6 +637,9 @@ export type Hub = {
   artifacts: Artifact[]
   /** The version's code last asked for (src/code.ts); rnote.py code writes it. */
   codeView: CodeView | null
+  /** The metrics the Evaluation tab's table shows (src/evals.ts): the person picks them there, or an
+   *  agent from the design with `rnote.py eval --metrics`. */
+  evalMetrics: EvalMetric[]
   /** The note's folder in the project ('' for the project's own note in .rnote/), and every note
    *  of the project: written by the worker or server helper, which know where the file is (the
    *  note itself is only handed its text). */
@@ -997,6 +1001,7 @@ export function emptyHub(createdAt = new Date().toISOString()): Hub {
     logCheck: null,
     artifacts: [],
     codeView: null,
+    evalMetrics: [],
     dir: '',
     notes: [],
     movedTo: '',
@@ -1061,10 +1066,11 @@ export function normalizeHub(input: unknown): Hub {
   hub.logCheck = normLogCheck(o.logCheck)
   hub.artifacts = normArtifacts(o.artifacts)
   hub.codeView = normCodeView(o.codeView)
+  hub.evalMetrics = normEvalMetrics(o.evalMetrics)
   hub.dir = cleanNoteDir(o.dir) ?? ''
   hub.notes = normNotes(o.notes)
   hub.movedTo = cleanNoteDir(o.movedTo) ?? ''
-  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'codeView', 'dir', 'notes', 'movedTo'].includes(k)) hub.extra[k] = v
+  for (const [k, v] of Object.entries(o)) if (!['schema', 'title', 'titleCandidates', 'createdAt', 'design', 'filledBy', 'requests', 'helper', 'skills', 'listener', 'jobs', 'runner', 'versionFlows', 'versionNotes', 'records', 'nextRun', 'analysis', 'paper', 'docs', 'hypotheses', 'logCheck', 'artifacts', 'codeView', 'evalMetrics', 'dir', 'notes', 'movedTo'].includes(k)) hub.extra[k] = v
   // unknown design keys survive too
   const knownDesign = new Set<string>([...DESIGN_FIELDS, 'ideas', 'references', 'chat', 'chatId', 'flow'])
   const extraDesign = Object.fromEntries(Object.entries(d).filter(([k]) => !knownDesign.has(k)))
@@ -1111,6 +1117,7 @@ export function encodeHub(hub: Hub): string {
   if (Object.keys(hub.hypotheses).length) tail.hypotheses = Object.fromEntries(Object.entries(hub.hypotheses).map(([k, v]) => [k, v.map(encodeHypothesis)]))
   if (hub.logCheck) tail.logCheck = encodeLogCheck(hub.logCheck)
   if (hub.artifacts.length) tail.artifacts = hub.artifacts.map(encodeArtifact)
+  if (hub.evalMetrics.length) tail.evalMetrics = hub.evalMetrics
   if (hub.docs.length) tail.docs = hub.docs.map(encodeDoc)
   if (hub.dir) tail.dir = hub.dir
   if (hub.notes.length) tail.notes = hub.notes
@@ -1271,6 +1278,7 @@ export function mergeHub(base: Hub, outside: Hub, mine: Hub): Hub {
     logCheck: pick(base.logCheck, outside.logCheck, mine.logCheck),
     artifacts: mergeList(base.artifacts, outside.artifacts, mine.artifacts),
     codeView: pick(base.codeView, outside.codeView, mine.codeView),
+    evalMetrics: pick(base.evalMetrics, outside.evalMetrics, mine.evalMetrics),
     dir: pick(base.dir, outside.dir, mine.dir),
     notes: pick(base.notes, outside.notes, mine.notes),
     movedTo: pick(base.movedTo, outside.movedTo, mine.movedTo),

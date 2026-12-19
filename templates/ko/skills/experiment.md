@@ -60,6 +60,8 @@ stage: experiment
   - 최고·최종 값: `run.finish(best_val_acc=..., final_val_acc=...)`.
   - 체크포인트: `run.out_dir` 안에(실행마다 다른 폴더). 고정된 경로에 저장하면 다음 실행이 덮어쓴다. 다 남기지 말고 최고와
     마지막만 남긴다.
+  - 학습이 끝난 모델의 평가: `rnote.evaluate(checkpoint=..., name=...)`로 설계의 평가 지표를 남기고(`ev.log`), 비교할 결과 그림은
+    모든 버전에서 같은 샘플로(`ev.log_image(..., sample=...)`). 연구노트의 평가 탭에 표와 그림으로 나온다(AGENT_GUIDE의 평가 절).
 - **가설 진단**: 2절에서 정한 판정 지표를 같은 이름으로 남긴다. 예: `train_val_gap`, `n_params`, 조건별 정확도.
 - **실패 진단 (권장)**: 기울기 노름(`grad_norm`), 손실의 NaN·inf, 데이터 크기(`n_train`, `n_val`), 클래스별이나 가장 나쁜 경우의
   지표, 몇 epoch마다 예측 샘플 그림이나 rollout 영상(`run.log_image` / `run.log_video`).

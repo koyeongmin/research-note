@@ -6,6 +6,7 @@ import type {
   FlowStep,
   HparamChange,
   Json,
+  EvalRecord,
   MediaEntry,
   MetricPoint,
   RunRecord,
@@ -21,13 +22,15 @@ export const MAX_SERIES = 400
 export const BUNDLE_SCHEMA = 'rnote.bundle/1'
 /** Thumbnails embedded per run and name, evenly spaced over its steps (python/rnote.py THUMB_PICKS). */
 export const THUMB_PICKS = 6
+/** Thumbnails embedded per evaluation and picture name: its first samples (EVAL_THUMB_PICKS). */
+export const EVAL_THUMB_PICKS = 8
 /** Characters of embedded thumbnails in the note, newest runs first (THUMB_BUDGET). */
 export const THUMB_BUDGET = 600_000
 /** Bytes; a bigger thumbnail file is not embedded (THUMB_FILE_MAX). */
 export const THUMB_FILE_MAX = 200_000
 export const THUMB_MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp' }
 
-export type Bundle = { schema: string; generatedAt: string; versions: VersionRecord[]; runs: RunRecord[] }
+export type Bundle = { schema: string; generatedAt: string; versions: VersionRecord[]; runs: RunRecord[]; evals?: EvalRecord[] }
 
 export function isObject(value: unknown): value is Record<string, Json> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -212,13 +215,13 @@ export function hparamTableOf(versions: VersionRecord[], runs: RunRecord[]) {
  * the run each version's architecture comes from keeps its architecture. python/rnote.py writes
  * the same shape (write_bundle).
  */
-export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generatedAt: string, thumbs: Map<string, string> = new Map()): Bundle {
+export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generatedAt: string, thumbs: Map<string, string> = new Map(), evals: EvalRecord[] = []): Bundle {
   const keepArch = new Set<string>()
   for (const v of versions) {
     const run = newestRunWith(runsOf(runs, v.id), 'architecture')
     if (run) keepArch.add(run.id)
   }
-  return {
+  const bundle: Bundle = {
     schema: BUNDLE_SCHEMA,
     generatedAt,
     versions,
@@ -232,6 +235,8 @@ export function makeBundle(versions: VersionRecord[], runs: RunRecord[], generat
       return out
     })
   }
+  if (evals.length) bundle.evals = evals.map((e) => (Array.isArray(e.media) ? { ...e, media: e.media.filter((m) => isObject(m)).map((m) => mediaOut(m, thumbs)) } : e))
+  return bundle
 }
 
 function mediaOut(entry: MediaEntry, thumbs: Map<string, string>): MediaEntry {
@@ -264,11 +269,20 @@ export function thumbMime(path: string): string {
  * Thumbnails to embed, most wanted first: newest runs first, per name up to THUMB_PICKS evenly
  * spaced over its steps. python/rnote.py _thumb_picks picks the same.
  */
-export function thumbPicks(runs: RunRecord[]): string[] {
-  const key = (r: RunRecord): [string, string] => [typeof r.startedAt === 'string' ? r.startedAt : '', typeof r.id === 'string' ? r.id : '']
+export function thumbPicks(runs: RunRecord[], evals: EvalRecord[] = []): string[] {
+  const key = (r: { startedAt?: unknown; id?: unknown }): [string, string] => [typeof r.startedAt === 'string' ? r.startedAt : '', typeof r.id === 'string' ? r.id : '']
   const cmp = (a: [string, string], b: [string, string]) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0)
-  const order = runs.map((r) => ({ r, k: key(r) })).sort((a, b) => cmp(a.k, b.k))
   const out: string[] = []
+  // evaluations' result pictures first: per name its first samples, the same in every version
+  for (const { e } of evals.map((e) => ({ e, k: key(e) })).sort((a, b) => cmp(a.k, b.k))) {
+    if (!Array.isArray(e.media)) continue
+    const entries = e.media.filter((m) => isObject(m) && typeof m.name === 'string')
+    for (const n of [...new Set(entries.map((m) => m.name))]) {
+      const cand = entries.filter((m) => m.name === n && thumbPathOk(m.thumb)).sort((a, b) => (Number.isInteger(a.step) ? a.step : 0) - (Number.isInteger(b.step) ? b.step : 0))
+      out.push(...cand.slice(0, EVAL_THUMB_PICKS).map((m) => m.thumb as string))
+    }
+  }
+  const order = runs.map((r) => ({ r, k: key(r) })).sort((a, b) => cmp(a.k, b.k))
   for (const { r } of order) {
     if (!Array.isArray(r.media)) continue
     const entries = r.media.filter((m) => isObject(m) && typeof m.name === 'string')
@@ -295,5 +309,6 @@ export function parseBundle(text: string): Bundle | null {
   const raw = data as unknown as Bundle
   const versions = sortVersions(Array.isArray(raw.versions) ? raw.versions : [])
   const runs = (Array.isArray(raw.runs) ? raw.runs : []).filter((r) => !!r && typeof r.id === 'string')
-  return { schema: BUNDLE_SCHEMA, generatedAt: String(raw.generatedAt ?? ''), versions, runs }
+  const evals = (Array.isArray(raw.evals) ? raw.evals : []).filter((e) => isObject(e) && typeof e.id === 'string' && typeof e.version === 'string').map((e) => ({ ...e, name: typeof e.name === 'string' && e.name ? e.name : 'test', metrics: isObject(e.metrics) ? e.metrics : {} }))
+  return { schema: BUNDLE_SCHEMA, generatedAt: String(raw.generatedAt ?? ''), versions, runs, ...(evals.length ? { evals } : {}) }
 }

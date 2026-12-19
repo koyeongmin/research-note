@@ -112,6 +112,30 @@ export type VersionRecord = {
   restored?: { backup: string; removed?: number } | null
 }
 
+/**
+ * One evaluation of a trained model (rnote.evaluate / rnote.py eval), in .rnote/evals/: its metrics
+ * ("09/ate_m" for a group) and result pictures, for the version's Evaluation tab.
+ */
+export type EvalRecord = {
+  schema?: string
+  id: string
+  version: string
+  /** The training run whose model was evaluated (none: a model trained elsewhere, or a method without training). */
+  run?: string
+  /** What it was evaluated on ("test", "KITTI 09/10"). */
+  name: string
+  status?: string
+  startedAt?: string
+  endedAt?: string
+  checkpoint?: string
+  command?: string
+  metrics: Record<string, Json>
+  media?: MediaEntry[]
+  notes?: string
+  by?: string
+  error?: string
+}
+
 export type MetricPoint = { t?: number; step?: number } & Record<string, Json>
 
 export type RunRecord = {
@@ -149,6 +173,8 @@ export type RunRecord = {
 export type MediaEntry = {
   name: string
   step: number
+  /** An evaluation's picture: which sample it shows (the same in every version). */
+  sample?: string
   kind: 'image' | 'video' | string
   path: string
   caption?: string

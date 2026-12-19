@@ -107,6 +107,25 @@ python .rnote/rnote.py update v004 --author claude \
   결과를 덮어쓰지 않는다. `checkpoints/best.pt`처럼 고정된 경로에 저장하지 않는다. git에서는 빠지고, 실행이 끝나면 파일 이름과
   크기가 연구노트의 버전 개요에 나온다. 시험 실행(`--trial`)은 `outputs/trial/`에 덮어쓴다. `outputs/`의 파일은 연구자가 말하기 전에는
   지우지 않는다.
+- **학습이 끝난 모델의 평가는 `rnote.evaluate`로 남긴다.** 연구노트 버전의 **평가** 탭에 지정한 평가 지표의 표(버전·실행별, seed가
+  여럿이면 평균 ± 표준편차)와 결과 그림이 버전끼리 나란히 나온다. 평가를 JSON에만 쓰거나 `print`만 하지 않는다.
+
+  ```python
+  ev = rnote.evaluate(checkpoint="outputs/v006/<실행>/best.pt", name="KITTI 09/10")   # 실행은 체크포인트 경로로 찾는다
+  ev.log(abs_rel=0.117, d1=0.86)                     # 전체 지표 (dict를 넘기면 "depth/abs_rel"처럼)
+  ev.log(group="09", ate_m=15.9, t_rel_pct=7.7)      # 시퀀스·클래스별: "09/ate_m"
+  ev.log_image("depth", pred, sample="000123")       # 정성 평가: 모든 버전에서 같은 샘플을 같은 이름으로
+  ev.finish()
+  ```
+
+  - 학습 코드 끝에서 테스트하면 `ev = run.evaluate("test")`. 다른 곳에서 학습한 모델이나 학습이 없는 방법(기준선)은
+    `rnote.evaluate(version="v003", ...)`.
+  - 이미 결과를 JSON으로 쓰는 평가 스크립트는 고치지 않고 `python .rnote/rnote.py eval --checkpoint <체크포인트> --json <결과.json>
+    --image depth=<그림 폴더>`로 넣어도 된다(숫자는 지표로, 중첩 키는 `a/b/c`로, 폴더의 그림 파일은 샘플마다).
+  - 평가 데이터 이름(`name`)은 버전끼리 같게 쓴다. 같은 이름끼리 한 표에서 비교된다.
+  - 표에 나올 평가 지표는 설계의 평가 지표에서 골라 `python .rnote/rnote.py eval --metrics "abs_rel:lower, d1:higher, ate_m:lower"`로
+    정한다(연구자가 평가 탭에서 바꿀 수도 있다). 이미 정해져 있으면 바꾸지 않는다. `rnote.py eval`로 지금 기록을 본다.
+  - 시험 실행(`--trial`) 안에서는 평가도 남지 않는다.
 - **예전 버전의 코드**는 `python .rnote/rnote.py code <버전>`으로 본다(온 버전과 달라진 줄). `--base <버전>`으로 비교 대상을 바꾸고,
   `--file train.py`로 그때의 파일을 출력하고, `--export`로 `.rnote/code/<버전>/`에 전부 꺼낸다. 작업 중인 코드는 바뀌지 않는다.
   꺼낸 사본은 읽기만 하고, 거기서 import하거나 고치지 않는다.

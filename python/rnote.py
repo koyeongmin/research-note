@@ -6,6 +6,7 @@ Records live in `<project>/.rnote/`:
   versions/v001.json  one per idea -> change -> experiment iteration (written by agents/CLI)
   runs/<run-id>.json  one per training run (written by `rnote.log(...)` in training code)
   jobs/<job-id>.json  one per command started with `rnote.py run` (a detached runner, see below)
+  evals/<eval-id>.json  one per evaluation of a trained model (`rnote.evaluate(...)`, the Evaluation tab)
 
 Training code:
     import sys; sys.path.insert(0, ".rnote"); import rnote
@@ -16,6 +17,12 @@ Training code:
         run.log_video("rollout", "out/ep.mp4", step=epoch)     # a file, or frames (T,H,W,C)
         torch.save(model.state_dict(), f"{run.out_dir}/last.pt")   # this run's own folder
     run.finish(val_acc=best)
+
+Evaluating a trained model (test metrics and result pictures, compared across versions):
+    ev = rnote.evaluate(checkpoint="outputs/v003/<run>/best.pt", name="test")
+    ev.log(acc=0.91); ev.log(group="hard", acc=0.72)          # "hard/acc"
+    ev.log_image("pred", img, sample="000123")                # the same samples in every version
+    ev.finish()
 
 Agents / terminal:
     python .rnote/rnote.py list
@@ -230,7 +237,8 @@ def bundle_text(root: str) -> str:
     (thumbData) in place of their file paths."""
     versions = list_versions(root)
     runs = list_runs(root)
-    thumbs = _thumb_data(root, runs)
+    evals = list_evals(root)
+    thumbs = _thumb_data(root, runs, evals)
     keep = set()
     for v in versions:
         mine = [r for r in runs if r.get("version") == v.get("id") and (r.get("architecture") or {}).get("nodes")]
@@ -245,8 +253,10 @@ def bundle_text(root: str) -> str:
         if isinstance(r.get("media"), list):
             r["media"] = [_media_out(m, thumbs) for m in r["media"] if isinstance(m, dict)]
         slim.append(r)
-    return json.dumps({"schema": BUNDLE_SCHEMA, "versions": versions, "runs": slim},
-                      ensure_ascii=False, separators=(",", ":"), default=_json_default)
+    out: Dict[str, Any] = {"schema": BUNDLE_SCHEMA, "versions": versions, "runs": slim}
+    if evals:
+        out["evals"] = [{**e, "media": [_media_out(m, thumbs) for m in e["media"] if isinstance(m, dict)]} if isinstance(e.get("media"), list) else e for e in evals]
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"), default=_json_default)
 
 
 def write_bundle(root: Optional[str] = None) -> str:
@@ -4010,14 +4020,28 @@ def _thumb_ok(path: Any) -> bool:
             and os.path.splitext(path)[1].lower() in _THUMB_MIME)
 
 
-def _thumb_picks(runs: List[Dict[str, Any]]) -> List[str]:
-    """Thumbnails to embed, most wanted first: newest runs first, per name up to THUMB_PICKS
-    evenly spaced over its steps. Same as thumbPicks in the plugin's src/derive.ts."""
+def _thumb_picks(runs: List[Dict[str, Any]], evals: Iterable[Dict[str, Any]] = ()) -> List[str]:
+    """Thumbnails to embed, most wanted first: evaluations' result pictures (newest first, per
+    picture name its first EVAL_THUMB_PICKS samples, so versions compare on the same ones), then
+    newest runs first, per name up to THUMB_PICKS evenly spaced over its steps. Same as thumbPicks
+    in the plugin's src/derive.ts."""
     def key(r: Dict[str, Any]) -> Any:
         s, i = r.get("startedAt"), r.get("id")
         return (s if isinstance(s, str) else "", i if isinstance(i, str) else "")
 
     out: List[str] = []
+    for e in sorted(evals, key=key, reverse=True):
+        media = e.get("media")
+        if not isinstance(media, list):
+            continue
+        entries = [m for m in media if isinstance(m, dict) and isinstance(m.get("name"), str)]
+        names: List[str] = []
+        for m in entries:
+            if m["name"] not in names:
+                names.append(m["name"])
+        for n in names:
+            cand = sorted((m for m in entries if m["name"] == n and _thumb_ok(m.get("thumb"))), key=lambda m: m.get("step") if isinstance(m.get("step"), int) else 0)
+            out.extend(m["thumb"] for m in cand[:EVAL_THUMB_PICKS])
     for r in sorted(runs, key=key, reverse=True):
         media = r.get("media")
         if not isinstance(media, list):
@@ -4037,12 +4061,12 @@ def _thumb_picks(runs: List[Dict[str, Any]]) -> List[str]:
     return out
 
 
-def _thumb_data(root: str, runs: List[Dict[str, Any]]) -> Dict[str, str]:
+def _thumb_data(root: str, runs: List[Dict[str, Any]], evals: Iterable[Dict[str, Any]] = ()) -> Dict[str, str]:
     """Picked thumbnail path -> data URL, within THUMB_BUDGET. Only files inside .rnote/media/."""
     media = os.path.realpath(os.path.join(root, ".rnote", "media")) + os.sep
     out: Dict[str, str] = {}
     used = 0
-    for p in _thumb_picks(runs):
+    for p in _thumb_picks(runs, evals):
         if p in out:
             continue
         f = os.path.join(root, *p.split("/"))
@@ -4207,6 +4231,11 @@ class Run:
         self.flush()
         return entry
 
+    def evaluate(self, name: str = "test", checkpoint: Optional[str] = None) -> "Evaluation":
+        """An evaluation of this run's trained model (the test set at the end of training):
+        ev = run.evaluate("test"); ev.log(acc=0.91); ev.log_image("pred", img, sample=3); ev.finish()."""
+        return evaluate(checkpoint=checkpoint, run=self, name=name, root=self.root)
+
     def finish(self, status: str = "finished", **final: Any) -> None:
         """Mark the run done; keyword arguments become its final/summary metrics."""
         if final:
@@ -4272,6 +4301,332 @@ class Run:
     def _at_exit(self) -> None:
         if not self._done:
             self.finish(status="finished" if self.record["metrics"] else "unknown")
+
+
+# ---------------------------------------------------------------------------- evaluations
+#
+# A trained model's evaluation (test-set metrics and result pictures), once training ended or at its
+# end. One file per evaluation in .rnote/evals/, apart from the run's own record (which a running
+# training keeps rewriting); the note's experiment tab shows them in a version's "Evaluation" tab:
+# a table of the chosen metrics across versions and runs, and the result pictures side by side.
+#
+#     ev = rnote.evaluate(checkpoint="outputs/v006/<run>/best.pt", name="KITTI test")
+#     ev.log(abs_rel=0.117, d1=0.86)                 # overall
+#     ev.log(group="09", ate_m=15.9, t_rel_pct=7.7)  # per sequence / class: "09/ate_m"
+#     ev.log_image("depth", pred, sample="000123")   # the same samples in every version
+#     ev.finish()
+#
+# or, from a results file another script wrote: rnote.py eval --checkpoint ... --json results.json
+
+EVAL_SCHEMA = "rnote.eval/1"
+EVAL_THUMB_PICKS = 8       # thumbnails embedded per evaluation and picture name: its first samples
+EVAL_METRICS_MAX = 400
+_EVAL_SKIP = ("n", "epoch", "step", "count", "num_samples")
+
+
+def _flat_numbers(value: Any, prefix: str = "", out: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    """The numbers in a (nested) dict as "a/b/c" keys; lists, text and booleans are left out."""
+    out = {} if out is None else out
+    if not isinstance(value, dict):
+        return out
+    for k, v in value.items():
+        if len(out) >= EVAL_METRICS_MAX:
+            break
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            _flat_numbers(v, key + "/", out)
+            continue
+        v = _jsonable(v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf")):
+            if str(k) not in _EVAL_SKIP:
+                out[key] = v
+    return out
+
+
+def _run_of_path(root: str, path: str) -> Optional[Dict[str, Any]]:
+    """The run whose own folder (run.out_dir: outputs/<version>/<run>/) holds `path`."""
+    try:
+        rel = os.path.relpath(os.path.abspath(path), root).replace(os.sep, "/")
+    except ValueError:
+        return None
+    if rel.startswith("../"):
+        return None
+    m = re.match(r"^outputs/(v\d+)/([^/]+)/", rel)
+    for r in reversed(list_runs(root)):
+        out = r.get("out")
+        if (isinstance(out, str) and out and rel.startswith(out.rstrip("/") + "/")) or (m and r.get("id") == m.group(2)):
+            return r
+    return None
+
+
+class Evaluation:
+    """One evaluation of a trained model: metrics (ev.log) and result pictures (ev.log_image)."""
+
+    def __init__(self, root: str, record: Dict[str, Any], dry: bool = False):
+        self.root = root
+        self.record = record
+        # a trial (rnote.py run --trial): nothing is kept
+        self.dry = dry
+        self.path = os.path.join(root, ".rnote", "evals", f"{record['id']}.json")
+        self._done = False
+        self._lock = threading.Lock()
+        self.flush()
+        atexit.register(self._at_exit)
+
+    @property
+    def id(self) -> str:
+        return self.record["id"]
+
+    @property
+    def version(self) -> Optional[str]:
+        return self.record.get("version")
+
+    def log(self, group: Optional[str] = None, **metrics: Any) -> None:
+        """Metrics of this evaluation: ev.log(abs_rel=0.11, d1=0.86); per sequence or class with
+        `group` ("09/ate_m"); a dict value becomes "key/sub" metrics."""
+        prefix = f"{str(group).strip('/')}/" if group not in (None, "") else ""
+        with self._lock:
+            found = _flat_numbers(metrics, prefix)
+            self.record["metrics"].update(found)
+        self.flush()
+
+    def note(self, text: str) -> None:
+        self.record["notes"] = (self.record.get("notes", "") + "\n" + text).strip()[:4000]
+        self.flush()
+
+    def log_image(self, name: str, image: Any, sample: Any = None, caption: str = "") -> Optional[Dict[str, Any]]:
+        """A result picture for qualitative comparison: ev.log_image("depth", pred, sample="000123").
+        Log the same samples in every version so the note shows them side by side. `image` as in
+        run.log_image (array, tensor, PIL image, matplotlib figure or an image file)."""
+        if self.dry:
+            return None
+        name = str(name)
+        try:
+            with self._lock:
+                media = self.record.setdefault("media", [])
+                label = str(sample) if sample not in (None, "") else ""
+                old = [m for m in media if m.get("name") == name and label and m.get("sample") == label]
+                index = old[0]["step"] if old else sum(1 for m in media if m.get("name") == name)
+            folder = _media_dir(self.root, self.record.get("run") or self.record.get("version") or "eval", f"eval-{self.id}-{name}")
+            info = _save_image(image, os.path.join(folder, _media_slug(label) if label else str(index)))
+        except Exception as exc:
+            print(f"rnote: evaluation image {name!r} not recorded ({exc})", file=sys.stderr)
+            return None
+
+        def rel(path: str) -> str:
+            return os.path.relpath(path, self.root).replace(os.sep, "/")
+
+        entry: Dict[str, Any] = {"name": name, "step": int(index), "sample": label or str(index), "kind": "image", "path": rel(info["path"])}
+        if caption:
+            entry["caption"] = str(caption)[:500]
+        if info.get("w") and info.get("h"):
+            entry["w"], entry["h"] = int(info["w"]), int(info["h"])
+        if info.get("thumb"):
+            entry["thumb"] = rel(info["thumb"])
+        entry["at"] = _now()
+        with self._lock:
+            media = self.record.setdefault("media", [])
+            media[:] = [m for m in media if not (m.get("name") == name and m.get("step") == entry["step"])]
+            media.append(entry)
+        self.flush()
+        return entry
+
+    def finish(self, status: str = "finished", **metrics: Any) -> None:
+        if metrics:
+            self.record["metrics"].update(_flat_numbers(metrics))
+        self.record["status"] = status
+        self.record["endedAt"] = _now()
+        self._done = True
+        self.flush(force=True)
+
+    def __enter__(self) -> "Evaluation":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._done:
+            if exc_type is None:
+                self.finish()
+            else:
+                self.record["error"] = f"{exc_type.__name__}: {exc}"[:2000]
+                self.finish(status="failed")
+
+    def flush(self, force: bool = False) -> None:
+        if self.dry:
+            return
+        with self._lock:
+            self.record["updatedAt"] = _now()
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                _write_json(self.path, self.record)
+            except Exception as exc:
+                print(f"rnote: could not write {self.path}: {exc}", file=sys.stderr)
+        _refresh_bundle(self.root, force=force, every=5.0)
+
+    def _at_exit(self) -> None:
+        if not self._done:
+            self.finish(status="finished" if self.record.get("metrics") or self.record.get("media") else "unknown")
+
+
+def evaluate(checkpoint: Optional[str] = None, run: Any = None, version: Optional[str] = None, name: str = "test",
+             notes: str = "", root: Optional[str] = None) -> Evaluation:
+    """Start recording an evaluation of a trained model and return it. Which training it belongs to:
+    `run` (a Run or its id), else the run whose folder holds `checkpoint` (outputs/<version>/<run>/),
+    else `version` / $RNOTE_VERSION (a model trained elsewhere or a method without training), else
+    the newest version. Inside a trial nothing is kept."""
+    root = root or find_root()
+    _ensure(root)
+    rec: Optional[Dict[str, Any]] = None
+    if isinstance(run, Run):
+        rec = run.record
+    elif run:
+        rec = next((r for r in list_runs(root) if r.get("id") == str(run)), None)
+        if rec is None:
+            raise SystemExit(_say(f"rnote: 학습 실행 {run}이(가) 없어요 (rnote.py runs로 확인).", f"rnote: no run {run} (see rnote.py runs)."))
+    elif checkpoint:
+        rec = _run_of_path(root, checkpoint)
+    vid = (rec or {}).get("version") or version or os.environ.get("RNOTE_VERSION")
+    if not vid and checkpoint:
+        m = re.search(r"(?:^|/)outputs/(v\d+)/", os.path.abspath(checkpoint).replace(os.sep, "/"))
+        vid = m.group(1) if m else None
+    if not vid:
+        latest = latest_version(root)
+        if latest is None:
+            raise SystemExit(_say("rnote: 버전이 없어요. 학습을 먼저 기록하세요.", "rnote: no versions yet; record a training first."))
+        vid = latest["id"]
+    vid = normalize_id(vid)
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    record: Dict[str, Any] = {
+        "schema": EVAL_SCHEMA,
+        "id": f"{stamp}-{uuid.uuid4().hex[:6]}",
+        "version": vid,
+        "name": str(name or "test").strip()[:80] or "test",
+        "status": "running",
+        "startedAt": _now(),
+        "command": " ".join(sys.argv)[:1000],
+        "metrics": {},
+        "media": [],
+        "notes": str(notes or "")[:4000],
+    }
+    if rec and rec.get("id"):
+        record["run"] = rec["id"]
+    if checkpoint:
+        try:
+            ck = os.path.relpath(os.path.abspath(checkpoint), root).replace(os.sep, "/")
+        except ValueError:
+            ck = os.fspath(checkpoint)
+        record["checkpoint"] = str(ck)[:500]
+    who = _agent_caller()
+    if who:
+        record["by"] = who
+    dry = _in_trial(root) or (isinstance(run, Run) and run.dry)
+    if dry:
+        print(_say("rnote: 시험 실행이라 평가 기록은 남기지 않아요.", "rnote: a trial run; no evaluation record is kept."), file=sys.stderr)
+    return Evaluation(root, record, dry=dry)
+
+
+def list_evals(root: Optional[str] = None, version: Optional[str] = None) -> List[Dict[str, Any]]:
+    root = root or find_root()
+    edir = os.path.join(root, ".rnote", "evals")
+    if not os.path.isdir(edir):
+        return []
+    want = normalize_id(version) if version else None
+    out = []
+    for name in sorted(os.listdir(edir)):
+        if not name.endswith(".json"):
+            continue
+        try:
+            ev = _read_json(os.path.join(edir, name))
+        except Exception:
+            continue
+        if isinstance(ev, dict) and isinstance(ev.get("id"), str) and (want is None or ev.get("version") == want):
+            out.append(ev)
+    return out
+
+
+def _eval_metric_list(text: str) -> List[Dict[str, str]]:
+    """"abs_rel:lower, d1:higher, ate_m" -> the evaluation metrics the note's table shows."""
+    out: List[Dict[str, str]] = []
+    for part in re.split(r"[,\n]", text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        key, _, better = part.partition(":")
+        key, better = key.strip(), better.strip().lower()
+        if not re.match(r"^[\w./-]{1,80}$", key):
+            raise SystemExit(_say(f"rnote: 지표 이름이 이상해요: {key!r}", f"rnote: bad metric name: {key!r}"))
+        better = {"lower": "lower", "low": "lower", "min": "lower", "↓": "lower", "higher": "higher", "high": "higher", "max": "higher", "↑": "higher"}.get(better, "")
+        if key not in [m["key"] for m in out]:
+            out.append({"key": key, "better": better or ("higher" if _higher_is_better(key) and not _eval_lower(key) else "lower")})
+    return out[:40]
+
+
+def _eval_lower(key: str) -> bool:
+    """Evaluation metrics where lower is better that the general guess misses."""
+    return bool(re.search(r"(^|[_/])(abs|sq|t|r)_?rel(_|$)|(^|[_/])(ate|rpe|epe|nfe)(_|$)|drift|_deg$|latency|(^|[_/])time|mem(ory)?(_|$)|chamfer|_m$|(^|[_/])dist(ance)?(_|$)", key, re.I))
+
+
+def cmd_eval(args: argparse.Namespace) -> None:
+    """Lists evaluations, records one (from a results file, --metric or pictures), or sets the
+    evaluation metrics the note's table shows."""
+    root = os.path.abspath(args.root)
+    if args.metrics is not None:
+        chosen = _eval_metric_list(args.metrics)
+        by = _agent_caller()
+
+        def change(hub: Dict[str, Any]) -> bool:
+            hub["evalMetrics"] = [{**m, **({"by": by} if by else {})} for m in chosen]
+            return True
+
+        if not _update_hub(root, change):
+            raise SystemExit(_say("rnote: 연구노트 파일(.rnote/project.rnote)을 쓰지 못했어요.", "rnote: could not write the research note (.rnote/project.rnote)."))
+        print(_say("평가 지표: ", "Evaluation metrics: ") + (", ".join(f"{m['key']} ({'↑' if m['better'] == 'higher' else '↓'})" for m in chosen) or _say("(지정 안 함: 기록된 지표 모두)", "(none: every metric recorded)")))
+        if not (args.json or args.image or args.metric):
+            return
+    if args.json or args.image or args.metric:
+        ev = evaluate(checkpoint=args.checkpoint, run=args.run, version=args.version, name=args.name, notes=args.note or "", root=root)
+        if args.json:
+            with open(args.json, encoding="utf-8") as f:
+                data = json.load(f)
+            ev.log(**(data if isinstance(data, dict) else {}))
+        for item in args.metric or []:
+            k, _, v = item.partition("=")
+            try:
+                ev.log(**{k.strip(): float(v)})
+            except ValueError:
+                raise SystemExit(_say(f"rnote: --metric는 이름=숫자예요: {item!r}", f"rnote: --metric takes name=number: {item!r}"))
+        for item in args.image or []:
+            name, _, path = item.partition("=")
+            path = path or name
+            name = name if "=" in item else "result"
+            files = sorted(os.path.join(path, f) for f in os.listdir(path) if os.path.splitext(f)[1].lower() in _THUMB_MIME) if os.path.isdir(path) else [path]
+            for f in files[:60]:
+                ev.log_image(name, f, sample=os.path.splitext(os.path.basename(f))[0])
+        ev.finish()
+        print(_say(f"평가 {ev.id} 기록 ({ev.version}{', 실행 ' + ev.record['run'] if ev.record.get('run') else ''}): 지표 {len(ev.record['metrics'])}개, 그림 {len(ev.record['media'])}개",
+                   f"evaluation {ev.id} recorded ({ev.version}{', run ' + ev.record['run'] if ev.record.get('run') else ''}): {len(ev.record['metrics'])} metrics, {len(ev.record['media'])} pictures"))
+        return
+    hub = _read_hub(root) or {}
+    chosen = [m for m in (hub.get("evalMetrics") or []) if isinstance(m, dict) and m.get("key")]
+    print(_say("평가 지표: ", "Evaluation metrics: ") + (", ".join(f"{m['key']} ({'↑' if m.get('better') == 'higher' else '↓'})" for m in chosen) or _say("(지정 안 함: rnote.py eval --metrics \"abs_rel:lower,d1:higher\")", "(none chosen: rnote.py eval --metrics \"abs_rel:lower,d1:higher\")")))
+    evs = list_evals(root, args.version)
+    if not evs:
+        print(_say("평가 기록이 없어요. 학습이 끝난 모델을 rnote.evaluate(...)로 평가하거나 rnote.py eval --json 으로 결과 파일을 넣으세요.",
+                   "No evaluations yet. Evaluate a trained model with rnote.evaluate(...), or bring a results file in with rnote.py eval --json."))
+        return
+    keys = [m["key"] for m in chosen]
+    for ev in evs:
+        metrics = ev.get("metrics") or {}
+        shown = {k: v for k, v in metrics.items() if not keys or any(k == c or k.split("/")[-1] == c or k.split("/")[-1].endswith("_" + c) for c in keys)}
+        line = ", ".join(f"{k}={_fmt_num(v)}" for k, v in list(shown.items())[:12])
+        more = f" (+{len(shown) - 12})" if len(shown) > 12 else ""
+        print(f"{ev.get('version')} {ev.get('name')} {ev.get('id')}{' run ' + ev['run'] if ev.get('run') else ''}: {line}{more}"
+              + (_say(f" · 그림 {len(ev.get('media') or [])}개", f" · {len(ev.get('media') or [])} pictures") if ev.get("media") else ""))
+
+
+def _fmt_num(v: Any) -> str:
+    if isinstance(v, float):
+        return f"{v:.4g}"
+    return str(v)
 
 
 # ---------------------------------------------------------------------------- a version's code
@@ -7440,6 +7795,18 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--summary", help="the overall reading: findings, what worked, what didn't, what to try next ('-' reads it from stdin, '' clears it)")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_analysis)
+
+    sp = sub.add_parser("eval", help="evaluations of trained models (the Evaluation tab): list them, record one from a results file (--json) or pictures (--image), or choose the metrics its table shows (--metrics)")
+    sp.add_argument("--metrics", help='the evaluation metrics the note shows, from the design: "abs_rel:lower, d1:higher, ate_m" (\'\' clears)')
+    sp.add_argument("--checkpoint", help="the model evaluated (its run is found from outputs/<version>/<run>/)")
+    sp.add_argument("--run", help="the training run evaluated (rnote.py runs)")
+    sp.add_argument("--version", help="the version evaluated (a model trained elsewhere, or a method without training); with nothing else: list only its evaluations")
+    sp.add_argument("--name", default="test", help="what it was evaluated on (default: test), e.g. \"KITTI 09/10\"")
+    sp.add_argument("--json", help="a results file another script wrote: its numbers become metrics (nested keys as a/b/c)")
+    sp.add_argument("--metric", action="append", metavar="NAME=VALUE", help="one metric (repeatable)")
+    sp.add_argument("--image", action="append", metavar="NAME=PATH", help="a result picture, or a folder of them (each file a sample); repeatable")
+    sp.add_argument("--note", help="a note on this evaluation")
+    sp.set_defaults(func=cmd_eval)
 
     sp = sub.add_parser("flow", help="show a version's data-flow graph, or change the open draft's to match the code")
     sp.add_argument("--version", help="the version to show (default: the open draft, else the newest)")

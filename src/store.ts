@@ -33,7 +33,7 @@ import {
   thumbMime,
   thumbPicks
 } from './derive'
-import type { RunRecord, VersionDetail, VersionRecord, VersionStatus } from './model'
+import type { EvalRecord, RunRecord, VersionDetail, VersionRecord, VersionStatus } from './model'
 
 // re-exported for callers that used them from here
 export { effectiveArchitecture, effectiveDataflow, effectiveHparams, hparamChanges, summarize, summarizeRun, thin }
@@ -146,6 +146,14 @@ export async function readRuns(root: string): Promise<RunRecord[]> {
   const names = (await listDir(dir)).filter((n) => n.endsWith('.json')).sort()
   const records = await Promise.all(names.map((n) => readJsonCached<RunRecord>(join(dir, n))))
   return records.filter((r): r is RunRecord => !!r && typeof r.id === 'string')
+}
+
+/** Evaluations of trained models (.rnote/evals/, written by rnote.evaluate / rnote.py eval). */
+export async function readEvals(root: string): Promise<EvalRecord[]> {
+  const dir = join(paths(root).base, 'evals')
+  const names = (await listDir(dir)).filter((n) => n.endsWith('.json')).sort()
+  const records = await Promise.all(names.map((n) => readJsonCached<EvalRecord>(join(dir, n))))
+  return records.filter((e): e is EvalRecord => !!e && typeof e.id === 'string' && typeof e.version === 'string')
 }
 
 export async function versionDetail(root: string, id?: string | null): Promise<VersionDetail | null> {
@@ -278,16 +286,16 @@ export async function helperOutdated(root: string): Promise<boolean> {
 
 /** Every version and run as the JSON text the research note keeps (`records`); rnote.py's
  *  bundle_text writes the same. */
-export function recordsText(versions: VersionRecord[], runs: RunRecord[], thumbs?: Map<string, string>): string {
-  const { generatedAt: _, ...bundle } = makeBundle(versions, runs, '', thumbs)
+export function recordsText(versions: VersionRecord[], runs: RunRecord[], thumbs?: Map<string, string>, evals: EvalRecord[] = []): string {
+  const { generatedAt: _, ...bundle } = makeBundle(versions, runs, '', thumbs, evals)
   return JSON.stringify(bundle)
 }
 
 /** The picked thumbnails (thumbPicks) as data URLs, within THUMB_BUDGET; only files inside
  *  .rnote/media/. rnote.py's _thumb_data reads the same. */
-export async function thumbData(root: string, runs: RunRecord[]): Promise<Map<string, string>> {
+export async function thumbData(root: string, runs: RunRecord[], evals: EvalRecord[] = []): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const picks = thumbPicks(runs)
+  const picks = thumbPicks(runs, evals)
   if (!picks.length) return out
   let media: string
   try {
@@ -319,8 +327,8 @@ export async function thumbData(root: string, runs: RunRecord[]): Promise<Map<st
 /** Puts every record into the research note file (`records`), where its experiment tab draws them;
  *  unchanged records aren't written again. The older separate dashboard file is removed. */
 export async function writeBundle(root: string): Promise<boolean> {
-  const [versions, runs] = await Promise.all([readVersions(root), readRuns(root)])
-  const text = recordsText(versions, runs, await thumbData(root, runs))
+  const [versions, runs, evals] = await Promise.all([readVersions(root), readRuns(root), readEvals(root)])
+  const text = recordsText(versions, runs, await thumbData(root, runs, evals), evals)
   await fs.rm(paths(root).dashboard, { force: true })
   const hub = await readHub(root)
   if (!hub) return false

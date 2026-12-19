@@ -48,7 +48,7 @@ ID_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,80}$')
 TEXT = {
     'ko': {
         'new': '[연구노트 대화] 사람의 새 메시지',
-        'answer': '위 메시지에 답하고, 지난번처럼 .rnote/project.rnote에 반영한 뒤(design.chat에 답 추가, design.flow와 아이디어 갱신) 다시 기다려 주세요:',
+        'answer': '위 메시지에 답하고, 지난번처럼 .rnote/project.rnote에 반영한 뒤(design.chat에 답 추가: 연구자가 다음에 보낼 법한 말 1~3개를 "suggest" 배열로 함께, design.flow와 아이디어 갱신) 다시 기다려 주세요:',
         'wait': '[연구노트 대화] 아직 새 메시지가 없어요. 같은 명령을 다시 실행해 계속 기다려 주세요:',
         'stop': '[연구노트 대화] STOP: {why} 더 기다리지 말고 대화를 마쳐 주세요.',
         'reset': '대화가 초기화됐어요.',
@@ -73,7 +73,7 @@ TEXT = {
     },
     'en': {
         'new': "[Research Note chat] The person's new message",
-        'answer': 'Answer it, record it in .rnote/project.rnote as before (your answer in design.chat, design.flow and ideas updated), then wait again:',
+        'answer': 'Answer it, record it in .rnote/project.rnote as before (your answer in design.chat with a "suggest" array of 1-3 messages the researcher would likely send next, design.flow and ideas updated), then wait again:',
         'wait': '[Research Note chat] No new message yet. Run the same command again to keep waiting:',
         'stop': '[Research Note chat] STOP: {why} Do not wait any more; end the conversation.',
         'reset': 'The conversation was cleared.',
